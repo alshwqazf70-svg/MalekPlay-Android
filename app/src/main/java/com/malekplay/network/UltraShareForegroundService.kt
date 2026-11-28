@@ -1324,7 +1324,11 @@ class UltraShareForegroundService : Service() {
      */
     private fun hasActiveScreenMirrorSession(): Boolean {
         val host = UltraShareScreenMirrorService.hostState.value
-        return host.active || host.starting || currentState().incomingMirrorOffer != null
+        return UltraShareScreenMirrorPolicy.shouldKeepRoomAliveForMirroring(
+            hostActive = host.active,
+            hostStarting = host.starting,
+            viewerHasIncomingOffer = currentState().incomingMirrorOffer != null
+        )
     }
 
     private fun hasActiveTransfer(): Boolean =
