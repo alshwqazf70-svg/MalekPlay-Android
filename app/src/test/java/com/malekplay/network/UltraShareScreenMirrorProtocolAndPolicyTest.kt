@@ -866,5 +866,24 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         }
         assertFalse(noConfigTracker.firstFrameRendered)
         assertEquals(MirrorViewerStage.CONNECTED_TO_SOURCE, noConfigTracker.stage)
+
+        // A slow legacy device gets five keyframe recovery attempts over a 15-second window.
+        val slowDeviceTracker = MirrorViewerPlaybackTracker(MirrorViewerStage.OFFER_ACCEPTED).apply {
+            onConnectedToSource(nowMs = 1_000L)
+        }
+        listOf(3_600L, 6_200L, 8_800L, 11_400L, 14_000L).forEach { retryAt ->
+            assertEquals(
+                MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+                slowDeviceTracker.evaluateFirstFrameWatchdog(nowMs = retryAt)
+            )
+        }
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            slowDeviceTracker.evaluateFirstFrameWatchdog(nowMs = 15_999L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.TIMED_OUT,
+            slowDeviceTracker.evaluateFirstFrameWatchdog(nowMs = 16_000L)
+        )
     }
 }
