@@ -6,6 +6,7 @@ import com.malekplay.R
 import java.io.EOFException
 import java.io.IOException
 import java.nio.charset.CharacterCodingException
+import java.util.Locale
 import java.util.regex.PatternSyntaxException
 import java.util.zip.ZipException
 import org.json.JSONException
