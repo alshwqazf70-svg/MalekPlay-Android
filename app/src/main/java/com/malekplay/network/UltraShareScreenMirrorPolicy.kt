@@ -14,7 +14,8 @@ import androidx.core.content.ContextCompat
  * gating platform features explicitly by SDK level.
  */
 object UltraShareScreenMirrorPolicy {
-    const val DEFAULT_STREAM_PORT = 38_746
+    // Keep the media stream listener separate from Mesh direct-control MPC2 (38746).
+    const val DEFAULT_STREAM_PORT = 38_747
     const val MAX_MIRROR_VIEWERS = 8
     const val DEFAULT_MAX_WIDTH = 1280
     const val DEFAULT_MAX_HEIGHT = 720
