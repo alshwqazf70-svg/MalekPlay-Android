@@ -1004,7 +1004,10 @@ private fun GroupScreenMirrorCard(
     val incomingOffer = state.incomingMirrorOffer
     // Receiving is enabled on both sides for full-duplex file transfer; it is not a
     // reliable host signal. Only the authenticated Mesh authority may capture its screen.
-    val isHostRole = state.meshRoomAuthority && state.meshRoomReady
+    val isHostRole = com.malekplay.network.UltraShareScreenMirrorPolicy.canStartScreenMirroring(
+        state.meshRoomAuthority,
+        state.meshRoomReady
+    )
     val isWaitingHost = state.meshRoomAuthority && !state.meshRoomReady &&
         !hostMirror.active && !hostMirror.starting && incomingOffer == null
     val availableAudioModes = com.malekplay.network.UltraShareScreenMirrorPolicy.availableAudioModes()
