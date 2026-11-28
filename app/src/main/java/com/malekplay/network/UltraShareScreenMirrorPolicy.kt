@@ -35,6 +35,10 @@ object UltraShareScreenMirrorPolicy {
         val maxViewers: Int = MAX_MIRROR_VIEWERS
     )
 
+    /** Screen capture is restricted to the authenticated and fully synchronized room authority. */
+    fun canStartScreenMirroring(isRoomAuthority: Boolean, isRoomReady: Boolean): Boolean =
+        isRoomAuthority && isRoomReady
+
     fun supportsMediaProjection(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.LOLLIPOP
 
     /**
