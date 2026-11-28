@@ -189,6 +189,10 @@ data class UltraShareServiceState(
     /** Authenticated peers currently attached to the temporary bidirectional room. */
     val roomPeers: List<UltraSharePeerSession> = emptyList(),
     val roomConnected: Boolean = false,
+    /** True only when this device owns the authenticated Mesh room authority. */
+    val meshRoomAuthority: Boolean = false,
+    /** True after the room key and authenticated roster have completed both acknowledgements. */
+    val meshRoomReady: Boolean = false,
     val reconnectablePeers: List<UltraSharePeerSession> = emptyList(),
     val peerTransfers: List<UltraSharePeerTransfer> = emptyList(),
     /** Monotonic signal that room-only UI data must be discarded by observers. */
@@ -1318,23 +1322,35 @@ class UltraShareForegroundService : Service() {
      * Keep a room available only briefly after the last transfer. The timer is cancelled
      * while any send/receive is active, so large files are never cut off by the idle policy.
      */
+    private fun hasActiveScreenMirrorSession(): Boolean {
+        val host = UltraShareScreenMirrorService.hostState.value
+        return host.active || host.starting || currentState().incomingMirrorOffer != null
+    }
+
+    private fun hasActiveTransfer(): Boolean =
+        transferLocks.hasActiveTransfers() || sendJobsByPeer.isNotEmpty() || currentState().sending
+
     private fun scheduleIdleDisconnect() {
         idleDisconnectJob?.cancel()
-        val busy = transferLocks.hasActiveTransfers() ||
-            sendJobsByPeer.isNotEmpty() || currentState().sending
-        if (busy || (!currentState().receiving && currentState().activePeers.isEmpty() && approvedSendTargets().isEmpty())) {
+        if (hasActiveTransfer() ||
+            (!currentState().receiving && currentState().activePeers.isEmpty() && approvedSendTargets().isEmpty())
+        ) {
             idleDisconnectJob = null
             return
         }
         idleDisconnectJob = serviceScope.launch {
-            kotlinx.coroutines.delay(SESSION_IDLE_TIMEOUT_MS)
-            val transferStillActive = transferLocks.hasActiveTransfers() || sendJobsByPeer.isNotEmpty() || currentState().sending
-            if (transferStillActive) {
-                // The transfer's finally/endTransfer path will schedule a fresh idle window.
-                idleDisconnectJob = null
-                return@launch
+            // Screen mirroring is a live room activity even when no files are moving.
+            // Poll while it is active, then start a full idle window after it ends.
+            while (isActive) {
+                if (hasActiveTransfer() || hasActiveScreenMirrorSession()) {
+                    delay(30_000L)
+                    continue
+                }
+                delay(SESSION_IDLE_TIMEOUT_MS)
+                if (hasActiveTransfer() || hasActiveScreenMirrorSession()) continue
+                closeTemporarySessionAfterIdle()
+                break
             }
-            closeTemporarySessionAfterIdle()
         }
     }
 
@@ -1415,6 +1431,7 @@ class UltraShareForegroundService : Service() {
                 check(current.state().isAuthority) {
                     "هذا الجهاز عضو في غرفة Mesh أخرى وليس سلطة إنشاء الغرفة."
                 }
+                updateState { it.copy(meshRoomAuthority = true) }
                 return current
             }
             val local = meshPeer(
@@ -1426,6 +1443,7 @@ class UltraShareForegroundService : Service() {
             return UltraShareMeshRoomCoordinator(localId).also { coordinator ->
                 coordinator.createAuthorityRoom(local, System.currentTimeMillis().coerceAtLeast(1L))
                 meshRoomCoordinator = coordinator
+                updateState { it.copy(meshRoomAuthority = true, meshRoomReady = false) }
             }
         }
     }
@@ -1435,8 +1453,17 @@ class UltraShareForegroundService : Service() {
             ?: error("تعذر الحصول على هوية الجهاز المحلية للانضمام إلى غرفة Mesh.")
         synchronized(meshRoomGuard) {
             val current = meshRoomCoordinator
-            if (current != null) return current
-            return UltraShareMeshRoomCoordinator(localId).also { meshRoomCoordinator = it }
+            if (current != null) {
+                check(!current.state().isAuthority) {
+                    "لا يمكن الانضمام إلى غرفة Mesh من الجهاز الذي أنشأها."
+                }
+                updateState { it.copy(meshRoomAuthority = false) }
+                return current
+            }
+            return UltraShareMeshRoomCoordinator(localId).also { coordinator ->
+                meshRoomCoordinator = coordinator
+                updateState { it.copy(meshRoomAuthority = false, meshRoomReady = false) }
+            }
         }
     }
 
@@ -1549,6 +1576,8 @@ class UltraShareForegroundService : Service() {
                     mapOf("peerId" to peerId, "peerHost" to host, "revision" to coordinator.state().revision)
                 )
                 updateState { current -> current.copy(
+                    meshRoomAuthority = true,
+                    meshRoomReady = true,
                     status = "انضم " + request.peerName + " إلى غرفة Mesh الآمنة.",
                     error = null
                 ) }
@@ -1808,6 +1837,9 @@ class UltraShareForegroundService : Service() {
             }
 
             meshClientJoinedHosts.add(host)
+            updateState { current ->
+                current.copy(meshRoomAuthority = false, meshRoomReady = true, error = null)
+            }
             UltraShareDiagnostics.event(
                 "MESH_ROOM", "JOINED_AUTHORITY_ROOM",
                 mapOf("authorityPeerId" to authorityId, "revision" to coordinator.state().revision)
@@ -1993,6 +2025,9 @@ class UltraShareForegroundService : Service() {
         synchronized(meshRoomGuard) {
             meshRoomCoordinator?.close()
             meshRoomCoordinator = null
+        }
+        updateState { current ->
+            current.copy(meshRoomAuthority = false, meshRoomReady = false)
         }
     }
 
