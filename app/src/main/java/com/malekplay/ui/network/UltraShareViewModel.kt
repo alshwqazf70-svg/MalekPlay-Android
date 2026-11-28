@@ -3405,7 +3405,10 @@ private fun forgetApprovedSenderTarget(host: String) {
 
     fun startHostScreenMirroring(resultCode: Int, data: android.content.Intent) {
         val current = _state.value
-        if (!current.meshRoomAuthority || !current.meshRoomReady) {
+        if (!com.malekplay.network.UltraShareScreenMirrorPolicy.canStartScreenMirroring(
+                current.meshRoomAuthority,
+                current.meshRoomReady
+            )) {
             _state.value = current.copy(
                 error = if (current.meshRoomAuthority) {
                     "جارٍ تجهيز غرفة Mesh الآمنة؛ انتظر اكتمال اتصال الأجهزة قبل بدء مشاركة الشاشة."
