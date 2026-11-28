@@ -854,7 +854,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(MirrorViewerStage.VIDEO_CONFIG_RECEIVED, tracker.stage)
         assertEquals(
             MirrorViewerPlaybackTracker.WatchdogAction.TIMED_OUT,
-            tracker.evaluateFirstFrameWatchdog(nowMs = 40_500L)
+            tracker.evaluateFirstFrameWatchdog(nowMs = 45_500L)
         )
 
         // When no VIDEO_CONFIG has arrived yet, surface reset returns to CONNECTED_TO_SOURCE.
