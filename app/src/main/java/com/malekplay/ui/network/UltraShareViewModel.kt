@@ -122,6 +122,28 @@ internal object UltraShareMirrorOfferPolicy {
         "$transferSessionId:${offer.sessionId}:${offer.hostAddress}"
 
     /**
+     * Keep every authenticated route that can identify a current room peer.
+     *
+     * The room roster and the primary MPC2 session list are complementary: the
+     * roster can be populated before the UI peer list, and the two lists can
+     * temporarily contain different addresses during route changes/reconnects.
+     * Using ifEmpty() here silently discarded valid MPC2 hosts whenever even
+     * one roster peer existed, preventing an otherwise valid mirror offer from
+     * auto-opening on the viewer.
+     */
+    fun pairedHostAddresses(
+        roomPeerHosts: Collection<String>,
+        activePeerHosts: Collection<String>,
+        approvedSenderPeerHosts: Collection<String>
+    ): Set<String> = buildSet {
+        (roomPeerHosts.asSequence() + activePeerHosts.asSequence() +
+            approvedSenderPeerHosts.asSequence())
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .forEach(::add)
+    }
+
+    /**
      * Validates an incoming screen-mirror offer before auto-opening the viewer UI:
      * - must have canonical sessionId & hostPeerId
      * - must carry a valid private LAN host, port, and 256-bit stream key
@@ -266,10 +288,11 @@ class UltraShareViewModel @Inject constructor(
                     sentMirrorJoinedKeys.clear()
                     dismissedMirrorKeys.clear()
                 }
-                val pairedHosts = (
-                    serviceState.roomPeers.ifEmpty { serviceState.activePeers }.map { it.host } +
-                        serviceState.approvedSenderPeerHosts
-                    ).toSet()
+                val pairedHosts = UltraShareMirrorOfferPolicy.pairedHostAddresses(
+                    roomPeerHosts = serviceState.roomPeers.map { it.host },
+                    activePeerHosts = serviceState.activePeers.map { it.host },
+                    approvedSenderPeerHosts = serviceState.approvedSenderPeerHosts
+                )
                 val localPeerId = com.malekplay.network.UltraShareDiscovery.localPeerId(context)
                 val incomingOffer = serviceState.incomingMirrorOffer
                 val validIncomingOffer = incomingOffer?.takeIf {
