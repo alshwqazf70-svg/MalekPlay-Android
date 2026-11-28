@@ -98,7 +98,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
             sessionId = sessionId,
             senderPeerId = hostPeerId,
             revision = 4L,
-            streamPort = 38_746,
+            streamPort = 38_747,
             streamKey = streamKey,
             config = UltraShareScreenMirrorProtocol.StreamConfig(1280, 720, 30, 2_500_000, audioEnabled = true)
         )
@@ -111,7 +111,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(sessionId, decoded.sessionId)
         assertEquals(hostPeerId, decoded.senderPeerId)
         assertEquals(4L, decoded.revision)
-        assertEquals(38_746, decoded.streamPort)
+        assertEquals(38_747, decoded.streamPort)
         assertArrayEquals(streamKey, decoded.streamKey)
         assertEquals(startMsg.config, decoded.config)
 
@@ -137,7 +137,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
             sessionId = sessionId,
             senderPeerId = hostPeerId,
             revision = 1L,
-            streamPort = 38_746,
+            streamPort = 38_747,
             streamKey = ByteArray(8),
             config = UltraShareScreenMirrorProtocol.StreamConfig(720, 1280, 30, 2_000_000, false)
         )
@@ -526,7 +526,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
             sessionId = oldSessionId,
             senderPeerId = hostPeerId,
             revision = 1L,
-            streamPort = 38_746,
+            streamPort = 38_747,
             streamKey = streamKey,
             config = cfg
         )
@@ -535,7 +535,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
             sessionId = newSessionId,
             senderPeerId = hostPeerId,
             revision = 1L,
-            streamPort = 38_746,
+            streamPort = 38_747,
             streamKey = streamKey,
             config = cfg
         )
