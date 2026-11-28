@@ -1341,7 +1341,7 @@ class UltraShareForegroundService : Service() {
         idleDisconnectJob = serviceScope.launch {
             // Screen mirroring is a live room activity even when no files are moving.
             // Poll while it is active, then start a full idle window after it ends.
-            while (isActive) {
+            while (true) {
                 if (hasActiveTransfer() || hasActiveScreenMirrorSession()) {
                     delay(30_000L)
                     continue
