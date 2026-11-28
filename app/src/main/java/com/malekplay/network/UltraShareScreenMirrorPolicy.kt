@@ -39,6 +39,13 @@ object UltraShareScreenMirrorPolicy {
     fun canStartScreenMirroring(isRoomAuthority: Boolean, isRoomReady: Boolean): Boolean =
         isRoomAuthority && isRoomReady
 
+    /** Keep the temporary room alive while either side is actively mirroring. */
+    fun shouldKeepRoomAliveForMirroring(
+        hostActive: Boolean,
+        hostStarting: Boolean,
+        viewerHasIncomingOffer: Boolean
+    ): Boolean = hostActive || hostStarting || viewerHasIncomingOffer
+
     fun supportsMediaProjection(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.LOLLIPOP
 
     /**
