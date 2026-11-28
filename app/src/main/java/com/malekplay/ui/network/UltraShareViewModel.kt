@@ -138,9 +138,9 @@ internal object UltraShareMirrorOfferPolicy {
     ): Set<String> = buildSet {
         (roomPeerHosts.asSequence() + activePeerHosts.asSequence() +
             approvedSenderPeerHosts.asSequence())
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .forEach(::add)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { add(it) }
     }
 
     /**
