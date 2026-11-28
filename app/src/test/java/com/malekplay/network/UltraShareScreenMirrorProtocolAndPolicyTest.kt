@@ -18,6 +18,14 @@ import java.util.concurrent.Executors
 class UltraShareScreenMirrorProtocolAndPolicyTest {
 
     @Test
+    fun onlyReadyMeshAuthorityCanStartScreenMirroring() {
+        assertTrue(UltraShareScreenMirrorPolicy.canStartScreenMirroring(true, true))
+        assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(true, false))
+        assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(false, true))
+        assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(false, false))
+    }
+
+    @Test
     fun screenMirrorStreamPortDoesNotCollideWithMeshDirectControlPort() {
         assertTrue(UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT in 1024..65535)
         assertNotEquals(38_746, UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT)
