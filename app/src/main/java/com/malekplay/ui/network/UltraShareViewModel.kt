@@ -94,6 +94,8 @@ data class UltraShareUiState(
     val approvedPeerHost: String? = null,
     val requestingConnection: Boolean = false,
     val activePeers: List<com.malekplay.network.UltraSharePeerSession> = emptyList(),
+    val meshRoomAuthority: Boolean = false,
+    val meshRoomReady: Boolean = false,
     val reconnectablePeers: List<com.malekplay.network.UltraSharePeerSession> = emptyList(),
     val peerTransfers: List<com.malekplay.network.UltraSharePeerTransfer> = emptyList(),
     val approvedSenderPeerCount: Int = 0,
@@ -357,6 +359,8 @@ class UltraShareViewModel @Inject constructor(
                         ),
                     pendingConnection = serviceState.pendingConnection,
                     activePeers = serviceState.roomPeers.ifEmpty { serviceState.activePeers },
+                    meshRoomAuthority = serviceState.meshRoomAuthority,
+                    meshRoomReady = serviceState.meshRoomReady,
                     reconnectablePeers = serviceState.reconnectablePeers,
                     peerTransfers = serviceState.peerTransfers,
                     roomResetGeneration = serviceState.roomResetGeneration,
@@ -3401,8 +3405,14 @@ private fun forgetApprovedSenderTarget(host: String) {
 
     fun startHostScreenMirroring(resultCode: Int, data: android.content.Intent) {
         val current = _state.value
-        if (!current.receiving && current.activePeers.isEmpty()) {
-            _state.value = current.copy(error = "يجب أن تكون منشئ المجموعة أولاً.")
+        if (!current.meshRoomAuthority || !current.meshRoomReady) {
+            _state.value = current.copy(
+                error = if (current.meshRoomAuthority) {
+                    "جارٍ تجهيز غرفة Mesh الآمنة؛ انتظر اكتمال اتصال الأجهزة قبل بدء مشاركة الشاشة."
+                } else {
+                    "مشاركة الشاشة متاحة لمنشئ المجموعة فقط؛ الجهاز المنضم يشاهد البث ولا يلتقط شاشته."
+                }
+            )
             return
         }
         val effectiveAudioMode = com.malekplay.network.UltraShareScreenMirrorPolicy.resolveEffectiveAudioMode(
