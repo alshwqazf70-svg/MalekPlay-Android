@@ -926,6 +926,11 @@ class UltraShareForegroundService : Service() {
                                     disconnectApprovedPeer(request.peerAddress)
                                     scheduleIdleDisconnect()
                                 },
+                                // Start Mesh negotiation only after MPC2 has flushed ACCEPT
+                                // and published the authenticated application-frame session.
+                                onSessionReady = { request ->
+                                    startMeshServerSession(request)
+                                }
                             ) { request ->
                                 // The receiver explicitly started a temporary invitation and
                                 // the peer has now completed the pairing-secret handshake.
