@@ -44,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -215,7 +214,6 @@ fun OnlineSubtitleSearchSheet(
     var subdlKey by remember { mutableStateOf("") }
     var websiteKey by remember { mutableStateOf("") }
     var downloadingKey by remember { mutableStateOf<String?>(null) }
-    var autoSearched by remember { mutableStateOf(false) }
     var resultFilter by remember { mutableStateOf(SubtitleResultFilter.ALL) }
     var resultSort by remember { mutableStateOf(SubtitleResultSort.BEST_MATCH) }
     val availableSeasons = remember(results) {
@@ -236,12 +234,6 @@ fun OnlineSubtitleSearchSheet(
 
     LaunchedEffect(loading, translationLoading, activeError) {
         if (!loading && !translationLoading) downloadingKey = null
-    }
-    LaunchedEffect(Unit) {
-        if (!autoSearched && query.isNotBlank() && results.isEmpty() && !loading && error == null) {
-            autoSearched = true
-            onSearch()
-        }
     }
 
     val selectedChipInk = contrastingOnColor(colors.primary)
