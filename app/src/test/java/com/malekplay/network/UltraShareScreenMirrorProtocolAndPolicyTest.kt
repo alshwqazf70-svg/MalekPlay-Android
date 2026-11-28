@@ -26,6 +26,14 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
     }
 
     @Test
+    fun activeScreenMirrorKeepsTemporaryRoomAlive() {
+        assertTrue(UltraShareScreenMirrorPolicy.shouldKeepRoomAliveForMirroring(true, false, false))
+        assertTrue(UltraShareScreenMirrorPolicy.shouldKeepRoomAliveForMirroring(false, true, false))
+        assertTrue(UltraShareScreenMirrorPolicy.shouldKeepRoomAliveForMirroring(false, false, true))
+        assertFalse(UltraShareScreenMirrorPolicy.shouldKeepRoomAliveForMirroring(false, false, false))
+    }
+
+    @Test
     fun screenMirrorStreamPortDoesNotCollideWithMeshDirectControlPort() {
         assertTrue(UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT in 1024..65535)
         assertNotEquals(38_746, UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT)
@@ -512,6 +520,28 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         }.exceptionOrNull()
         assertTrue(failure is IllegalStateException)
         assertEquals(listOf("OMX.vendor.good.avc", "c2.android.avc.encoder"), allFailedAttempted)
+    }
+
+    @Test
+    fun mirrorOffersFromNonAuthorityAreIgnored() {
+        val unauthorizedStart = UltraShareScreenMirrorProtocol.ControlMessage(
+            type = UltraShareScreenMirrorProtocol.ControlType.MIRROR_START,
+            sessionId = sessionId,
+            senderPeerId = viewerPeerId,
+            revision = 1L,
+            streamPort = UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT,
+            streamKey = streamKey,
+            config = UltraShareScreenMirrorProtocol.StreamConfig(720, 1280, 30, 1_500_000, false)
+        )
+        val offer = applyIncomingMirrorControlMessage(
+            currentOffer = null,
+            hostAddress = "192.168.43.1",
+            authorityId = hostPeerId,
+            hostDisplayName = "Untrusted peer",
+            message = unauthorizedStart,
+            terminatedSessionRevisions = mutableMapOf()
+        )
+        assertNull(offer)
     }
 
     @Test fun staleMirrorStopNeverClearsNewerSessionOnSameHost() {
