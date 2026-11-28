@@ -24,26 +24,13 @@ class AndroidIcuRegexCompatibilityTest {
         assertTrue("Expected main source directories to exist", roots.isNotEmpty())
 
         val violations = mutableListOf<String>()
-        val rawRegexCall = Regex("""Regex\(\s*"{3}(.*?)"{3}""", setOf(RegexOption.DOT_MATCHES_ALL))
-        val rawToRegexCall = Regex(""""{3}(.*?)"{3}\.toRegex\(""", setOf(RegexOption.DOT_MATCHES_ALL))
-        val stdRegexCall = Regex("""Regex\(\s*"((?:\\.|[^"\\])*)"""")
-        val stdToRegexCall = Regex(""""((?:\\.|[^"\\])*)"\.toRegex\(""")
 
         for (root in roots) {
             root.walkTopDown()
                 .filter { it.isFile && it.extension == "kt" }
                 .forEach { file ->
                     val content = file.readText()
-                    val extractedPatterns = buildList {
-                        rawRegexCall.findAll(content).forEach { add(it.groupValues[1]) }
-                        rawToRegexCall.findAll(content).forEach { add(it.groupValues[1]) }
-                        stdRegexCall.findAll(content).forEach {
-                            add(unescapeKotlinStringLiteral(it.groupValues[1]))
-                        }
-                        stdToRegexCall.findAll(content).forEach {
-                            add(unescapeKotlinStringLiteral(it.groupValues[1]))
-                        }
-                    }
+                    val extractedPatterns = extractKotlinRegexPatterns(content)
                     for (pattern in extractedPatterns) {
                         val issue = findUnescapedIcuClosingBrace(pattern)
                         if (issue != null) {
@@ -80,6 +67,98 @@ class AndroidIcuRegexCompatibilityTest {
     private fun resolveDir(primary: String, fallback: String): File {
         val first = File(primary)
         return if (first.exists()) first else File(fallback)
+    }
+
+    /**
+     * Linear O(N) non-recursive Kotlin token scanner that extracts string literals passed to
+     * `Regex(...)` or followed by `.toRegex(...)` without `java.util.regex.Pattern` stack recursion.
+     */
+    private fun extractKotlinRegexPatterns(source: String): List<String> {
+        val results = mutableListOf<String>()
+        var i = 0
+        val n = source.length
+
+        fun skipWs(from: Int): Int {
+            var p = from
+            while (p < n && source[p].isWhitespace()) p++
+            return p
+        }
+
+        fun readStringLiteralAt(pos: Int): Pair<String, Int>? {
+            if (pos >= n || source[pos] != '"') return null
+            if (pos + 2 < n && source[pos + 1] == '"' && source[pos + 2] == '"') {
+                var p = pos + 3
+                while (p + 2 < n) {
+                    if (source[p] == '"' && source[p + 1] == '"' && source[p + 2] == '"') {
+                        var endQuote = p + 3
+                        while (endQuote < n && source[endQuote] == '"') endQuote++
+                        val body = source.substring(pos + 3, endQuote - 3)
+                        return body to endQuote
+                    }
+                    p++
+                }
+                return null
+            }
+            var p = pos + 1
+            val raw = StringBuilder()
+            while (p < n) {
+                val c = source[p]
+                if (c == '\\' && p + 1 < n) {
+                    raw.append(c).append(source[p + 1])
+                    p += 2
+                } else if (c == '"') {
+                    return unescapeKotlinStringLiteral(raw.toString()) to (p + 1)
+                } else if (c == '\n') {
+                    return null
+                } else {
+                    raw.append(c)
+                    p++
+                }
+            }
+            return null
+        }
+
+        while (i < n) {
+            // Skip single-line and block comments so commented text isn't treated as code
+            if (i + 1 < n && source[i] == '/' && source[i + 1] == '/') {
+                while (i < n && source[i] != '\n') i++
+                continue
+            }
+            if (i + 1 < n && source[i] == '/' && source[i + 1] == '*') {
+                i += 2
+                while (i + 1 < n && !(source[i] == '*' && source[i + 1] == '/')) i++
+                i += 2
+                continue
+            }
+            if (source.startsWith("Regex", i) &&
+                (i == 0 || (!source[i - 1].isLetterOrDigit() && source[i - 1] != '_')) &&
+                (i + 5 >= n || (!source[i + 5].isLetterOrDigit() && source[i + 5] != '_'))
+            ) {
+                val openParen = skipWs(i + 5)
+                if (openParen < n && source[openParen] == '(') {
+                    val argStart = skipWs(openParen + 1)
+                    val parsed = readStringLiteralAt(argStart)
+                    if (parsed != null) {
+                        results += parsed.first
+                        i = parsed.second
+                        continue
+                    }
+                }
+            }
+            if (source[i] == '"') {
+                val parsed = readStringLiteralAt(i)
+                if (parsed != null) {
+                    val afterLit = skipWs(parsed.second)
+                    if (source.startsWith(".toRegex(", afterLit)) {
+                        results += parsed.first
+                    }
+                    i = parsed.second
+                    continue
+                }
+            }
+            i++
+        }
+        return results
     }
 
     private fun unescapeKotlinStringLiteral(raw: String): String {

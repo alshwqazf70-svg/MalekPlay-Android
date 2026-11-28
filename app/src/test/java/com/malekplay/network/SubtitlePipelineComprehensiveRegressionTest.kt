@@ -96,9 +96,8 @@ class SubtitlePipelineComprehensiveRegressionTest {
     @Test
     fun subdlFollowsUpStrongerSecondCandidateWhenFirstResultIsWrongMovie() {
         val vault = NetworkCredentialVault(context)
-        vault.save("subdl_api_key", "test-subdl-key", "")
 
-        val repo = createMockedRepository(vault) { request ->
+        val repo = createMockedRepository(vault, subdlApiKey = "test-subdl-key") { request ->
             val url = request.url
             when {
                 url.host == "api.subdl.com" && url.queryParameter("sd_id") == "202402" -> {
@@ -145,9 +144,8 @@ class SubtitlePipelineComprehensiveRegressionTest {
     @Test
     fun fallsBackToSubf2mAndPublicProviderWhenSubdlOnlyHasWrongEpisodesAndSupportsEpisodeOnlyQueries() {
         val vault = NetworkCredentialVault(context)
-        vault.save("subdl_api_key", "test-subdl-key", "")
 
-        val repo = createMockedRepository(vault) { request ->
+        val repo = createMockedRepository(vault, subdlApiKey = "test-subdl-key") { request ->
             val url = request.url.toString()
             when {
                 url.startsWith("https://api.subdl.com/api/v1/subtitles") -> {
@@ -367,6 +365,7 @@ class SubtitlePipelineComprehensiveRegressionTest {
 
     private fun createMockedRepository(
         vault: NetworkCredentialVault,
+        subdlApiKey: String? = null,
         handler: (okhttp3.Request) -> Response
     ): OnlineSubtitleRepository {
         val client = OkHttpClient.Builder()
@@ -378,7 +377,14 @@ class SubtitlePipelineComprehensiveRegressionTest {
             context = context,
             vault = vault,
             client = client,
-            subf2mProvider = Subf2mSubtitleProvider(client)
+            subf2mProvider = Subf2mSubtitleProvider(client),
+            credentialOverride = { slot ->
+                if (slot == "subdl_api_key" && !subdlApiKey.isNullOrBlank()) {
+                    subdlApiKey to "api-key"
+                } else {
+                    null
+                }
+            }
         )
     }
 

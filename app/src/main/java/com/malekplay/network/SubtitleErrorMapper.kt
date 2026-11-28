@@ -245,52 +245,148 @@ object SubtitleErrorMapper {
         context: Context,
         code: SubtitleErrorCode,
         stage: SubtitlePipelineStage = SubtitlePipelineStage.DOWNLOAD
-    ): String = when (code) {
-        SubtitleErrorCode.NO_MATCHING_RESULTS ->
-            context.getString(R.string.subtitle_search_empty)
-        SubtitleErrorCode.PROVIDER_CONNECTION_FAILED ->
-            if (stage == SubtitlePipelineStage.SEARCH) {
-                context.getString(R.string.subtitle_search_network_error)
-            } else {
-                context.getString(R.string.subtitle_download_network_error)
+    ): String {
+        fun stringOrFallback(resId: Int, ar: String, en: String): String =
+            runCatching { context.getString(resId) }.getOrElse {
+                val lang = runCatching {
+                    @Suppress("DEPRECATION")
+                    val cfg = context.resources.configuration
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                        cfg.locales[0]?.language
+                    } else {
+                        cfg.locale?.language
+                    }
+                }.getOrNull() ?: Locale.getDefault().language
+                if (lang.equals("ar", ignoreCase = true)) ar else en
             }
-        SubtitleErrorCode.PROVIDER_REJECTED,
-        SubtitleErrorCode.PROVIDER_QUOTA_OR_BLOCKED ->
-            context.getString(R.string.subtitle_search_provider_rejected)
-        SubtitleErrorCode.PROVIDER_PARSE_FAILED ->
-            context.getString(R.string.subtitle_error_provider_invalid_response)
-        SubtitleErrorCode.DOWNLOAD_CONNECTION_FAILED ->
-            context.getString(R.string.subtitle_download_network_error)
-        SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE ->
-            context.getString(R.string.subtitle_error_download_link_unavailable)
-        SubtitleErrorCode.INVALID_RESPONSE_NOT_SUBTITLE ->
-            context.getString(R.string.subtitle_error_invalid_response)
-        SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT ->
-            context.getString(R.string.subtitle_error_archive_empty_or_corrupt)
-        SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT ->
-            context.getString(R.string.subtitle_error_encoding_corrupt)
-        SubtitleErrorCode.UNSUPPORTED_SUBTITLE_FORMAT ->
-            context.getString(R.string.subtitle_unsupported_format)
-        SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
-        SubtitleErrorCode.INTERNAL_PARSER_FAILURE ->
-            context.getString(R.string.subtitle_error_no_valid_cues)
-        SubtitleErrorCode.FILE_TOO_LARGE ->
-            context.getString(R.string.subtitle_error_file_too_large)
-        SubtitleErrorCode.PREVIEW_FAILED ->
-            context.getString(R.string.subtitle_error_preview_failed)
-        SubtitleErrorCode.ATTACHMENT_FAILED ->
-            context.getString(R.string.subtitle_attach_failed)
-        SubtitleErrorCode.PLAYER_NOT_READY ->
-            context.getString(R.string.subtitle_player_not_ready)
-        SubtitleErrorCode.VIDEO_CHANGED ->
-            if (stage == SubtitlePipelineStage.TRANSLATION) {
-                context.getString(R.string.subtitle_video_changed_translate)
-            } else {
-                context.getString(R.string.subtitle_video_changed_attach)
-            }
-        SubtitleErrorCode.NO_ACTIVE_VIDEO ->
-            context.getString(R.string.subtitle_no_active_video)
-        SubtitleErrorCode.TRANSLATION_FAILED ->
-            context.getString(R.string.subtitle_translate_failed)
+
+        return when (code) {
+            SubtitleErrorCode.NO_MATCHING_RESULTS ->
+                stringOrFallback(
+                    R.string.subtitle_search_empty,
+                    "لا توجد نتائج مطابقة لهذا الاسم أو الحلقة.",
+                    "No matching subtitles found for this title or episode."
+                )
+            SubtitleErrorCode.PROVIDER_CONNECTION_FAILED ->
+                if (stage == SubtitlePipelineStage.SEARCH) {
+                    stringOrFallback(
+                        R.string.subtitle_search_network_error,
+                        "تعذر الاتصال بخدمة الترجمة. تحقّق من اتصال الإنترنت ثم أعد المحاولة.",
+                        "Could not connect to the subtitle service. Check your internet connection and try again."
+                    )
+                } else {
+                    stringOrFallback(
+                        R.string.subtitle_download_network_error,
+                        "تعذر تنزيل الترجمة بسبب مشكلة في الاتصال. تحقّق من الإنترنت ثم أعد المحاولة.",
+                        "Could not download the subtitle due to a network problem. Check your internet connection and try again."
+                    )
+                }
+            SubtitleErrorCode.PROVIDER_REJECTED,
+            SubtitleErrorCode.PROVIDER_QUOTA_OR_BLOCKED ->
+                stringOrFallback(
+                    R.string.subtitle_search_provider_rejected,
+                    "رفض مزود الترجمة الطلب أو تم بلوغ الحد المؤقت للخدمة. انتظر قليلاً أو جرّب لاحقاً.",
+                    "The subtitle provider rejected the request or hit a temporary rate limit. Wait a moment or try again later."
+                )
+            SubtitleErrorCode.PROVIDER_PARSE_FAILED ->
+                stringOrFallback(
+                    R.string.subtitle_error_provider_invalid_response,
+                    "تعذر قراءة نتائج خدمة الترجمة حالياً. جرّب إعادة البحث بعد لحظات.",
+                    "Could not read the subtitle service response right now. Please try searching again shortly."
+                )
+            SubtitleErrorCode.DOWNLOAD_CONNECTION_FAILED ->
+                stringOrFallback(
+                    R.string.subtitle_download_network_error,
+                    "تعذر تنزيل الترجمة بسبب مشكلة في الاتصال. تحقّق من الإنترنت ثم أعد المحاولة.",
+                    "Could not download the subtitle due to a network problem. Check your internet connection and try again."
+                )
+            SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE ->
+                stringOrFallback(
+                    R.string.subtitle_error_download_link_unavailable,
+                    "رابط تنزيل هذه الترجمة غير متاح حالياً. جرّب اختيار نتيجة أخرى.",
+                    "The download link for this subtitle is currently unavailable. Try picking another result."
+                )
+            SubtitleErrorCode.INVALID_RESPONSE_NOT_SUBTITLE ->
+                stringOrFallback(
+                    R.string.subtitle_error_invalid_response,
+                    "أعاد المصدر صفحة غير صالحة بدلاً من ملف الترجمة. جرّب نتيجة أخرى.",
+                    "The provider returned an invalid page instead of a subtitle file. Try another result."
+                )
+            SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT ->
+                stringOrFallback(
+                    R.string.subtitle_error_archive_empty_or_corrupt,
+                    "تعذر استخراج ملف الترجمة من الأرشيف المضغوط أو لم يُعثر على ملف مناسب للحلقة. جرّب نتيجة أخرى.",
+                    "Could not extract a matching subtitle file from the archive. Try another result."
+                )
+            SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT ->
+                stringOrFallback(
+                    R.string.subtitle_error_encoding_corrupt,
+                    "ملف الترجمة تالف أو بترميز نصي غير مكتمل. جرّب نتيجة أخرى.",
+                    "This subtitle file is corrupted or has incomplete text encoding. Try another result."
+                )
+            SubtitleErrorCode.UNSUPPORTED_SUBTITLE_FORMAT ->
+                stringOrFallback(
+                    R.string.subtitle_unsupported_format,
+                    "صيغة ملف الترجمة غير مدعومة. جرّب نتيجة أخرى بصيغة SRT أو ASS أو VTT.",
+                    "Unsupported subtitle format. Try another result in SRT, ASS, or VTT format."
+                )
+            SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+            SubtitleErrorCode.INTERNAL_PARSER_FAILURE ->
+                stringOrFallback(
+                    R.string.subtitle_error_no_valid_cues,
+                    "تم تنزيل الملف لكنه لا يحتوي على مقاطع ترجمة قابلة للتشغيل. جرّب نتيجة أخرى.",
+                    "The file downloaded, but it contains no playable subtitle cues. Try another result."
+                )
+            SubtitleErrorCode.FILE_TOO_LARGE ->
+                stringOrFallback(
+                    R.string.subtitle_error_file_too_large,
+                    "حجم ملف الترجمة يتجاوز الحد المسموح. جرّب نتيجة أخرى.",
+                    "The subtitle file exceeds the allowed size limit. Try another result."
+                )
+            SubtitleErrorCode.PREVIEW_FAILED ->
+                stringOrFallback(
+                    R.string.subtitle_error_preview_failed,
+                    "تعذر تحميل معاينة الترجمة لهذا الملف. جرّب نتيجة أخرى.",
+                    "Could not load a preview for this subtitle file. Try another result."
+                )
+            SubtitleErrorCode.ATTACHMENT_FAILED ->
+                stringOrFallback(
+                    R.string.subtitle_attach_failed,
+                    "تعذر ربط الترجمة بالمشغل الحالي. جرّب نتيجة أخرى.",
+                    "Could not attach the subtitle to the active player. Try another result."
+                )
+            SubtitleErrorCode.PLAYER_NOT_READY ->
+                stringOrFallback(
+                    R.string.subtitle_player_not_ready,
+                    "المشغل غير جاهز لإرفاق الترجمة حالياً.",
+                    "The player is not ready to attach subtitles right now."
+                )
+            SubtitleErrorCode.VIDEO_CHANGED ->
+                if (stage == SubtitlePipelineStage.TRANSLATION) {
+                    stringOrFallback(
+                        R.string.subtitle_video_changed_translate,
+                        "تغيّر الفيديو أثناء ترجمة النص بالذكاء الاصطناعي؛ أعد المحاولة على الفيديو الحالي.",
+                        "The active video changed while translating subtitles; try again on the current video."
+                    )
+                } else {
+                    stringOrFallback(
+                        R.string.subtitle_video_changed_attach,
+                        "تغيّر الفيديو أثناء تنزيل الترجمة؛ أعد اختيار الترجمة للفيديو الحالي.",
+                        "The active video changed while downloading subtitles; select subtitles again for the current video."
+                    )
+                }
+            SubtitleErrorCode.NO_ACTIVE_VIDEO ->
+                stringOrFallback(
+                    R.string.subtitle_no_active_video,
+                    "لا يوجد فيديو نشط لإرفاق الترجمة به.",
+                    "There is no active video to attach subtitles to."
+                )
+            SubtitleErrorCode.TRANSLATION_FAILED ->
+                stringOrFallback(
+                    R.string.subtitle_translate_failed,
+                    "تعذر إتمام ترجمة النص بالذكاء الاصطناعي حالياً. تحقّق من الاتصال أو جرّب ملف ترجمة آخر.",
+                    "Could not complete AI subtitle translation right now. Check your connection or try another subtitle."
+                )
+        }
     }
 }

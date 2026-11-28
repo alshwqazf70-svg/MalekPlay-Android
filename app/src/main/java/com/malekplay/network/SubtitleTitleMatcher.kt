@@ -480,6 +480,7 @@ object SubtitleTitleMatcher {
             titleSimilarity >= STRONG_MATCH_THRESHOLD
 
         val isAcceptable = !hasHardMediaTypeConflict &&
+            !hasSequelConflict &&
             titleSimilarity >= MIN_ACCEPTABLE_SCORE &&
             finalScore >= MIN_ACCEPTABLE_SCORE - 5
 

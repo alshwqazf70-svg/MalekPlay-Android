@@ -603,7 +603,8 @@ class OnlineSubtitleRepository internal constructor(
     context: Context,
     private val vault: NetworkCredentialVault,
     private val client: OkHttpClient,
-    private val subf2mProvider: Subf2mSubtitleProvider
+    private val subf2mProvider: Subf2mSubtitleProvider,
+    private val credentialOverride: ((String) -> Pair<String, String>?)? = null
 ) {
     constructor(context: Context, vault: NetworkCredentialVault) : this(
         context = context,
@@ -611,6 +612,9 @@ class OnlineSubtitleRepository internal constructor(
         client = defaultHttpClient(),
         subf2mProvider = Subf2mSubtitleProvider()
     )
+
+    private fun loadSlot(slot: String): Pair<String, String>? =
+        credentialOverride?.invoke(slot) ?: vault.load(slot)
 
     private val app = context.applicationContext
     // Download redirects are followed manually so every hop is checked before
@@ -645,17 +649,17 @@ class OnlineSubtitleRepository internal constructor(
     }
 
     fun hasCredentials(): Boolean = runCatching {
-        val key = vault.load(KEY_SLOT)?.first
-        val user = vault.load(USER_SLOT)
+        val key = loadSlot(KEY_SLOT)?.first
+        val user = loadSlot(USER_SLOT)
         !key.isNullOrBlank() && !user?.first.isNullOrBlank() && !user?.second.isNullOrBlank()
     }.getOrDefault(false)
 
     fun hasSubdlKey(): Boolean = runCatching {
-        !vault.load(SUBDL_KEY_SLOT)?.first.isNullOrBlank()
+        !loadSlot(SUBDL_KEY_SLOT)?.first.isNullOrBlank()
     }.getOrDefault(false)
 
     fun hasWebsiteKey(): Boolean = runCatching {
-        !vault.load(WEBSITE_KEY_SLOT)?.first.isNullOrBlank()
+        !loadSlot(WEBSITE_KEY_SLOT)?.first.isNullOrBlank()
     }.getOrDefault(false)
 
     fun saveProviderApiKeys(subdlKey: String, websiteKey: String) {
@@ -752,7 +756,7 @@ class OnlineSubtitleRepository internal constructor(
         val failures = mutableListOf<Throwable>()
 
         // 1. SubDL (primary when API key is configured).
-        val subdlKey = runCatching { vault.load(SUBDL_KEY_SLOT)?.first }
+        val subdlKey = runCatching { loadSlot(SUBDL_KEY_SLOT)?.first }
             .getOrNull()?.takeIf { it.isNotBlank() }
         val primaryResults = if (subdlKey != null) {
             val attempt = runCatching {
@@ -1047,7 +1051,7 @@ class OnlineSubtitleRepository internal constructor(
         val request = Request.Builder().url(url)
             .header("User-Agent", AGENT).header("Accept", "application/json")
             .apply {
-                val bearer = vault.load(WEBSITE_KEY_SLOT)?.first
+                val bearer = loadSlot(WEBSITE_KEY_SLOT)?.first
                 if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")
             }.get().build()
         val data = execute(request).optJSONArray("data") ?: return emptyList()
@@ -1174,7 +1178,7 @@ class OnlineSubtitleRepository internal constructor(
             .header("User-Agent", AGENT)
             .header("Accept", "application/json")
             .apply {
-                val bearer = vault.load(WEBSITE_KEY_SLOT)?.first
+                val bearer = loadSlot(WEBSITE_KEY_SLOT)?.first
                 if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")
             }.get().build()
         val apiPayload = try {
@@ -1214,7 +1218,7 @@ class OnlineSubtitleRepository internal constructor(
             .header("User-Agent", AGENT)
             .header("Accept", "*/*")
             .apply {
-                val bearer = vault.load(WEBSITE_KEY_SLOT)?.first
+                val bearer = loadSlot(WEBSITE_KEY_SLOT)?.first
                 if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")
             }.get().build()
         return withDownloadResponse(downloadRequest, PUBLIC_HOST) { response ->
@@ -1255,12 +1259,15 @@ class OnlineSubtitleRepository internal constructor(
                     expectedTitle = subtitle.matchedTitle ?: subtitle.release
                 )
             } else {
-                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
-                    stage = SubtitlePipelineStage.PARSING,
-                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
-                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
-                    provider = PUBLIC_PROVIDER
-                )
+                val ext = detect(bytes, preferArabic) ?: run {
+                    decodeSubtitleBytes(bytes, preferArabic)
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                        provider = PUBLIC_PROVIDER
+                    )
+                }
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
                 if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
                     throw SubtitlePipelineException(
@@ -1333,12 +1340,15 @@ class OnlineSubtitleRepository internal constructor(
                 expectedTitle = subtitle.matchedTitle ?: subtitle.release
             )
         } else {
-            val extension = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
-                stage = SubtitlePipelineStage.PARSING,
-                code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
-                userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
-                provider = SUBF2M_PROVIDER
-            )
+            val extension = detect(bytes, preferArabic) ?: run {
+                decodeSubtitleBytes(bytes, preferArabic)
+                throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.PARSING,
+                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                    provider = SUBF2M_PROVIDER
+                )
+            }
             val normalized = normalizeSubtitleForStorage(bytes, extension, preferArabic)
             if (!hasRenderableSubtitleCues(normalized, extension, preferArabic)) {
                 throw SubtitlePipelineException(
@@ -1636,7 +1646,7 @@ class OnlineSubtitleRepository internal constructor(
             .header("User-Agent", AGENT)
             .header("Accept", "*/*")
             .apply {
-                val key = vault.load(SUBDL_KEY_SLOT)?.first
+                val key = loadSlot(SUBDL_KEY_SLOT)?.first
                 if (!key.isNullOrBlank()) header("x-api-key", key)
             }.get().build()
         return withDownloadResponse(downloadRequest, "subdl.com") { response ->
@@ -1677,12 +1687,15 @@ class OnlineSubtitleRepository internal constructor(
                     expectedTitle = subtitle.matchedTitle ?: subtitle.release
                 )
             } else {
-                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
-                    stage = SubtitlePipelineStage.PARSING,
-                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
-                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
-                    provider = SUBDL_PROVIDER
-                )
+                val ext = detect(bytes, preferArabic) ?: run {
+                    decodeSubtitleBytes(bytes, preferArabic)
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                        provider = SUBDL_PROVIDER
+                    )
+                }
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
                 if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
                     throw SubtitlePipelineException(
@@ -1792,12 +1805,15 @@ class OnlineSubtitleRepository internal constructor(
             val bytes = unwrapGzipIfNeeded(rawBytes)
             require(bytes.isNotEmpty() && bytes.size <= MAX_BYTES) { "حجم ملف الترجمة غير صالح" }
             val target = if (bytes.isZip()) extract(bytes, dir, fileId, preferArabicLegacy = preferArabic) else {
-                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
-                    stage = SubtitlePipelineStage.PARSING,
-                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
-                    userMessage = "الملف لا يحتوي على مقاطع ترجمة صالحة",
-                    provider = "opensubtitles"
-                )
+                val ext = detect(bytes, preferArabic) ?: run {
+                    decodeSubtitleBytes(bytes, preferArabic)
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "الملف لا يحتوي على مقاطع ترجمة صالحة",
+                        provider = "opensubtitles"
+                    )
+                }
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
                 if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
                     throw SubtitlePipelineException(
@@ -1827,6 +1843,7 @@ class OnlineSubtitleRepository internal constructor(
     ): File {
         var bestCandidate: Triple<String, ByteArray, Int>? = null
         var sawSupportedExtensionEntry = false
+        var sawEpisodeConflictEntry = false
         val cleanedExpectedTitle = expectedTitle
             ?.let { SubtitleQueryCleaner.clean(it).title.ifBlank { it } }
             ?.takeIf { it.isNotBlank() }
@@ -1869,6 +1886,14 @@ class OnlineSubtitleRepository internal constructor(
             if (seasonNumber != null || episodeNumber != null) {
                 val parsedEp = SubtitleResultPolicy.parseReleaseEpisode(normalizedPath)
                 val isMultiRange = SubtitleResultPolicy.isMultiEpisodeRange(normalizedPath, seasonNumber)
+                val explicitConflict = !isMultiRange && (
+                    (seasonNumber != null && parsedEp?.first != null && parsedEp.first != seasonNumber) ||
+                        (episodeNumber != null && parsedEp?.second != null && parsedEp.second != episodeNumber)
+                    )
+                if (explicitConflict) {
+                    sawEpisodeConflictEntry = true
+                    return
+                }
                 when {
                     isMultiRange -> score -= 120
                     seasonNumber != null && episodeNumber != null &&
@@ -1877,9 +1902,6 @@ class OnlineSubtitleRepository internal constructor(
                     episodeNumber != null && parsedEp?.second == episodeNumber &&
                         (seasonNumber == null || parsedEp.first == null || parsedEp.first == seasonNumber) ->
                         score += 95
-                    (seasonNumber != null && parsedEp?.first != null && parsedEp.first != seasonNumber) ||
-                        (episodeNumber != null && parsedEp?.second != null && parsedEp.second != episodeNumber) ->
-                        score -= 250
                 }
             }
 
@@ -2009,18 +2031,18 @@ class OnlineSubtitleRepository internal constructor(
 
         val chosen = bestCandidate
         if (chosen != null) {
-            if (episodeNumber != null && chosen.third <= -200) {
-                throw SubtitlePipelineException(
-                    stage = SubtitlePipelineStage.ARCHIVE,
-                    code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
-                    userMessage = "الأرشيف لا يحتوي على ترجمة مطابقة للحلقة المطلوبة"
-                )
-            }
             return writeSubtitleAtomically(
                 dir,
                 "$outputPrefix.${chosen.first}",
                 chosen.second,
                 preferArabicLegacy
+            )
+        }
+        if (sawEpisodeConflictEntry) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ARCHIVE,
+                code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
+                userMessage = "الأرشيف لا يحتوي على ترجمة مطابقة للحلقة المطلوبة"
             )
         }
         if (sawSupportedExtensionEntry) {
@@ -2193,8 +2215,8 @@ class OnlineSubtitleRepository internal constructor(
         runCatching { isTrustedHttpsHost(Uri.parse(url), baseDomain) }.getOrDefault(false)
 
     private fun credentials(): Pair<String, Pair<String, String>> {
-        val key = vault.load(KEY_SLOT)?.first ?: error("أدخل مفتاح API في نافذة البحث")
-        val account = vault.load(USER_SLOT) ?: error("أدخل حساب OpenSubtitles")
+        val key = loadSlot(KEY_SLOT)?.first ?: error("أدخل مفتاح API في نافذة البحث")
+        val account = loadSlot(USER_SLOT) ?: error("أدخل حساب OpenSubtitles")
         require(key.isNotBlank() && account.first.isNotBlank() && account.second.isNotBlank())
         return key to account
     }

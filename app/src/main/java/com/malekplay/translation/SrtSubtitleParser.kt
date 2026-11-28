@@ -10,7 +10,7 @@ import java.util.Locale
 /** Small, deterministic SRT/VTT/ASS/SSA parser helpers kept independent from ML Kit for unit testing. */
 internal object SrtSubtitleParser {
     private val timingPattern = Regex(
-        """^\s*((?:\d{1,3}:)?[0-5]?\d:[0-5]\d(?:[,.]\d{1,4}|:\d{1,2})?)\s*-->\s*((?:\d{1,3}:)?[0-5]?\d:[0-5]\d(?:[,.]\d{1,4}|:\d{1,2})?)(?:\s+.*)?\s*$"""
+        """^\s*((?:\d{1,3}:)?[0-5]?\d:[0-5]?\d(?:[,.]\d{1,4}|:\d{1,2})?)\s*-->\s*((?:\d{1,3}:)?[0-5]?\d:[0-5]?\d(?:[,.]\d{1,4}|:\d{1,2})?)(?:\s+.*)?\s*$"""
     )
     private val invisibleDirectionMarks = Regex("""[\u0000\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0\u061C]""")
     private val invalidControlChars = Regex("""[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]""")
@@ -210,13 +210,8 @@ internal object SrtSubtitleParser {
     fun decode(bytes: ByteArray): String {
         require(bytes.isNotEmpty()) { "ملف الترجمة فارغ" }
         return when {
-            bytes.startsWith(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())) -> {
-                val utf8 = inspectUtf8(bytes, 3)
-                require(utf8.status == Utf8Status.VALID) {
-                    "ملف الترجمة مبتور أو يحتوي على بيانات ترميز غير مكتملة"
-                }
-                utf8.text.orEmpty()
-            }
+            bytes.startsWith(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())) ->
+                decodeStrict(bytes, 3, StandardCharsets.UTF_8, unitSize = 1)
             bytes.startsWith(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00.toByte(), 0x00.toByte())) ->
                 decodeStrict(bytes, 4, Charset.forName("UTF-32LE"), unitSize = 4)
             bytes.startsWith(byteArrayOf(0x00.toByte(), 0x00.toByte(), 0xFE.toByte(), 0xFF.toByte())) ->

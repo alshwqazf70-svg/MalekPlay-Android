@@ -536,10 +536,10 @@ internal class Subf2mSubtitleProvider(
     internal fun isExactEpisode(release: String, season: Int, episode: Int): Boolean {
         val normalized = SubtitleQueryCleaner.normalizeDigits(release)
         val patterns = listOf(
-            Regex("(?i)\\bs0*$season[ ._-]*e0*$episode\\b"),
-            Regex("(?i)\\b0*$season\\s*x\\s*0*$episode\\b"),
-            Regex("(?i)\\bseason[ ._-]*0*$season[ ._-]*(?:episode|ep\\.?|-)[ ._-]*0*$episode\\b"),
-            Regex("(?:الموسم|موسم|الجزء|جزء|ج)[ ._-]*0*$season[ ._-]*(?:الحلقة|الحلقه|حلقة|حلقه|ح)[ ._-]*0*$episode\\b")
+            Regex("(?i)(?:^|(?<![A-Za-z0-9]))s0*$season[ ._-]*e0*$episode(?=$|(?![A-Za-z0-9]))"),
+            Regex("(?i)(?:^|(?<![A-Za-z0-9]))0*$season\\s*x\\s*0*$episode(?=$|(?![A-Za-z0-9]))"),
+            Regex("(?i)(?:^|(?<![A-Za-z0-9]))season[ ._-]*0*$season[ ._-]*(?:episode|ep\\.?|-)[ ._-]*0*$episode(?=$|(?![A-Za-z0-9]))"),
+            Regex("(?:الموسم|موسم|الجزء|جزء|ج)[ ._-]*0*$season[ ._-]*(?:الحلقة|الحلقه|حلقة|حلقه|ح)[ ._-]*0*$episode(?=$|(?![0-9]))")
         )
         return patterns.any { it.containsMatchIn(normalized) } &&
             !SubtitleResultPolicy.isMultiEpisodeRange(normalized, season) &&
