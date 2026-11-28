@@ -912,6 +912,11 @@ class UltraShareViewModel @Inject constructor(
                                         releaseLegacyWifiNetwork()
                                     }
                                 },
+                                // Keep the foreground service alive and negotiate Mesh on
+                                // the joining device after the authenticated MPC2 session is ready.
+                                onSessionReady = { readyHost ->
+                                    UltraShareForegroundService.startMeshSession(context, readyHost)
+                                }
                             )
                             UltraShareDiagnostics.event(
                                 "CONTROL_CHANNEL",
