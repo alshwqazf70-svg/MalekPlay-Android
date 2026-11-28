@@ -1002,9 +1002,11 @@ private fun GroupScreenMirrorCard(
 ) {
     val hostMirror = state.mirrorHostState
     val incomingOffer = state.incomingMirrorOffer
-    val isHostRole = (state.receiving && incomingOffer == null) &&
-        (state.activePeers.isNotEmpty() || hostMirror.active || hostMirror.starting)
-    val isWaitingHost = state.receiving && !connected && !hostMirror.active && !hostMirror.starting && incomingOffer == null
+    // Receiving is enabled on both sides for full-duplex file transfer; it is not a
+    // reliable host signal. Only the authenticated Mesh authority may capture its screen.
+    val isHostRole = state.meshRoomAuthority && state.meshRoomReady
+    val isWaitingHost = state.meshRoomAuthority && !state.meshRoomReady &&
+        !hostMirror.active && !hostMirror.starting && incomingOffer == null
     val availableAudioModes = com.malekplay.network.UltraShareScreenMirrorPolicy.availableAudioModes()
     val selectedAudioMode = state.mirrorAudioMode.takeIf { it in availableAudioModes }
         ?: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE
@@ -1100,29 +1102,11 @@ private fun GroupScreenMirrorCard(
                 }
             }
         } else if (isWaitingHost) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onStartScreenMirror,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFB66CFF),
-                        contentColor = Color(0xFF190F22)
-                    )
-                ) {
-                    Text("بدء البث الآن", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onCreateMirrorGroup,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD7A0FF)),
-                    border = BorderStroke(1.dp, Color(0xFF9A63C7))
-                ) {
-                    Text("عرض رمز QR", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            Text(
+                "تم إنشاء الغرفة؛ جارٍ إكمال التحقق الآمن من أعضاء Mesh. سيظهر زر بدء البث عند جاهزية الغرفة.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall
+            )
         } else if (incomingOffer != null) {
             val offerAudioLabel = when (incomingOffer.audioMode) {
                 com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode.INTERNAL_AUDIO -> "صوت داخلي + صورة"
