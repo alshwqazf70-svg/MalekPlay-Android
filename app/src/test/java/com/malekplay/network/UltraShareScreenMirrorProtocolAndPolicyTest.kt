@@ -17,6 +17,13 @@ import java.util.concurrent.Executors
 
 class UltraShareScreenMirrorProtocolAndPolicyTest {
 
+    @Test
+    fun screenMirrorStreamPortDoesNotCollideWithMeshDirectControlPort() {
+        assertTrue(UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT in 1024..65535)
+        assertNotEquals(38_746, UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT)
+        assertEquals(38_747, UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT)
+    }
+
     private val sessionId = "0123456789abcdef0123456789abcdef"
     private val hostPeerId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     private val viewerPeerId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
