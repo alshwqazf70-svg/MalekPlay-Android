@@ -1106,8 +1106,10 @@ private fun GroupScreenMirrorCard(
             }
         } else if (isWaitingHost) {
             Text(
-                "تم إنشاء الغرفة؛ جارٍ إكمال التحقق الآمن من أعضاء Mesh. سيظهر زر بدء البث عند جاهزية الغرفة.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                state.error ?: state.status
+                    ?: "تم إنشاء الغرفة؛ جارٍ إكمال التحقق الآمن من أعضاء Mesh. سيظهر زر بدء البث عند جاهزية الغرفة.",
+                color = if (state.error != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall
             )
         } else if (incomingOffer != null) {
