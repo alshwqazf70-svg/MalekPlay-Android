@@ -177,8 +177,8 @@ class ScreenMirrorViewerClient internal constructor(
             var expectedAudioSeq = -1L
             var droppedTotal = 0L
             var audioCount = 0L
-            var terminalFirstFrameTimeout = false
-            while (!closed.get() && isActive && !terminalFirstFrameTimeout) {
+            val terminalFirstFrameTimeout = AtomicBoolean(false)
+            while (!closed.get() && isActive && !terminalFirstFrameTimeout.get()) {
                 if (attempt > 0) {
                     if (attempt > maxReconnectAttempts) {
                         _status.value = _status.value.copy(
@@ -214,7 +214,6 @@ class ScreenMirrorViewerClient internal constructor(
                             streamKey = streamKeyCopy
                         )
                         socket.soTimeout = STREAM_READ_TIMEOUT_MS
-                        attempt = 0
                         expectedVideoSeq = -1L
                         expectedAudioSeq = -1L
                         synchronized(playbackLock) {
@@ -240,7 +239,7 @@ class ScreenMirrorViewerClient internal constructor(
                                         onRequestKeyframe()
                                     }
                                     MirrorViewerPlaybackTracker.WatchdogAction.TIMED_OUT -> {
-                                        terminalFirstFrameTimeout = true
+                                        terminalFirstFrameTimeout.set(true)
                                         _status.value = _status.value.copy(
                                             phase = ConnectionPhase.ERROR,
                                             errorMessage = "تم الاتصال بمصدر الفيديو، لكن تعذر وصول وعرض الإطار الأول."
@@ -260,6 +259,9 @@ class ScreenMirrorViewerClient internal constructor(
                         cipher.use { session ->
                             while (!closed.get() && isActive && !socket.isClosed) {
                                 val frame = session.readFrame(input)
+                                // Count a connection as stable only after authenticated stream traffic arrives.
+                                // Resetting at handshake alone allowed repeated empty connections to retry forever.
+                                attempt = 0
                                 val hdr = frame.header
                                 val prevDropped = droppedTotal
                                 when (hdr.frameType) {
@@ -393,7 +395,7 @@ class ScreenMirrorViewerClient internal constructor(
                     )
                     break
                 } catch (failure: Exception) {
-                    if (closed.get() || terminalFirstFrameTimeout || synchronized(playbackLock) { playbackTracker.decoderError != null }) break
+                    if (closed.get() || terminalFirstFrameTimeout.get() || synchronized(playbackLock) { playbackTracker.decoderError != null }) break
                     attempt++
                     _status.value = _status.value.copy(
                         phase = ConnectionPhase.RECONNECTING,
