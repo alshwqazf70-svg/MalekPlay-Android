@@ -478,23 +478,36 @@ fun VideoPlayerScreen(
             Toast.makeText(context, "تم إرسال أمر التشغيل إلى ${device.name}", Toast.LENGTH_LONG).show()
         }
     }
+    val currentFolderName = currentVideo?.folderName.orEmpty()
+    val currentFolderPath = currentVideo?.folderPath.orEmpty()
+    val inferredEpisodeKey = remember(currentVideoId, currentVideoTitle, currentFolderName, currentFolderPath) {
+        VideoKindClassifier.episodeSortKey(currentVideoTitle, currentFolderName, currentFolderPath)
+    }
     val subtitleQuery = remember(currentVideoId, currentVideoTitle) {
         com.malekplay.network.SubtitleQueryCleaner.clean(currentVideoTitle)
     }
-    // Include a parsed release year in the editable query, but never include
-    // resolution/codec/release-group noise or the SxxExx suffix.
-    val initialSubtitleQuery = remember(subtitleQuery) {
-        subtitleQuery.title + (subtitleQuery.year?.let { " $it" } ?: "")
+    // Include a parsed release year in the editable query, or fall back to the parent
+    // series folder name when the episode file itself is named only e.g. "S01E05.mkv".
+    val initialSubtitleQuery = remember(subtitleQuery, inferredEpisodeKey) {
+        val baseTitle = subtitleQuery.title.ifBlank {
+            inferredEpisodeKey?.seriesKey
+                ?.takeIf { key ->
+                    key !in setOf("storage", "emulated", "0", "sdcard", "mnt", "content", "file")
+                }
+                ?.let(VideoKindClassifier::formatSeriesDisplayName)
+                .orEmpty()
+        }
+        baseTitle + (subtitleQuery.year?.let { " $it" } ?: "")
     }
-    var onlineQuery by remember(currentVideoId, currentVideoTitle) {
+    var onlineQuery by remember(currentVideoId, currentVideoTitle, currentFolderName) {
         mutableStateOf(initialSubtitleQuery)
     }
     var onlineLanguage by remember { mutableStateOf("ar,en") }
-    var onlineSeason by remember(currentVideoId, currentVideoTitle) {
-        mutableStateOf(subtitleQuery.season?.toString().orEmpty())
+    var onlineSeason by remember(currentVideoId, currentVideoTitle, currentFolderName) {
+        mutableStateOf((subtitleQuery.season ?: inferredEpisodeKey?.season)?.toString().orEmpty())
     }
-    var onlineEpisode by remember(currentVideoId, currentVideoTitle) {
-        mutableStateOf(subtitleQuery.episode?.toString().orEmpty())
+    var onlineEpisode by remember(currentVideoId, currentVideoTitle, currentFolderName) {
+        mutableStateOf((subtitleQuery.episode ?: inferredEpisodeKey?.episode)?.toString().orEmpty())
     }
 
     LaunchedEffect(currentVideoId, currentVideoTitle) {

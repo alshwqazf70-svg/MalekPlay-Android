@@ -1,9 +1,14 @@
 package com.malekplay.network
 
+import java.util.Locale
+
 /** Pure provider-result policy, kept independent from Android and HTTP for JVM tests. */
 internal object SubtitleResultPolicy {
     fun combineCandidates(candidateResults: Iterable<List<OnlineSubtitle>>): List<OnlineSubtitle> =
         candidateResults.flatten().distinctBy { it.provider + ":" + it.sourceId }
+
+    fun combineCandidates(vararg groups: List<OnlineSubtitle>): List<OnlineSubtitle> =
+        combineCandidates(groups.asList())
 
     /**
      * A provider's episode filters can be overly strict or incomplete. Retry with
@@ -21,8 +26,28 @@ internal object SubtitleResultPolicy {
         val scopedResults = episodeSearch()
         if (season == null && episode == null) return scopedResults
         if (!shouldFallback(scopedResults)) return scopedResults
-        // Preserve exact episode hits and augment them with broader title hits.
         return scopedResults + titleSearch()
+    }
+
+    /**
+     * Checks whether [results] already contain confirmed matches in both Arabic and English
+     * after applying episode/season filtering. Prevents wrong-episode or weak partial hits from
+     * prematurely stopping multi-provider search.
+     */
+    fun hasConfirmedBilingualCoverage(
+        results: List<OnlineSubtitle>,
+        season: Int?,
+        episode: Int?,
+        queryTitle: String? = null,
+        queryYear: Int? = null
+    ): Boolean {
+        if (results.isEmpty()) return false
+        val ranked = rankAndFilter(results, "ar,en", season, episode, queryTitle, queryYear)
+        val confirmedLanguages = ranked
+            .filter { it.matchConfidence == SubtitleMatchConfidence.CONFIRMED }
+            .map { SubtitleQueryCleaner.normalizeLanguage(it.language) }
+            .toSet()
+        return confirmedLanguages.containsAll(setOf("ar", "en"))
     }
 
     /**
@@ -33,40 +58,53 @@ internal object SubtitleResultPolicy {
         result.providerSeasonNumber?.takeIf { it > 0 } ?: parseReleaseEpisode(result.release)?.first
     }.distinct().sorted()
 
-    /** Reject releases that describe a season pack or more than one episode. */
     private fun normalizeEpisodeRelease(release: String): String =
-        release.replace(Regex("[._]+"), " ")
+        SubtitleQueryCleaner.normalizeDigits(release).replace(Regex("[._]+"), " ")
 
     internal fun isSeasonPackRelease(release: String): Boolean = Regex(
-        """(?i)\b(?:full\s+season|season\s+pack|all\s+episodes|complete\s+season\s*0*\d+|season\s*0*\d+\s*(?:complete|pack|batch)|s0*\d{1,2}\s*(?:complete|pack))\b"""
+        """(?i)(?:\b(?:full\s+season|season\s+pack|all\s+episodes|complete\s+season(?:\s*0*\d+)?|season\s*0*\d+\s*(?:complete|pack|batch|full)|s0*\d{1,2}\s*(?:complete|pack|full))\b|الموسم\s*الكامل|موسم\s*كامل|جميع\s*الحلقات|كامل\s*الموسم)"""
     ).containsMatchIn(normalizeEpisodeRelease(release))
 
-    internal fun isMultiEpisodeRange(release: String, season: Int): Boolean {
+    internal fun isMultiEpisodeRange(release: String, season: Int? = null): Boolean {
         val normalized = normalizeEpisodeRelease(release)
         val seasonEpisodeRange = Regex(
-            """(?i)\bS0*(\d{1,2})E0*(\d{1,3})\s*(?:-|–|—|\bto\b|\bthrough\b|\band\b|&|,|\+|E)\s*(?:S0*(\d{1,2}))?E?0*(\d{1,3})\b"""
+            """(?i)\bS0*(\d{1,2})\s*E0*(\d{1,3})\s*(?:-|–|—|~|\bto\b|\bthrough\b|\band\b|&|,|\+|E)\s*(?:S0*(\d{1,2})\s*)?E?0*(\d{1,3})\b"""
+        )
+        val adjacentMultiEpisode = Regex(
+            """(?i)\bS0*(\d{1,2})\s*E0*(\d{1,3})E0*(\d{1,3})\b"""
         )
         val xEpisodeRange = Regex(
-            """(?i)\b0*(\d{1,2})x0*(\d{1,3})\s*(?:-|–|—|\bto\b|\bthrough\b)\s*(?:(0*\d{1,2})x)?0*(\d{1,3})\b"""
+            """(?i)\b0*(\d{1,2})\s*x\s*0*(\d{1,3})\s*(?:-|–|—|~|\bto\b|\bthrough\b)\s*(?:(0*\d{1,2})\s*x\s*)?0*(\d{1,3})\b"""
         )
         val namedEpisodeRange = Regex(
-            """(?i)\bSeason\s*0*(\d{1,2})\s+Episodes?\s*0*(\d{1,3})\s*(?:-|–|—|\bto\b|\bthrough\b)\s*(?:Episode\s*)?0*(\d{1,3})\b"""
+            """(?i)\bSeason\s*0*(\d{1,2})\s+Episodes?\s*0*(\d{1,3})\s*(?:-|–|—|~|\bto\b|\bthrough\b)\s*(?:Episode\s*)?0*(\d{1,3})\b"""
         )
+        val episodeOnlyRange = Regex(
+            """(?i)(?:\b(?:Episodes?|Ep\.?)\s*0*(\d{1,3})\s*(?:-|–|—|~|\bto\b)\s*0*(\d{1,3})\b|(?:الحلقة|حلقة)\s*0*(\d{1,3})\s*(?:-|–|—|~|إلى|الى)\s*0*(\d{1,3}))"""
+        )
+
         val seasonRange = seasonEpisodeRange.findAll(normalized).any { match ->
             val firstSeason = match.groupValues[1].toIntOrNull()
             val firstEpisode = match.groupValues[2].toIntOrNull()
             val lastSeason = match.groupValues[3].takeIf { it.isNotBlank() }?.toIntOrNull() ?: firstSeason
             val lastEpisode = match.groupValues[4].toIntOrNull()
-            (firstSeason == season || lastSeason == season) &&
+            (season == null || firstSeason == season || lastSeason == season) &&
                 firstEpisode != null && lastEpisode != null &&
                 (firstSeason != lastSeason || lastEpisode > firstEpisode)
+        }
+        val adjacentRange = adjacentMultiEpisode.findAll(normalized).any { match ->
+            val firstSeason = match.groupValues[1].toIntOrNull()
+            val firstEpisode = match.groupValues[2].toIntOrNull()
+            val lastEpisode = match.groupValues[3].toIntOrNull()
+            (season == null || firstSeason == season) &&
+                firstEpisode != null && lastEpisode != null && lastEpisode > firstEpisode
         }
         val xRange = xEpisodeRange.findAll(normalized).any { match ->
             val firstSeason = match.groupValues[1].toIntOrNull()
             val firstEpisode = match.groupValues[2].toIntOrNull()
             val lastSeason = match.groupValues[3].takeIf { it.isNotBlank() }?.toIntOrNull() ?: firstSeason
             val lastEpisode = match.groupValues[4].toIntOrNull()
-            (firstSeason == season || lastSeason == season) &&
+            (season == null || firstSeason == season || lastSeason == season) &&
                 firstEpisode != null && lastEpisode != null &&
                 (firstSeason != lastSeason || lastEpisode > firstEpisode)
         }
@@ -74,10 +112,15 @@ internal object SubtitleResultPolicy {
             val firstSeason = match.groupValues[1].toIntOrNull()
             val firstEpisode = match.groupValues[2].toIntOrNull()
             val lastEpisode = match.groupValues[3].toIntOrNull()
-            firstSeason == season && firstEpisode != null && lastEpisode != null &&
-                lastEpisode > firstEpisode
+            (season == null || firstSeason == season) &&
+                firstEpisode != null && lastEpisode != null && lastEpisode > firstEpisode
         }
-        return seasonRange || xRange || namedRange
+        val epRange = episodeOnlyRange.findAll(normalized).any { match ->
+            val a = (match.groupValues[1].ifEmpty { match.groupValues[3] }).toIntOrNull()
+            val b = (match.groupValues[2].ifEmpty { match.groupValues[4] }).toIntOrNull()
+            a != null && b != null && b > a
+        }
+        return seasonRange || adjacentRange || xRange || namedRange || epRange
     }
 
     /** Returns only individually identified episode files for the selected season. */
@@ -88,8 +131,6 @@ internal object SubtitleResultPolicy {
         val actualSeason = providerSeason ?: parsed?.first
         if (actualSeason != season) return@mapNotNull null
         if (isMultiEpisodeRange(result.release, season)) return@mapNotNull null
-        // If the provider's season conflicts with the release tag, do not borrow
-        // an episode number from that contradictory tag.
         if (providerSeason != null && parsed?.first != null &&
             parsed.first != providerSeason && result.providerEpisodeNumber == null
         ) return@mapNotNull null
@@ -100,74 +141,202 @@ internal object SubtitleResultPolicy {
         actualEpisode
     }.distinct().sorted()
 
-    private fun parseReleaseEpisode(release: String): Pair<Int, Int?>? {
-        val patterns = listOf(
+    /**
+     * Extracts `(season, episode)` from release names supporting `S01E02`, `S01.E02`, `1x02`,
+     * `Season 1 Episode 2`, Arabic `الموسم 1 الحلقة 2`, Arabic/Persian digits, and partial
+     * season-only `(S, null)` or episode-only `(null, E)` tags.
+     */
+    internal fun parseReleaseEpisode(release: String): Pair<Int?, Int?>? {
+        val normalized = SubtitleQueryCleaner.normalizeDigits(release)
+        val fullPatterns = listOf(
             Regex("(?i)\\bS0*(\\d{1,2})[ ._-]*E0*(\\d{1,3})\\b"),
-            Regex("(?i)\\b(\\d{1,2})x0*(\\d{1,3})\\b"),
-            Regex("(?i)\\bSeason\\s*0*(\\d{1,2})\\s*(?:Episode|Ep)\\s*0*(\\d{1,3})\\b")
+            Regex("(?i)\\b0*(\\d{1,2})\\s*x\\s*0*(\\d{1,3})\\b"),
+            Regex("(?i)\\bSeason[ ._-]*0*(\\d{1,2})[ ._-]*(?:Episode|Ep\\.?)[ ._-]*0*(\\d{1,3})\\b"),
+            Regex("(?:الموسم|موسم|الجزء|جزء|ج)[ ._-]*0*(\\d{1,2})[ ._-]*(?:الحلقة|الحلقه|حلقة|حلقه|ح)[ ._-]*0*(\\d{1,3})")
         )
-        patterns.forEach { pattern ->
-            val match = pattern.find(release) ?: return@forEach
-            val season = match.groupValues[1].toIntOrNull() ?: return@forEach
-            val episode = match.groupValues[2].toIntOrNull() ?: return@forEach
+        for (pattern in fullPatterns) {
+            val match = pattern.find(normalized) ?: continue
+            val season = match.groupValues[1].toIntOrNull() ?: continue
+            val episode = match.groupValues[2].toIntOrNull() ?: continue
             if (season > 0 && episode > 0) return season to episode
         }
-        val seasonOnly = Regex("(?i)\\b(?:Season|S)\\s*0*(\\d{1,2})\\b").find(release)
-            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
-        return seasonOnly?.let { it to null }
+        val seasonOnly = Regex(
+            "(?i)(?:\\b(?:Season|S)[ ._-]*0*(\\d{1,2})(?![ ._-]*E\\d|\\d)\\b|(?:الموسم|موسم)[ ._-]*0*(\\d{1,2}))"
+        ).find(normalized)?.let { m ->
+            (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull()?.takeIf { it > 0 }
+        }
+        val episodeOnly = Regex(
+            "(?i)(?:\\b(?:Episode|Ep\\.?)[ ._-]*0*(\\d{1,3})\\b|(?<![A-Za-z0-9])E0*(\\d{2,3})\\b|(?:الحلقة|الحلقه|حلقة|حلقه)[ ._-]*0*(\\d{1,3}))"
+        ).find(normalized)?.let { m ->
+            (m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }).toIntOrNull()?.takeIf { it > 0 }
+        }
+        return if (seasonOnly != null || episodeOnly != null) {
+            seasonOnly to episodeOnly
+        } else {
+            null
+        }
     }
 
     fun rankAndFilter(
         results: List<OnlineSubtitle>,
         languageFilter: String,
         season: Int? = null,
-        episode: Int? = null
+        episode: Int? = null,
+        queryTitle: String? = null,
+        queryYear: Int? = null
     ): List<OnlineSubtitle> {
-        val wanted = languageFilter.split(',').map(SubtitleQueryCleaner::normalizeLanguage)
-            .filter { it == "ar" || it == "en" }.toSet().ifEmpty { setOf("ar", "en") }
-        return results.filter { result ->
+        val requestedList = languageFilter.split(',')
+            .map(SubtitleQueryCleaner::normalizeLanguage)
+            .filter { it.isNotBlank() }
+        val wanted = requestedList.filter { it == "ar" || it == "en" }.toSet()
+            .ifEmpty { if (requestedList.isNotEmpty()) requestedList.toSet() else setOf("ar", "en") }
+
+        val compatible = results.filter { result ->
             if (SubtitleQueryCleaner.normalizeLanguage(result.language) !in wanted) return@filter false
-            if (season == null || episode == null) return@filter true
-            // Provider metadata is authoritative: never show a known neighbouring episode
-            // or a whole-season archive as though it were a single-episode subtitle.
-            if (result.fullSeasonPack || isSeasonPackRelease(result.release) ||
-                isMultiEpisodeRange(result.release, season)
-            ) return@filter false
+            if (season == null && episode == null) return@filter true
+
             val providerSeason = result.providerSeasonNumber?.takeIf { it > 0 }
             val providerEpisode = result.providerEpisodeNumber?.takeIf { it > 0 }
-            if (providerSeason != null && providerSeason != season) return@filter false
-            if (providerEpisode != null && providerEpisode != episode) return@filter false
-            if (result.providerEpisodeEnd != null &&
-                (providerEpisode == null || result.providerEpisodeEnd != providerEpisode)
-            ) return@filter false
+
+            if (episode != null) {
+                if (result.fullSeasonPack || isSeasonPackRelease(result.release) ||
+                    isMultiEpisodeRange(result.release, season)
+                ) return@filter false
+                if (providerEpisode != null && providerEpisode != episode) return@filter false
+                if (result.providerEpisodeEnd != null &&
+                    (providerEpisode == null || result.providerEpisodeEnd != providerEpisode)
+                ) return@filter false
+            }
+
+            if (season != null && providerSeason != null && providerSeason != season) {
+                return@filter false
+            }
 
             val releaseEpisode = parseReleaseEpisode(result.release)
             if (releaseEpisode != null) {
-                // A release that names a different season is not a generic fallback.
-                if (providerSeason == null && releaseEpisode.first != season) return@filter false
-                // Season-only names do not identify a single episode.
-                if (releaseEpisode.second == null && providerEpisode == null) return@filter false
-                // Respect explicit episode numbering unless the provider supplied a
-                // separate, authoritative episode number.
-                if (providerEpisode == null && releaseEpisode.second != null &&
-                    releaseEpisode.second != episode
-                ) return@filter false
+                if (season != null && providerSeason == null &&
+                    releaseEpisode.first != null && releaseEpisode.first != season
+                ) {
+                    return@filter false
+                }
+                if (episode != null && providerEpisode == null &&
+                    releaseEpisode.second != null && releaseEpisode.second != episode
+                ) {
+                    return@filter false
+                }
             }
-            // Truly unnumbered title-search hits remain a fallback when providers omit tags.
+            // Non-pack items with missing season or missing episode remain selectable as POSSIBLE matches!
             true
-        }.sortedWith(compareBy<OnlineSubtitle>(
-            {
-                val releaseEpisode = if (season != null && episode != null) {
-                    parseReleaseEpisode(it.release)
-                } else null
-                if (season == null || episode == null ||
-                    (it.providerSeasonNumber == season && it.providerEpisodeNumber == episode) ||
-                    (releaseEpisode?.first == season && releaseEpisode.second == episode)
-                ) 0 else 1
-            },
-            { if (SubtitleQueryCleaner.normalizeLanguage(it.language) == "ar") 0 else 1 },
-            { -it.downloads }
-        ))
+        }
+
+        val annotated = compatible.map { item ->
+            annotateCandidate(item, season, episode, queryTitle, queryYear)
+        }
+
+        return annotated.sortedWith(
+            compareBy<OnlineSubtitle> { item -> episodeMatchTier(item, season, episode) }
+                .thenBy { item -> titleRelevanceTier(item) }
+                .thenBy { item ->
+                    val lang = SubtitleQueryCleaner.normalizeLanguage(item.language)
+                    when {
+                        lang == "ar" && "ar" in wanted -> 0
+                        requestedList.contains(lang) -> requestedList.indexOf(lang) + 1
+                        else -> 2
+                    }
+                }
+                .thenBy { item ->
+                    if (item.matchConfidence == SubtitleMatchConfidence.CONFIRMED) 0 else 1
+                }
+                .thenByDescending { item -> item.matchScore ?: 85 }
+                .thenByDescending { item -> providerMetadataQuality(item) }
+                .thenByDescending { item -> item.downloads }
+        )
+    }
+
+    private fun episodeMatchTier(
+        item: OnlineSubtitle,
+        season: Int?,
+        episode: Int?
+    ): Int {
+        if (season == null && episode == null) return 0
+        val parsed = parseReleaseEpisode(item.release)
+        val effSeason = item.providerSeasonNumber?.takeIf { it > 0 } ?: parsed?.first
+        val effEpisode = item.providerEpisodeNumber?.takeIf { it > 0 } ?: parsed?.second
+        return when {
+            season != null && episode != null -> when {
+                effSeason == season && effEpisode == episode -> 0
+                effSeason == null && effEpisode == episode -> 1
+                effSeason == season && effEpisode == null -> 2
+                else -> 3
+            }
+            season == null && episode != null -> if (effEpisode == episode) 0 else 2
+            season != null && episode == null -> if (effSeason == season) 0 else 2
+            else -> 0
+        }
+    }
+
+    private fun titleRelevanceTier(item: OnlineSubtitle): Int {
+        val score = item.matchScore ?: return 0
+        return when {
+            score >= SubtitleTitleMatcher.STRONG_MATCH_THRESHOLD -> 0
+            score >= 60 -> 1
+            else -> 2
+        }
+    }
+
+    private fun providerMetadataQuality(item: OnlineSubtitle): Int {
+        var bonus = 0
+        if ((item.providerSeasonNumber ?: 0) > 0 && (item.providerEpisodeNumber ?: 0) > 0) bonus += 4
+        when (item.format.lowercase(Locale.ROOT)) {
+            "srt" -> bonus += 3
+            "ass", "ssa", "vtt" -> bonus += 2
+        }
+        return bonus
+    }
+
+    private fun annotateCandidate(
+        item: OnlineSubtitle,
+        season: Int?,
+        episode: Int?,
+        queryTitle: String?,
+        queryYear: Int?
+    ): OnlineSubtitle {
+        var score = item.matchScore
+        var titleStrong = score == null || score >= SubtitleTitleMatcher.STRONG_MATCH_THRESHOLD
+
+        if (!queryTitle.isNullOrBlank()) {
+            val candidateTitle = item.matchedTitle?.takeIf { it.isNotBlank() }
+                ?: SubtitleQueryCleaner.clean(item.release).title.ifBlank { item.release }
+            val eval = SubtitleTitleMatcher.evaluate(
+                queryTitle = queryTitle,
+                candidateTitle = candidateTitle,
+                queryYear = queryYear,
+                candidateYear = item.candidateYear,
+                requestedMediaType = if (season != null || episode != null) "tv" else "any",
+                allowProviderCrossScriptCandidate = true
+            )
+            score = if (score == null) eval.score else maxOf(score, eval.score)
+            titleStrong = eval.isExactOrStrongMatch || (score >= SubtitleTitleMatcher.STRONG_MATCH_THRESHOLD)
+        }
+
+        val parsed = parseReleaseEpisode(item.release)
+        val effSeason = item.providerSeasonNumber?.takeIf { it > 0 } ?: parsed?.first
+        val effEpisode = item.providerEpisodeNumber?.takeIf { it > 0 } ?: parsed?.second
+        val episodeConfirmed = when {
+            season != null && episode != null -> effSeason == season && effEpisode == episode
+            episode != null -> effEpisode == episode
+            season != null -> effSeason == season
+            else -> true
+        }
+
+        val confidence = if (episodeConfirmed && titleStrong) {
+            SubtitleMatchConfidence.CONFIRMED
+        } else {
+            SubtitleMatchConfidence.POSSIBLE
+        }
+
+        if (score == item.matchScore && confidence == item.matchConfidence) return item
+        return item.copy(matchScore = score, matchConfidence = confidence)
     }
 }
 
@@ -177,13 +346,19 @@ internal class SubtitleSearchResultCache(private val capacity: Int = 12) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<OnlineSubtitle>>?) =
             size > capacity
     }
-    @Synchronized fun get(query: String): List<OnlineSubtitle>? = entries[query]?.toList()
-    @Synchronized fun put(query: String, results: List<OnlineSubtitle>) {
+
+    @Synchronized
+    fun get(query: String): List<OnlineSubtitle>? = entries[query]?.toList()
+
+    @Synchronized
+    fun put(query: String, results: List<OnlineSubtitle>) {
         if (results.isEmpty()) {
             entries.remove(query)
         } else {
             entries[query] = results.toList()
         }
     }
-    @Synchronized fun clear() = entries.clear()
+
+    @Synchronized
+    fun clear() = entries.clear()
 }

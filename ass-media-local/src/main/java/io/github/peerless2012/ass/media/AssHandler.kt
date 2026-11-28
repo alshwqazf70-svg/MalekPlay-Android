@@ -177,6 +177,10 @@ class AssHandler(
                 .filter { it.key.substringAfterLast(':') == selectedId.substringAfterLast(':') }
                 .singleOrNull()
                 ?.value
+                ?: availableTracks.entries
+                    .filter { it.key.startsWith("ass-track-") }
+                    .singleOrNull()
+                    ?.value
         }
         if (selectedTrack == null || this.track === selectedTrack) return
 

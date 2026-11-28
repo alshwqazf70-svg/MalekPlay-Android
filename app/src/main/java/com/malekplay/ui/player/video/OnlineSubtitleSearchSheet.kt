@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import com.malekplay.R
 import com.malekplay.core.ui.theme.contrastingOnColor
 import com.malekplay.network.OnlineSubtitle
+import com.malekplay.network.SubtitleErrorMapper
+import com.malekplay.network.SubtitleMatchConfidence
 import com.malekplay.network.SubtitleQueryCleaner
 import com.malekplay.network.SubtitleResultPolicy
 import com.malekplay.network.TvEpisodeGuide
@@ -664,13 +666,15 @@ fun OnlineSubtitleSearchSheet(
             }
 
             if (activeError != null) {
+                val safeActiveError = SubtitleErrorMapper.sanitizeCandidateText(activeError)
+                    ?: stringResource(R.string.subtitle_download_failed)
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = colors.errorContainer)
                 ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp)) {
                         Text(
-                            activeError,
+                            safeActiveError,
                             color = colors.onErrorContainer,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -843,6 +847,19 @@ fun OnlineSubtitleSearchSheet(
                                     colors.tertiaryContainer,
                                     colors.onTertiaryContainer
                                 )
+                                if (subtitle.matchConfidence == SubtitleMatchConfidence.POSSIBLE) {
+                                    ResultBadge(
+                                        stringResource(R.string.subtitle_match_possible),
+                                        colors.secondaryContainer,
+                                        colors.onSecondaryContainer
+                                    )
+                                } else if (!isBestMatch) {
+                                    ResultBadge(
+                                        stringResource(R.string.subtitle_match_confirmed),
+                                        colors.secondaryContainer,
+                                        colors.onSecondaryContainer
+                                    )
+                                }
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     providerLabel(subtitle.provider),
@@ -952,7 +969,8 @@ fun OnlineSubtitleSearchSheet(
                                                 color = colors.onSurfaceVariant
                                             )
                                             previewError != null -> Text(
-                                                previewError,
+                                                SubtitleErrorMapper.sanitizeCandidateText(previewError)
+                                                    ?: stringResource(R.string.subtitle_preview_failed),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.error
                                             )

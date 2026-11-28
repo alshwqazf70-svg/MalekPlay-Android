@@ -33,6 +33,8 @@ import com.malekplay.network.DlnaRendererClient
 import com.malekplay.network.OnlineSubtitle
 import com.malekplay.network.OnlineSubtitleRepository
 import com.malekplay.network.TvEpisodeGuide
+import com.malekplay.network.SubtitleErrorMapper
+import com.malekplay.network.SubtitlePipelineStage
 import com.malekplay.network.SubtitleQueryCleaner
 import com.malekplay.player.LocalSubtitleResolver
 import com.malekplay.player.PipController
@@ -280,6 +282,7 @@ class PlayerViewModel @Inject constructor(
     private var translationSourceSubtitleUri: Uri? = null
     private var pendingExternalSubtitleMediaId: String? = null
     private var pendingExternalSubtitleId: String? = null
+    private var pendingExternalSubtitleLabel: String? = null
     private var onlineSubtitleSearchJob: Job? = null
     private var onlineSubtitleSearchGeneration: Long = 0L
     private var onlineSubtitlePreviewJob: Job? = null
@@ -1361,6 +1364,14 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    private suspend fun awaitConnectedController(timeoutMs: Long = 5_000L): MediaController? {
+        _controller.value?.let { return it }
+        connect()
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            _controller.first { it != null }
+        }
+    }
+
     /**
      * Attaches a subtitle to the exact media item that initiated the operation.
      * This is suspendable so download/translation callers can report success only
@@ -1373,7 +1384,15 @@ class PlayerViewModel @Inject constructor(
         subtitleLanguage: String = "und",
         subtitleLabel: String? = null
     ): Boolean {
-        val extension = withContext(Dispatchers.IO) { resolveSubtitleExtension(uri) }
+        val extension = try {
+            withContext(Dispatchers.IO) { resolveSubtitleExtension(uri) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            SubtitleErrorMapper.logFailure(SubtitlePipelineStage.PARSING, error, detail = "resolveSubtitleExtension")
+            _playerError.value = SubtitleErrorMapper.toUserMessage(app, SubtitlePipelineStage.PARSING, error)
+            return false
+        }
         val mimeType = when (extension) {
             "ass", "ssa" -> MimeTypes.TEXT_SSA
             "srt" -> MimeTypes.APPLICATION_SUBRIP
@@ -1385,24 +1404,27 @@ class PlayerViewModel @Inject constructor(
                 app.getString(com.malekplay.R.string.subtitle_unsupported_format)
             return false
         }
-        val player = _controller.value ?: run {
+        val player = awaitConnectedController() ?: run {
             _playerError.value =
                 app.getString(com.malekplay.R.string.subtitle_player_not_ready)
             return false
         }
-        if (targetMediaId == null) {
+        val effectiveTargetId = targetMediaId ?: player.currentMediaItem?.mediaId
+        if (effectiveTargetId == null) {
             _playerError.value =
                 app.getString(com.malekplay.R.string.subtitle_no_active_video)
             return false
         }
-        if (targetMediaId != currentMediaId) {
+        if (currentMediaId != null && effectiveTargetId != currentMediaId) {
             _playerError.value =
                 app.getString(com.malekplay.R.string.subtitle_video_changed_attach)
             return false
         }
         val index = player.currentMediaItemIndex
         val current = player.currentMediaItem
-        if (current == null || index !in 0 until player.mediaItemCount) {
+        if (current == null || index !in 0 until player.mediaItemCount ||
+            (current.mediaId.isNotBlank() && current.mediaId != effectiveTargetId)
+        ) {
             _playerError.value =
                 app.getString(com.malekplay.R.string.subtitle_no_active_video)
             return false
@@ -1418,9 +1440,10 @@ class PlayerViewModel @Inject constructor(
         val cleanLabel = subtitleLabel?.trim()?.takeIf { it.isNotBlank() }
 
         // Prevent old saved subtitle preferences from overriding the newly selected track.
-        restoredTrackPreferenceIds.add(targetMediaId)
-        pendingExternalSubtitleMediaId = targetMediaId
+        restoredTrackPreferenceIds.add(effectiveTargetId)
+        pendingExternalSubtitleMediaId = effectiveTargetId
         pendingExternalSubtitleId = subtitleId
+        pendingExternalSubtitleLabel = cleanLabel
 
         val existingConfig = existing.firstOrNull { it.uri == uri }
         if (existingConfig != null) {
@@ -1429,16 +1452,20 @@ class PlayerViewModel @Inject constructor(
             val matchedGroup = lastGroups.firstOrNull { group ->
                 group.type == C.TRACK_TYPE_TEXT &&
                     (0 until group.length).any { idx ->
-                        val fid = group.getTrackFormat(idx).id
-                        fid == existingMatchId || fid?.endsWith(":$existingMatchId") == true
+                        val fmt = group.getTrackFormat(idx)
+                        val fid = fmt.id
+                        fid == existingMatchId || fid?.endsWith(":$existingMatchId") == true ||
+                            (cleanLabel != null && fmt.label == cleanLabel)
                     }
             }
             val builder = player.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             if (matchedGroup != null) {
                 val trackIndex = (0 until matchedGroup.length).first { idx ->
-                    val fid = matchedGroup.getTrackFormat(idx).id
-                    fid == existingMatchId || fid?.endsWith(":$existingMatchId") == true
+                    val fmt = matchedGroup.getTrackFormat(idx)
+                    val fid = fmt.id
+                    fid == existingMatchId || fid?.endsWith(":$existingMatchId") == true ||
+                        (cleanLabel != null && fmt.label == cleanLabel)
                 }
                 builder.setOverrideForType(TrackSelectionOverride(matchedGroup.mediaTrackGroup, trackIndex))
             } else {
@@ -1452,6 +1479,17 @@ class PlayerViewModel @Inject constructor(
             return true
         }
 
+        // Clear SELECTION_FLAG_DEFAULT on prior external subtitle configurations so Media3's
+        // DefaultTrackSelector and AssHandler unambiguously activate the newly attached subtitle.
+        val demotedExisting = existing.map { prior ->
+            if ((prior.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) {
+                prior.buildUpon()
+                    .setSelectionFlags(prior.selectionFlags and C.SELECTION_FLAG_DEFAULT.inv())
+                    .build()
+            } else {
+                prior
+            }
+        }
         val configuration = MediaItem.SubtitleConfiguration.Builder(uri)
             .setId(subtitleId)
             .setMimeType(mimeType)
@@ -1460,7 +1498,7 @@ class PlayerViewModel @Inject constructor(
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
         val updated = current.buildUpon()
-            .setSubtitleConfigurations(existing + configuration)
+            .setSubtitleConfigurations(demotedExisting + configuration)
             .build()
         val position = player.currentPosition.coerceAtLeast(0L)
         val playWhenReady = player.playWhenReady
@@ -1488,7 +1526,11 @@ class PlayerViewModel @Inject constructor(
                     player.seekTo(index, position)
                 }
             }
-            player.prepare()
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            } else {
+                player.prepare()
+            }
             player.playWhenReady = playWhenReady
             _playerError.value = null
             if (WebCastRegistry.state.value.running) syncWebCastQueue()
@@ -1496,9 +1538,8 @@ class PlayerViewModel @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            Log.e("PlayerViewModel", "Failed to attach external subtitle", error)
-            _playerError.value = error.message
-                ?: app.getString(com.malekplay.R.string.subtitle_attach_failed)
+            SubtitleErrorMapper.logFailure(SubtitlePipelineStage.PLAYER_BINDING, error, detail = "addExternalSubtitleForMedia")
+            _playerError.value = SubtitleErrorMapper.toUserMessage(app, SubtitlePipelineStage.PLAYER_BINDING, error)
             false
         }
     }
@@ -1555,6 +1596,7 @@ class PlayerViewModel @Inject constructor(
         translationSourceSubtitleUri = null
         pendingExternalSubtitleMediaId = null
         pendingExternalSubtitleId = null
+        pendingExternalSubtitleLabel = null
         _subtitleTranslationAvailable.value = false
         _subtitleTranslationError.value = null
         _subtitleTranslationCompletedCues.value = 0
@@ -1615,17 +1657,20 @@ class PlayerViewModel @Inject constructor(
                         subtitleLanguage = "ar",
                         subtitleLabel = app.getString(com.malekplay.R.string.subtitle_translated_arabic_label)
                     )) {
-                    _subtitleTranslationError.value = _playerError.value
+                    _subtitleTranslationError.value = SubtitleErrorMapper.sanitizeCandidateText(_playerError.value)
                         ?: app.getString(com.malekplay.R.string.subtitle_attach_failed)
                     return@launch
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "translateCurrentSubtitleToArabic failed", error)
+                SubtitleErrorMapper.logFailure(SubtitlePipelineStage.TRANSLATION, error, detail = "translateCurrentSubtitleToArabic")
                 currentCoroutineContext().ensureActive()
-                _subtitleTranslationError.value = error.message
-                    ?: app.getString(com.malekplay.R.string.subtitle_translate_failed)
+                _subtitleTranslationError.value = SubtitleErrorMapper.toUserMessage(
+                    context = app,
+                    stage = SubtitlePipelineStage.TRANSLATION,
+                    error = error
+                )
             } finally {
                 if (generation == subtitleTranslationGeneration) {
                     _subtitleTranslationLoading.value = false
@@ -1677,6 +1722,7 @@ class PlayerViewModel @Inject constructor(
             .contains(C.TRACK_TYPE_TEXT)
 
         val pendingId = pendingExternalSubtitleId
+        val pendingLabel = pendingExternalSubtitleLabel
         val pendingMedia = pendingExternalSubtitleMediaId
         if (pendingId != null && pendingMedia == currentMediaId) {
             val matchedDescriptor = text.firstOrNull { descriptor ->
@@ -1684,9 +1730,14 @@ class PlayerViewModel @Inject constructor(
                     ?.getTrackFormat(descriptor.trackIndex)
                     ?.id
                 formatId == pendingId || formatId?.endsWith(":$pendingId") == true
+            } ?: text.lastOrNull { descriptor ->
+                val fmt = lastGroups.getOrNull(descriptor.groupIndex)
+                    ?.getTrackFormat(descriptor.trackIndex)
+                pendingLabel != null && fmt?.label == pendingLabel
             }
             if (matchedDescriptor != null) {
                 pendingExternalSubtitleId = null
+                pendingExternalSubtitleLabel = null
                 pendingExternalSubtitleMediaId = null
                 lastGroups.getOrNull(matchedDescriptor.groupIndex)?.let { group ->
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -2043,7 +2094,11 @@ class PlayerViewModel @Inject constructor(
                 _onlineSubtitleError.value = null
                 android.widget.Toast.makeText(app, "تم حفظ بيانات OpenSubtitles بأمان", android.widget.Toast.LENGTH_SHORT).show()
             }
-            .onFailure { _onlineSubtitleError.value = it.message ?: "تعذر حفظ بيانات الخدمة" }
+            .onFailure { err ->
+                SubtitleErrorMapper.logFailure(SubtitlePipelineStage.SEARCH, err, provider = "opensubtitles", detail = "saveCredentials")
+                _onlineSubtitleError.value = SubtitleErrorMapper.sanitizeCandidateText(err.message)
+                    ?: "تعذر حفظ بيانات الخدمة"
+            }
     }
 
     fun saveOnlineSubtitleProviderKeys(subdlKey: String, websiteKey: String) {
@@ -2058,8 +2113,9 @@ class PlayerViewModel @Inject constructor(
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
-            .onFailure {
-                _onlineSubtitleError.value = it.message
+            .onFailure { err ->
+                SubtitleErrorMapper.logFailure(SubtitlePipelineStage.SEARCH, err, detail = "saveProviderApiKeys")
+                _onlineSubtitleError.value = SubtitleErrorMapper.sanitizeCandidateText(err.message)
                     ?: app.getString(com.malekplay.R.string.subtitle_provider_keys_save_failed)
             }
     }
@@ -2105,13 +2161,22 @@ class PlayerViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "previewOnlineSubtitle failed", error)
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.DOWNLOAD,
+                    error = error,
+                    provider = subtitle.provider,
+                    detail = "previewOnlineSubtitle"
+                )
                 if (generation == onlineSubtitlePreviewGeneration &&
                     currentMediaId == targetMediaId &&
                     _onlineSubtitlePreviewKey.value == key
                 ) {
-                    _onlineSubtitlePreviewError.value = error.message
-                        ?: app.getString(com.malekplay.R.string.subtitle_preview_failed)
+                    _onlineSubtitlePreviewError.value = SubtitleErrorMapper.toUserMessage(
+                        context = app,
+                        stage = SubtitlePipelineStage.DOWNLOAD,
+                        error = error,
+                        provider = subtitle.provider
+                    )
                 }
             } finally {
                 if (generation == onlineSubtitlePreviewGeneration) {
@@ -2152,7 +2217,7 @@ class PlayerViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "loadOnlineSubtitleEpisodeGuide failed", error)
+                SubtitleErrorMapper.logFailure(SubtitlePipelineStage.SEARCH, error, provider = "tvmaze", detail = "loadEpisodeGuide")
                 if (requestId == onlineSubtitleGuideRequestId && currentMediaId == targetMediaId) {
                     _onlineSubtitleGuideError.value = if (
                         forceRefresh && _onlineSubtitleEpisodeGuide.value != null
@@ -2201,15 +2266,17 @@ class PlayerViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "searchOnlineSubtitles failed", error)
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = error,
+                    detail = "searchOnlineSubtitles"
+                )
                 if (generation == onlineSubtitleSearchGeneration && currentMediaId == targetMediaId) {
-                    _onlineSubtitleError.value = when (error) {
-                        is com.malekplay.network.SubtitleHttpException ->
-                            error.message ?: app.getString(com.malekplay.R.string.subtitle_search_provider_rejected)
-                        is java.io.IOException ->
-                            app.getString(com.malekplay.R.string.subtitle_search_network_error)
-                        else -> error.message ?: app.getString(com.malekplay.R.string.subtitle_search_failed)
-                    }
+                    _onlineSubtitleError.value = SubtitleErrorMapper.toUserMessage(
+                        context = app,
+                        stage = SubtitlePipelineStage.SEARCH,
+                        error = error
+                    )
                 }
             } finally {
                 if (generation == onlineSubtitleSearchGeneration) {
@@ -2222,11 +2289,13 @@ class PlayerViewModel @Inject constructor(
 
     fun downloadOnlineSubtitle(subtitle: OnlineSubtitle) {
         if (_onlineSubtitleLoading.value) return
-        val targetMediaId = currentMediaId ?: run {
-            _onlineSubtitleError.value =
-                app.getString(com.malekplay.R.string.subtitle_no_active_video)
-            return
-        }
+        val targetMediaId = currentMediaId
+            ?: _controller.value?.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+            ?: run {
+                _onlineSubtitleError.value =
+                    app.getString(com.malekplay.R.string.subtitle_no_active_video)
+                return
+            }
         viewModelScope.launch {
             _onlineSubtitleLoading.value = true
             _onlineSubtitleError.value = null
@@ -2235,7 +2304,7 @@ class PlayerViewModel @Inject constructor(
                 val uri = withContext(Dispatchers.IO) { onlineSubtitleRepository.download(subtitle) }
                 // A subtitle download may finish after an automatic/manual
                 // queue transition. Keep it scoped to the item it was requested for.
-                if (currentMediaId != targetMediaId) {
+                if (currentMediaId != null && currentMediaId != targetMediaId) {
                     _onlineSubtitleError.value =
                         app.getString(com.malekplay.R.string.subtitle_video_changed_download)
                     return@launch
@@ -2249,8 +2318,8 @@ class PlayerViewModel @Inject constructor(
                         subtitleLanguage = normalizedLang,
                         subtitleLabel = subtitle.release.take(80)
                     )) {
-                    _onlineSubtitleError.value = _playerError.value
-                        ?: app.getString(com.malekplay.R.string.subtitle_video_changed_attach)
+                    _onlineSubtitleError.value = SubtitleErrorMapper.sanitizeCandidateText(_playerError.value)
+                        ?: app.getString(com.malekplay.R.string.subtitle_attach_failed)
                     return@launch
                 }
                 android.widget.Toast.makeText(
@@ -2261,13 +2330,19 @@ class PlayerViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "downloadOnlineSubtitle failed", error)
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.DOWNLOAD,
+                    error = error,
+                    provider = subtitle.provider,
+                    detail = "downloadOnlineSubtitle"
+                )
                 currentCoroutineContext().ensureActive()
-                _onlineSubtitleError.value = if (error is java.io.IOException) {
-                    app.getString(com.malekplay.R.string.subtitle_download_network_error)
-                } else {
-                    error.message ?: app.getString(com.malekplay.R.string.subtitle_download_failed)
-                }
+                _onlineSubtitleError.value = SubtitleErrorMapper.toUserMessage(
+                    context = app,
+                    stage = SubtitlePipelineStage.DOWNLOAD,
+                    error = error,
+                    provider = subtitle.provider
+                )
             } finally {
                 _onlineSubtitleLoading.value = false
             }
@@ -2283,11 +2358,13 @@ class PlayerViewModel @Inject constructor(
                 app.getString(com.malekplay.R.string.subtitle_already_arabic)
             return
         }
-        val targetMediaId = currentMediaId ?: run {
-            _onlineSubtitleError.value =
-                app.getString(com.malekplay.R.string.subtitle_no_active_video)
-            return
-        }
+        val targetMediaId = currentMediaId
+            ?: _controller.value?.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+            ?: run {
+                _onlineSubtitleError.value =
+                    app.getString(com.malekplay.R.string.subtitle_no_active_video)
+                return
+            }
         val generation = ++subtitleTranslationGeneration
         subtitleTranslationJob = viewModelScope.launch {
             _onlineSubtitleLoading.value = true
@@ -2296,15 +2373,17 @@ class PlayerViewModel @Inject constructor(
             _subtitleTranslationError.value = null
             _subtitleTranslationCompletedCues.value = 0
             _subtitleTranslationTotalCues.value = 0
+            var stage = SubtitlePipelineStage.DOWNLOAD
             try {
                 val downloaded = withContext(Dispatchers.IO) {
                     onlineSubtitleRepository.download(subtitle)
                 }
-                if (currentMediaId != targetMediaId) {
+                if (currentMediaId != null && currentMediaId != targetMediaId) {
                     _onlineSubtitleError.value =
                         app.getString(com.malekplay.R.string.subtitle_video_changed_download)
                     return@launch
                 }
+                stage = SubtitlePipelineStage.TRANSLATION
                 val translated = withContext(Dispatchers.IO) {
                     subtitleTranslationEngine.translateSrtToArabic(
                         downloaded,
@@ -2314,11 +2393,12 @@ class PlayerViewModel @Inject constructor(
                         _subtitleTranslationTotalCues.value = total
                     }
                 }
-                if (currentMediaId != targetMediaId) {
+                if (currentMediaId != null && currentMediaId != targetMediaId) {
                     _subtitleTranslationError.value =
                         app.getString(com.malekplay.R.string.subtitle_video_changed_translate)
                     return@launch
                 }
+                stage = SubtitlePipelineStage.PLAYER_BINDING
                 if (!addExternalSubtitleForMedia(
                         uri = translated,
                         targetMediaId = targetMediaId,
@@ -2326,7 +2406,7 @@ class PlayerViewModel @Inject constructor(
                         subtitleLanguage = "ar",
                         subtitleLabel = app.getString(com.malekplay.R.string.subtitle_translated_arabic_label)
                     )) {
-                    _subtitleTranslationError.value = _playerError.value
+                    _subtitleTranslationError.value = SubtitleErrorMapper.sanitizeCandidateText(_playerError.value)
                         ?: app.getString(com.malekplay.R.string.subtitle_video_changed_attach_translated)
                     return@launch
                 }
@@ -2342,10 +2422,19 @@ class PlayerViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                Log.e("PlayerViewModel", "downloadAndTranslateOnlineSubtitleToArabic failed", error)
+                SubtitleErrorMapper.logFailure(
+                    stage = stage,
+                    error = error,
+                    provider = subtitle.provider,
+                    detail = "downloadAndTranslateOnlineSubtitleToArabic"
+                )
                 currentCoroutineContext().ensureActive()
-                _subtitleTranslationError.value = error.message
-                    ?: app.getString(com.malekplay.R.string.subtitle_download_translate_failed)
+                _subtitleTranslationError.value = SubtitleErrorMapper.toUserMessage(
+                    context = app,
+                    stage = stage,
+                    error = error,
+                    provider = subtitle.provider
+                )
             } finally {
                 if (generation == subtitleTranslationGeneration) {
                     _onlineSubtitleLoading.value = false

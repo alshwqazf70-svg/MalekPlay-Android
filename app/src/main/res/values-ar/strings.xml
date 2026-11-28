@@ -798,5 +798,15 @@
     <string name="subtitle_translate_failed">تعذرت ترجمة ملف الترجمة</string>
     <string name="subtitle_unsupported_format">صيغة الترجمة غير مدعومة. استخدم ASS أو SSA أو SRT أو VTT</string>
     <string name="subtitle_player_not_ready">مشغل الفيديو غير جاهز</string>
+    <string name="subtitle_match_confirmed">مطابقة مؤكدة</string>
+    <string name="subtitle_match_possible">مطابقة محتملة</string>
+    <string name="subtitle_error_provider_invalid_response">أعاد مصدر الترجمات استجابة غير صالحة. أعد المحاولة.</string>
+    <string name="subtitle_error_download_link_unavailable">رابط التنزيل غير متاح حالياً أو منتهي الصلاحية</string>
+    <string name="subtitle_error_invalid_response">الملف المستلم ليس ملف ترجمة صالحاً</string>
+    <string name="subtitle_error_archive_empty_or_corrupt">الأرشيف لا يحتوي على ملف ترجمة مدعوم أو أنه تالف</string>
+    <string name="subtitle_error_encoding_corrupt">ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف</string>
+    <string name="subtitle_error_no_valid_cues">الملف لا يحتوي على مقاطع ترجمة صالحة</string>
+    <string name="subtitle_error_file_too_large">حجم ملف الترجمة يتجاوز الحد المسموح</string>
+    <string name="subtitle_error_preview_failed">تعذرت معاينة ملف الترجمة هذا</string>
 
 </resources>

@@ -68,17 +68,38 @@ class Subf2mSubtitleProviderTest {
         assertEquals("/subtitles/chernobyl-first-season", matches.single().first)
     }
 
-    @Test fun rejectsDifferentYearForTvSearchWhenSiteProvidesYear() {
+    @Test fun ranksMatchingYearAheadOfDifferentYearWithoutRejectingTvCandidates() {
         val html = """
             <ul>
               <li><div class="title">
-                <a href="/subtitles/show-first-season">Show - First Season (2018)</a>
+                <a href="/subtitles/show-first-season-2018">Show - First Season (2018)</a>
+              </div></li>
+              <li><div class="title">
+                <a href="/subtitles/show-first-season-2020">Show - First Season (2020)</a>
               </div></li>
             </ul>
         """.trimIndent()
-        assertTrue(provider.parseSearchResultCandidates(
-            html, "Show", 2020, 1
-        ).isEmpty())
+        val candidates = provider.parseSearchResultCandidates(html, "Show", 2020, 1)
+        assertEquals(2, candidates.size)
+        assertEquals("/subtitles/show-first-season-2020", candidates.first().first)
+        assertEquals("/subtitles/show-first-season-2018", candidates[1].first)
+    }
+
+    @Test fun supportsNumericTitlesAndSeparatedSeasonEpisodePatterns() {
+        val numericHtml = """
+            <ul>
+              <li><div class="title">
+                <a href="/subtitles/1917">1917 (2019)</a>
+              </div></li>
+            </ul>
+        """.trimIndent()
+        val numericMatches = provider.parseSearchResultCandidates(numericHtml, "1917", 2019, null)
+        assertEquals(1, numericMatches.size)
+        assertEquals("/subtitles/1917", numericMatches.single().first)
+
+        assertTrue(provider.isExactEpisode("Show.S01.E03.1080p", 1, 3))
+        assertTrue(provider.isExactEpisode("Show_S01_E03_WEBRip", 1, 3))
+        assertTrue(provider.isExactEpisode("Show-S01-E03-HDTV", 1, 3))
     }
 
     @Test fun rejectsWrongSeasonSearchResult() {

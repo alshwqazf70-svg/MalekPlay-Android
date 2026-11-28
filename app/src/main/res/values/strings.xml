@@ -794,5 +794,15 @@
     <string name="subtitle_translate_failed">Could not translate the subtitle file</string>
     <string name="subtitle_unsupported_format">Unsupported subtitle format. Use ASS, SSA, SRT, or VTT</string>
     <string name="subtitle_player_not_ready">Video player is not ready</string>
+    <string name="subtitle_match_confirmed">Confirmed match</string>
+    <string name="subtitle_match_possible">Possible match</string>
+    <string name="subtitle_error_provider_invalid_response">The subtitle provider returned an invalid response. Please try again.</string>
+    <string name="subtitle_error_download_link_unavailable">The download link is currently unavailable or expired</string>
+    <string name="subtitle_error_invalid_response">The received file is not a valid subtitle file</string>
+    <string name="subtitle_error_archive_empty_or_corrupt">The archive does not contain a supported subtitle file or is corrupted</string>
+    <string name="subtitle_error_encoding_corrupt">The subtitle file is truncated or has corrupted text encoding</string>
+    <string name="subtitle_error_no_valid_cues">The file does not contain valid subtitle cues</string>
+    <string name="subtitle_error_file_too_large">The subtitle file exceeds the allowed size limit</string>
+    <string name="subtitle_error_preview_failed">Could not preview this subtitle file</string>
 
 </resources>

@@ -65,7 +65,10 @@ data class OnlineSubtitle(
     val providerSeasonNumber: Int? = null,
     val providerEpisodeNumber: Int? = null,
     val providerEpisodeEnd: Int? = null,
-    val fullSeasonPack: Boolean = false
+    val fullSeasonPack: Boolean = false,
+    val matchConfidence: SubtitleMatchConfidence = SubtitleMatchConfidence.POSSIBLE,
+    val matchedTitle: String? = null,
+    val candidateYear: Int? = null
 )
 
 /** Collision-resistant, filesystem-safe cache token for untrusted provider identifiers. */
@@ -94,9 +97,42 @@ private fun cleanTimestampLine(line: String): String =
 private fun hasSubtitleTimestampLine(text: String): Boolean =
     SrtSubtitleParser.hasTimingLine(text)
 
-private fun isAssDialogueText(text: String): Boolean =
-    text.contains("[Events]", ignoreCase = true) &&
-        text.lineSequence().any { it.trimStart().startsWith("Dialogue:", ignoreCase = true) }
+private fun isAssDialogueText(text: String): Boolean {
+    if (!text.contains("[Events]", ignoreCase = true)) return false
+    var inEvents = false
+    var startCol = 1
+    var endCol = 2
+    var minCols = 4
+    for (rawLine in text.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            inEvents = trimmed.equals("[Events]", ignoreCase = true)
+            continue
+        }
+        if (!inEvents) continue
+        if (trimmed.startsWith("Format:", ignoreCase = true)) {
+            val cols = trimmed.substringAfter(':').split(',').map { it.trim().lowercase(Locale.ROOT) }
+            val sIdx = cols.indexOf("start")
+            val eIdx = cols.indexOf("end")
+            if (sIdx >= 0 && eIdx >= 0) {
+                startCol = sIdx
+                endCol = eIdx
+                minCols = maxOf(sIdx, eIdx) + 1
+            }
+            continue
+        }
+        if (!trimmed.startsWith("Dialogue:", ignoreCase = true)) continue
+        val parts = trimmed.substringAfter(':').split(',', limit = minCols + 1)
+        if (parts.size >= minCols) {
+            val s = SrtSubtitleParser.assTimeToSrt(parts[startCol].trim())
+            val e = SrtSubtitleParser.assTimeToSrt(parts[endCol].trim())
+            val sMs = s?.let(SrtSubtitleParser::parseFlexibleTimestampMillis)
+            val eMs = e?.let(SrtSubtitleParser::parseFlexibleTimestampMillis)
+            if (sMs != null && eMs != null && eMs >= sMs) return true
+        }
+    }
+    return false
+}
 
 private fun formatSrtTimestampFromMillis(totalMillis: Long): String {
     val safe = totalMillis.coerceAtLeast(0L)
@@ -193,58 +229,116 @@ private fun unsupportedArchiveTypeMessage(bytes: ByteArray): String? {
 
 /**
  * Decodes subtitle bytes with explicit BOM handling (UTF-8, UTF-16LE/BE, UTF-32LE/BE),
- * BOM-less UTF-16 / strict UTF-8 detection, and Windows-1256 vs Windows-1252 disambiguation.
+ * strict truncated/corrupt UTF-8 rejection (never turning truncated UTF-8 into Windows-1256 mojibake),
+ * control-character sanitization, and Windows-1256 vs Windows-1252 disambiguation.
  */
 internal fun decodeSubtitleBytes(bytes: ByteArray, preferArabicLegacy: Boolean = false): String {
-    require(bytes.isNotEmpty()) { "ملف الترجمة فارغ" }
+    if (bytes.isEmpty()) {
+        throw SubtitlePipelineException(
+            stage = SubtitlePipelineStage.VALIDATION,
+            code = SubtitleErrorCode.INVALID_RESPONSE_NOT_SUBTITLE,
+            userMessage = "ملف الترجمة فارغ"
+        )
+    }
     // Handle UTF-32 BOMs before UTF-16LE (FF FE 00 00 shares FF FE prefix with UTF-16LE).
     if (bytes.size >= 4 &&
         bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
         bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()
     ) {
-        val aligned = ((bytes.size - 4) and 3.inv()).coerceAtLeast(0)
-        return String(bytes, 4, aligned, java.nio.charset.Charset.forName("UTF-32LE"))
+        if ((bytes.size - 4) % 4 != 0) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف"
+            )
+        }
+        return SrtSubtitleParser.sanitizeDecodedText(
+            String(bytes, 4, bytes.size - 4, java.nio.charset.Charset.forName("UTF-32LE"))
+        )
     }
     if (bytes.size >= 4 &&
         bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() &&
         bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte()
     ) {
-        val aligned = ((bytes.size - 4) and 3.inv()).coerceAtLeast(0)
-        return String(bytes, 4, aligned, java.nio.charset.Charset.forName("UTF-32BE"))
+        if ((bytes.size - 4) % 4 != 0) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف"
+            )
+        }
+        return SrtSubtitleParser.sanitizeDecodedText(
+            String(bytes, 4, bytes.size - 4, java.nio.charset.Charset.forName("UTF-32BE"))
+        )
     }
     val hasUtf16Bom =
         (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
             (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte())
     if (hasUtf16Bom) {
-        val safeBytes = if (bytes.size > 3 && (bytes.size - 2) % 2 != 0) {
-            bytes.copyOf(bytes.size - 1)
-        } else bytes
-        return SrtSubtitleParser.decode(safeBytes)
+        return try {
+            SrtSubtitleParser.decode(bytes)
+        } catch (err: Exception) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف",
+                cause = err
+            )
+        }
     }
     val hasUtf8Bom =
         bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
     if (hasUtf8Bom) {
-        return SrtSubtitleParser.decode(bytes)
+        return try {
+            SrtSubtitleParser.decode(bytes)
+        } catch (err: Exception) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف",
+                cause = err
+            )
+        }
     }
 
-    // BOM-less UTF-16 or strict UTF-8 first via SrtSubtitleParser.
-    val strictUtf8OrUtf16 = runCatching {
-        val evenZeros = bytes.indices.count { it % 2 == 0 && bytes[it] == 0.toByte() }
-        val oddZeros = bytes.indices.count { it % 2 == 1 && bytes[it] == 0.toByte() }
-        val evenCount = (bytes.size + 1) / 2
-        val oddCount = bytes.size / 2
-        val looksUtf16 = (oddCount > 0 && evenZeros >= 2 && evenZeros * 3 >= evenCount) ||
-            (evenCount > 0 && oddZeros >= 2 && oddZeros * 3 >= oddCount)
-        if (looksUtf16) {
-            return@runCatching SrtSubtitleParser.decode(bytes)
+    // Check BOM-less UTF-16 first.
+    val evenZeros = bytes.indices.count { it % 2 == 0 && bytes[it] == 0.toByte() }
+    val oddZeros = bytes.indices.count { it % 2 == 1 && bytes[it] == 0.toByte() }
+    val evenCount = (bytes.size + 1) / 2
+    val oddCount = bytes.size / 2
+    val looksUtf16 = (oddCount > 0 && evenZeros >= 2 && evenZeros * 3 >= evenCount) ||
+        (evenCount > 0 && oddZeros >= 2 && oddZeros * 3 >= oddCount)
+    if (looksUtf16) {
+        return try {
+            SrtSubtitleParser.decode(bytes)
+        } catch (err: Exception) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف",
+                cause = err
+            )
         }
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(bytes))
-            .toString()
-    }.getOrNull()
-    if (strictUtf8OrUtf16 != null) return strictUtf8OrUtf16.replace("\u0000", "")
+    }
+
+    // Strict UTF-8 check: never fall back to Windows-1256 on truncated or corrupted UTF-8!
+    val utf8Check = SrtSubtitleParser.inspectUtf8(bytes, 0)
+    when (utf8Check.status) {
+        SrtSubtitleParser.Utf8Status.VALID -> {
+            val clean = utf8Check.text.orEmpty()
+            ensureNotQuestionMarkMojibake(clean)
+            return clean
+        }
+        SrtSubtitleParser.Utf8Status.TRUNCATED,
+        SrtSubtitleParser.Utf8Status.CORRUPT_UTF8 -> {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ENCODING,
+                code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+                userMessage = "ملف الترجمة مبتور أو يحتوي على ترميز نصي تالف"
+            )
+        }
+        SrtSubtitleParser.Utf8Status.NOT_UTF8 -> Unit
+    }
 
     // Legacy 8-bit encodings: distinguish Windows-1256 (Arabic) vs Windows-1252 (Western/Latin).
     val win1256Strict = runCatching {
@@ -260,17 +354,49 @@ internal fun decodeSubtitleBytes(bytes: ByteArray, preferArabicLegacy: Boolean =
     val win1252 = runCatching {
         String(bytes, java.nio.charset.Charset.forName("windows-1252"))
     }.getOrNull()
-    val arabicChars = (win1256Strict ?: win1256Lenient)?.count { it in '\u0600'..'\u06FF' } ?: 0
-    if (preferArabicLegacy || arabicChars >= 2) {
-        return (win1256Strict ?: win1256Lenient ?: win1252 ?: SrtSubtitleParser.decode(bytes))
-            .replace("\u0000", "")
+    val arabicLetters = (win1256Strict ?: win1256Lenient)?.count {
+        it in '\u0621'..'\u064A' || it in '\u0671'..'\u06D3'
+    } ?: 0
+    val chosenText = if (preferArabicLegacy || arabicLetters >= 2) {
+        win1256Strict ?: win1256Lenient ?: win1252 ?: SrtSubtitleParser.decode(bytes)
+    } else {
+        win1252 ?: win1256Lenient ?: SrtSubtitleParser.decode(bytes)
     }
-    return (win1252 ?: win1256Lenient ?: SrtSubtitleParser.decode(bytes)).replace("\u0000", "")
+    val sanitized = SrtSubtitleParser.sanitizeDecodedText(chosenText).replace("\uFFFD", "")
+    ensureNotQuestionMarkMojibake(sanitized)
+    return sanitized
+}
+
+private fun ensureNotQuestionMarkMojibake(text: String) {
+    // Reject files whose dialogue lines were destroyed into "???? ????" replacement runs
+    // with zero real Arabic or Latin letters.
+    val dialogueSample = text.lineSequence()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotEmpty() &&
+                !line.equals("WEBVTT", ignoreCase = true) &&
+                !SrtSubtitleParser.isCueIndexLine(line) &&
+                !SrtSubtitleParser.isTimingLine(line)
+        }
+        .take(30)
+        .joinToString(" ")
+    if (dialogueSample.isEmpty()) return
+    val hasRealLetters = dialogueSample.any { it.isLetter() }
+    val questionBurst = Regex("""\?{4,}""").containsMatchIn(dialogueSample) ||
+        dialogueSample.count { it == '\uFFFD' } >= 3
+    if (!hasRealLetters && questionBurst) {
+        throw SubtitlePipelineException(
+            stage = SubtitlePipelineStage.ENCODING,
+            code = SubtitleErrorCode.ENCODING_TRUNCATED_OR_CORRUPT,
+            userMessage = "ملف الترجمة يحتوي على أحرف تالفة غير قابلة للقراءة"
+        )
+    }
 }
 
 /**
  * Normalizes decoded subtitle text into clean UTF-8 bytes (with UTF-8 BOM for SRT/ASS/SSA
- * so Media3 and external subtitle parsers handle Arabic/Unicode cues reliably).
+ * so Media3 and external subtitle parsers handle Arabic/Unicode cues reliably while preserving
+ * Arabic bidirectional formatting marks on dialogue lines).
  */
 internal fun normalizeSubtitleForStorage(
     bytes: ByteArray,
@@ -281,23 +407,50 @@ internal fun normalizeSubtitleForStorage(
         .trimStart('\uFEFF')
         .replace("\r\n", "\n")
         .replace('\r', '\n')
-    val converted = if (!extension.equals("vtt", ignoreCase = true) && !isAssDialogueText(decoded)) {
+    val isVtt = extension.equals("vtt", ignoreCase = true)
+    val isAss = extension.equals("ass", ignoreCase = true) ||
+        extension.equals("ssa", ignoreCase = true) ||
+        isAssDialogueText(decoded)
+    val converted = if (!isVtt && !isAss) {
         convertLegacySubToSrtIfApplicable(decoded) ?: decoded
     } else decoded
-    val normalized = converted.lines().joinToString("\n") { line ->
-        if (SrtSubtitleParser.isTimingLine(line)) {
-            cleanTimestampLine(line)
-        } else {
-            line
+
+    val rawLines = converted.lines()
+    val normalized = rawLines.indices.joinToString("\n") { idx ->
+        val line = rawLines[idx]
+        when {
+            isAss -> line
+            SrtSubtitleParser.isTimingLine(line) -> {
+                if (isVtt) cleanTimestampLine(line) else SrtSubtitleParser.normalizeSrtTimingLine(line)
+            }
+            !isVtt && idx + 1 < rawLines.size &&
+                SrtSubtitleParser.isCueIndexLine(line) &&
+                SrtSubtitleParser.isTimingLine(rawLines[idx + 1]) -> {
+                cleanTimestampLine(line)
+            }
+            else -> line
         }
     }
     val utf8Body = normalized.toByteArray(Charsets.UTF_8)
-    return if (extension.equals("vtt", ignoreCase = true)) {
+    return if (isVtt) {
         utf8Body
     } else {
         UTF8_BOM + utf8Body
     }
 }
+
+internal fun hasRenderableSubtitleCues(
+    bytes: ByteArray,
+    extension: String,
+    preferArabicLegacy: Boolean = false
+): Boolean = runCatching {
+    extractPreviewLines(
+        bytes = bytes,
+        extension = extension,
+        maxCues = 2,
+        preferArabicLegacy = preferArabicLegacy
+    ).isNotEmpty()
+}.getOrDefault(false)
 
 internal fun detectSubtitleFormat(bytes: ByteArray, preferArabicLegacy: Boolean = false): String? {
     if (isHtmlOrCloudflarePayload(bytes)) return null
@@ -423,7 +576,7 @@ internal fun extractPreviewLines(
 ): List<String> {
     val decoded = decodeSubtitleBytes(bytes, preferArabicLegacy)
     val blocks = SrtSubtitleParser.splitBlocks(decoded, extension)
-    val markup = Regex("""<[^>]+>|\{\\[^}]*}|\\[NnHh]""")
+    val markup = Regex("""<[^>]+>|\{\\[^}]*\}|\\[NnHh]""")
     return blocks.asSequence()
         .mapNotNull { block ->
             val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -434,9 +587,6 @@ internal fun extractPreviewLines(
                 .trim()
             val text = lines.drop(timingIdx + 1)
                 .joinToString(" ") { line ->
-                    // ASS/SSA uses \\N for a dialogue line break and \\h for a
-                    // non-breaking space. Replace them before stripping override
-                    // blocks so adjacent words never collapse together.
                     val readable = line
                         .replace(Regex("""\\[Nn]"""), " ")
                         .replace(Regex("""\\[Hh]"""), " ")
@@ -544,9 +694,6 @@ class OnlineSubtitleRepository internal constructor(
         require(cleaned.title.isNotBlank()) { "أدخل اسم الفيلم أو المسلسل" }
         val resolvedSeason = season ?: cleaned.season
         val resolvedEpisode = episode ?: cleaned.episode
-        require((resolvedSeason == null) == (resolvedEpisode == null)) {
-            "أدخل الموسم والحلقة معاً للبحث عن ترجمة المسلسلات"
-        }
         val providerTitle = cleaned.title + (cleaned.year?.let { " $it" } ?: "")
         val queryKey = buildString {
             append(providerTitle.trim().lowercase(Locale.ROOT))
@@ -564,7 +711,14 @@ class OnlineSubtitleRepository internal constructor(
         val task = automaticSearchInFlight.putIfAbsent(queryKey, candidate) ?: candidate
         if (task === candidate) candidate.run()
         try {
-            return SubtitleResultPolicy.rankAndFilter(task.get(), language, resolvedSeason, resolvedEpisode)
+            return SubtitleResultPolicy.rankAndFilter(
+                results = task.get(),
+                languageFilter = language,
+                season = resolvedSeason,
+                episode = resolvedEpisode,
+                queryTitle = cleaned.title,
+                queryYear = cleaned.year
+            )
                 .take(40)
                 .map { it.copy(seasonNumber = resolvedSeason, episodeNumber = resolvedEpisode) }
         } catch (interrupted: InterruptedException) {
@@ -573,7 +727,12 @@ class OnlineSubtitleRepository internal constructor(
         } catch (failed: ExecutionException) {
             val cause = failed.cause
             if (cause is Exception) throw cause
-            throw IllegalStateException("تعذر البحث عن الترجمة", cause)
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.SEARCH,
+                code = SubtitleErrorCode.PROVIDER_CONNECTION_FAILED,
+                userMessage = "تعذر البحث عن الترجمة",
+                cause = cause
+            )
         } finally {
             automaticSearchInFlight.remove(queryKey, task)
         }
@@ -588,72 +747,236 @@ class OnlineSubtitleRepository internal constructor(
     ): List<OnlineSubtitle> {
         automaticSearchCache.get(queryKey)?.let { return it }
 
-        // SubDL is primary. SubF2M is queried only when SubDL fails or lacks
-        // either Arabic or English candidates; the public index remains tertiary.
+        val providerSeason = season ?: if (episode != null) 1 else null
+        var anyProviderSucceeded = false
+        val failures = mutableListOf<Throwable>()
+
+        // 1. SubDL (primary when API key is configured).
         val subdlKey = runCatching { vault.load(SUBDL_KEY_SLOT)?.first }
             .getOrNull()?.takeIf { it.isNotBlank() }
-        val subdlAttempt = if (subdlKey != null) runCatching {
-            val exactFileResults = runCatching {
-                searchSubDlFilename(mediaUri, season, episode, subdlKey)
-            }.getOrDefault(emptyList())
-            val titleResults = SubtitleResultPolicy.withEpisodeFallback(
-                season,
-                episode,
-                episodeSearch = {
-                    searchSubDl(cleaned.title, "ar,en", season, episode, cleaned.year, subdlKey)
-                },
-                titleSearch = {
-                    searchSubDl(
-                        cleaned.title, "ar,en", null, null, cleaned.year,
-                        subdlKey, tvSearch = season != null || episode != null
-                    )
-                },
-                shouldFallback = { results ->
-                    results.map { SubtitleQueryCleaner.normalizeLanguage(it.language) }
-                        .toSet().containsAll(setOf("ar", "en")).not()
-                }
-            )
-            (exactFileResults + titleResults).distinctBy { it.provider + ":" + it.sourceId }
-        } else null
+        val primaryResults = if (subdlKey != null) {
+            val attempt = runCatching {
+                searchSubDlComprehensive(cleaned, providerSeason, episode, mediaUri, subdlKey)
+            }
+            attempt.onSuccess { anyProviderSucceeded = true }
+            attempt.onFailure { err ->
+                failures += err
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = err,
+                    provider = SUBDL_PROVIDER,
+                    detail = "title=${cleaned.title}"
+                )
+            }
+            attempt.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
 
-        val primaryResults = subdlAttempt?.getOrDefault(emptyList()).orEmpty()
-        val primaryLanguages = primaryResults.map {
-            SubtitleQueryCleaner.normalizeLanguage(it.language)
-        }.toSet()
-        val needsBackup = primaryResults.isEmpty() ||
-            !primaryLanguages.containsAll(setOf("ar", "en"))
-        // An IMDb ID is only safe for episode-scoped TV searches. For title-only
-        // searches, movie and series identities can share the same display title.
-        val imdbId = if (needsBackup && subdlKey != null && season != null && episode != null) runCatching {
-            searchSubDlTvIdentity(cleaned.title, cleaned.year, subdlKey, "tv")
-        }.getOrNull() else null
-        val subf2mAttempt = if (needsBackup) runCatching {
-            subf2mProvider.search(cleaned.title, cleaned.year, season, episode, imdbId)
-        } else null
-        val backupResults = subf2mAttempt?.getOrDefault(emptyList()).orEmpty()
-        val foundLanguages = (primaryResults + backupResults).map {
-            SubtitleQueryCleaner.normalizeLanguage(it.language)
-        }.toSet()
-        val publicAttempt = if (!foundLanguages.containsAll(setOf("ar", "en"))) {
-            runCatching { searchPublic(cleaned.title, cleaned.year, season, episode) }
-        } else null
-
-        val combined = (primaryResults + backupResults +
-            publicAttempt?.getOrDefault(emptyList()).orEmpty())
-            .distinctBy { it.provider + ":" + it.sourceId }
-        val failures = listOfNotNull(
-            subdlAttempt?.exceptionOrNull(),
-            subf2mAttempt?.exceptionOrNull(),
-            publicAttempt?.exceptionOrNull()
+        val hasPrimaryConfirmedCoverage = SubtitleResultPolicy.hasConfirmedBilingualCoverage(
+            results = primaryResults,
+            season = season,
+            episode = episode,
+            queryTitle = cleaned.title,
+            queryYear = cleaned.year
         )
+
+        // 2. SubF2M (queried whenever SubDL is unconfigured, failed, or lacks confirmed AR+EN coverage).
+        val imdbId = if (!hasPrimaryConfirmedCoverage && subdlKey != null && (season != null || episode != null)) {
+            runCatching { searchSubDlTvIdentity(cleaned.title, cleaned.year, subdlKey, "tv") }.getOrNull()
+        } else {
+            null
+        }
+        val backupResults = if (!hasPrimaryConfirmedCoverage) {
+            val attempt = runCatching {
+                subf2mProvider.search(cleaned.title, cleaned.year, providerSeason, episode, imdbId)
+            }
+            attempt.onSuccess { anyProviderSucceeded = true }
+            attempt.onFailure { err ->
+                failures += err
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = err,
+                    provider = SUBF2M_PROVIDER,
+                    detail = "title=${cleaned.title}"
+                )
+            }
+            attempt.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val combinedSoFar = SubtitleResultPolicy.combineCandidates(primaryResults, backupResults)
+        val hasBackupConfirmedCoverage = SubtitleResultPolicy.hasConfirmedBilingualCoverage(
+            results = combinedSoFar,
+            season = season,
+            episode = episode,
+            queryTitle = cleaned.title,
+            queryYear = cleaned.year
+        )
+
+        // 3. Public subtitle index (subtitles.website) when confirmed AR+EN coverage is still incomplete.
+        val publicResults = if (!hasBackupConfirmedCoverage) {
+            val attempt = runCatching { searchPublic(cleaned.title, cleaned.year, providerSeason, episode) }
+            attempt.onSuccess { anyProviderSucceeded = true }
+            attempt.onFailure { err ->
+                failures += err
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = err,
+                    provider = PUBLIC_PROVIDER,
+                    detail = "title=${cleaned.title}"
+                )
+            }
+            attempt.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        // 4. OpenSubtitles (optional legacy/user-configured credentials) as additional fallback.
+        val afterPublic = SubtitleResultPolicy.combineCandidates(combinedSoFar, publicResults)
+        val openSubResults = if (hasCredentials() &&
+            !SubtitleResultPolicy.hasConfirmedBilingualCoverage(afterPublic, season, episode, cleaned.title, cleaned.year)
+        ) {
+            val attempt = runCatching {
+                search(cleaned.title, "ar,en", providerSeason, episode, mediaUri, imdbId)
+            }
+            attempt.onSuccess { anyProviderSucceeded = true }
+            attempt.onFailure { err ->
+                failures += err
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = err,
+                    provider = "opensubtitles",
+                    detail = "title=${cleaned.title}"
+                )
+            }
+            attempt.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val combined = SubtitleResultPolicy.combineCandidates(afterPublic, openSubResults)
         if (combined.isEmpty() && failures.isNotEmpty()) {
-            val actionableFailure = failures.firstOrNull {
+            val authOrQuota = failures.firstOrNull {
                 it is SubtitleHttpException && it.statusCode in setOf(401, 403, 429)
-            } ?: failures.last()
-            throw actionableFailure
+            }
+            if (!anyProviderSucceeded || authOrQuota != null) {
+                val chosen = authOrQuota ?: failures.last()
+                if (chosen is Exception) throw chosen
+                throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    code = SubtitleErrorCode.PROVIDER_CONNECTION_FAILED,
+                    userMessage = "تعذر الاتصال بخدمات الترجمة",
+                    cause = chosen
+                )
+            }
         }
         automaticSearchCache.put(queryKey, combined)
         return combined
+    }
+
+    private fun searchSubDlComprehensive(
+        cleaned: CleanSubtitleQuery,
+        season: Int?,
+        episode: Int?,
+        mediaUri: Uri?,
+        subdlKey: String
+    ): List<OnlineSubtitle> {
+        val collected = mutableListOf<List<OnlineSubtitle>>()
+        var anyCallSucceeded = false
+        var lastError: Throwable? = null
+
+        val exactFileAttempt = runCatching {
+            searchSubDlFilename(mediaUri, season, episode, subdlKey)
+        }
+        if (exactFileAttempt.isSuccess) {
+            collected += exactFileAttempt.getOrDefault(emptyList())
+        } else {
+            SubtitleErrorMapper.logFailure(
+                stage = SubtitlePipelineStage.SEARCH,
+                error = exactFileAttempt.exceptionOrNull()!!,
+                provider = SUBDL_PROVIDER,
+                detail = "filenameSearch"
+            )
+        }
+
+        val isTv = season != null || episode != null
+        val aliasVariants = SubtitleTitleMatcher.expandSearchAliases(cleaned.title)
+        val yearCandidates = if (cleaned.year != null) listOf(cleaned.year, null) else listOf(null)
+
+        outer@ for (queryVariant in aliasVariants) {
+            for (yearCandidate in yearCandidates) {
+                val variantAttempt = runCatching {
+                    SubtitleResultPolicy.withEpisodeFallback(
+                        season,
+                        episode,
+                        episodeSearch = {
+                            searchSubDl(
+                                title = queryVariant,
+                                language = "ar,en",
+                                season = season,
+                                episode = episode,
+                                year = yearCandidate,
+                                apiKey = subdlKey,
+                                tvSearch = isTv,
+                                originalQueryTitle = cleaned.title,
+                                originalQueryYear = cleaned.year
+                            )
+                        },
+                        titleSearch = {
+                            searchSubDl(
+                                title = queryVariant,
+                                language = "ar,en",
+                                season = null,
+                                episode = null,
+                                year = yearCandidate,
+                                apiKey = subdlKey,
+                                tvSearch = isTv,
+                                originalQueryTitle = cleaned.title,
+                                originalQueryYear = cleaned.year
+                            )
+                        },
+                        shouldFallback = { results ->
+                            !SubtitleResultPolicy.hasConfirmedBilingualCoverage(
+                                results = results,
+                                season = season,
+                                episode = episode,
+                                queryTitle = cleaned.title,
+                                queryYear = cleaned.year
+                            )
+                        }
+                    )
+                }
+                if (variantAttempt.isSuccess) {
+                    anyCallSucceeded = true
+                    collected += variantAttempt.getOrDefault(emptyList())
+                    val merged = SubtitleResultPolicy.combineCandidates(collected)
+                    if (SubtitleResultPolicy.hasConfirmedBilingualCoverage(
+                            results = merged,
+                            season = season,
+                            episode = episode,
+                            queryTitle = cleaned.title,
+                            queryYear = cleaned.year
+                        )
+                    ) {
+                        break@outer
+                    }
+                } else {
+                    val err = variantAttempt.exceptionOrNull()!!
+                    lastError = err
+                    if (err is SubtitleHttpException && err.statusCode in setOf(401, 403, 429)) {
+                        throw err
+                    }
+                }
+            }
+        }
+
+        val finalMerged = SubtitleResultPolicy.combineCandidates(collected)
+        if (finalMerged.isEmpty() && !anyCallSucceeded && lastError != null) {
+            throw lastError!!
+        }
+        return finalMerged
     }
 
     private fun searchPublic(
@@ -664,43 +987,60 @@ class OnlineSubtitleRepository internal constructor(
     ): List<OnlineSubtitle> {
         require(title.isNotBlank()) { "أدخل اسم الفيلم أو المسلسل" }
         val cleanTitle = title.trim().take(150)
-        val titleWithYear = cleanTitle + (year?.let { " $it" } ?: "")
+        val expandedTitles = SubtitleTitleMatcher.expandSearchAliases(cleanTitle)
         val candidates = buildList {
-            add(SubtitleQueryCleaner.appendEpisodeIfMissing(titleWithYear, season, episode))
-            if (year != null) {
-                add(SubtitleQueryCleaner.appendEpisodeIfMissing(cleanTitle, season, episode))
+            for ((idx, variant) in expandedTitles.withIndex()) {
+                if (idx == 0 && year != null) {
+                    add(SubtitleQueryCleaner.appendEpisodeIfMissing("$variant $year", season, episode))
+                }
+                add(SubtitleQueryCleaner.appendEpisodeIfMissing(variant, season, episode))
+                if (season != null || episode != null) add(variant)
             }
-            if (season != null || episode != null) add(cleanTitle)
-        }.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase(Locale.ROOT) }
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase(Locale.ROOT) }.take(6)
 
         val failures = mutableListOf<Exception>()
         val candidateResults = mutableListOf<List<OnlineSubtitle>>()
-        candidates.forEach { query ->
-            val result = runCatching { searchPublicQuery(query) }
+        var anySucceeded = false
+        for (query in candidates) {
+            val result = runCatching { searchPublicQuery(query, cleanTitle, year, season, episode) }
             if (result.isSuccess) {
-                // Do not stop at an English-only hit: the selected Arabic filter is
-                // applied after provider fan-out, and a weaker title may find Arabic.
+                anySucceeded = true
                 candidateResults += result.getOrDefault(emptyList())
+                val merged = SubtitleResultPolicy.combineCandidates(candidateResults)
+                if (SubtitleResultPolicy.hasConfirmedBilingualCoverage(merged, season, episode, cleanTitle, year)) {
+                    break
+                }
             } else {
-                val failure = result.exceptionOrNull() ?: return@forEach
+                val failure = result.exceptionOrNull() ?: continue
                 if (failure !is Exception) throw failure
                 failures += failure
-                // Authentication and quota failures are query-independent. Retrying
-                // the same provider with weaker titles only burns the guest/API quota.
+                SubtitleErrorMapper.logFailure(
+                    stage = SubtitlePipelineStage.SEARCH,
+                    error = failure,
+                    provider = PUBLIC_PROVIDER,
+                    detail = "query=$query"
+                )
                 if (failure is SubtitleHttpException &&
                     failure.statusCode in setOf(401, 403, 429)
                 ) throw failure
             }
         }
-        if (candidateResults.isEmpty() && failures.size == candidates.size && failures.isNotEmpty()) {
+        if (candidateResults.isEmpty() && !anySucceeded && failures.isNotEmpty()) {
             throw failures.last()
         }
         return SubtitleResultPolicy.combineCandidates(candidateResults)
     }
 
-    private fun searchPublicQuery(query: String): List<OnlineSubtitle> {
+    private fun searchPublicQuery(
+        query: String,
+        originalTitle: String = query,
+        queryYear: Int? = null,
+        season: Int? = null,
+        episode: Int? = null
+    ): List<OnlineSubtitle> {
         val cacheKey = query.lowercase(Locale.ROOT)
-        publicSearchCache.get(cacheKey)?.let { return it }
+        val cached = publicSearchCache.get(cacheKey)
+        if (cached != null) return cached
         val url = Uri.parse("$PUBLIC_API/search/subtitles").buildUpon()
             .appendQueryParameter("title", query)
             .build().toString()
@@ -711,17 +1051,39 @@ class OnlineSubtitleRepository internal constructor(
                 if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")
             }.get().build()
         val data = execute(request).optJSONArray("data") ?: return emptyList()
+        val requestedType = if (season != null || episode != null) "tv" else "any"
         val parsed = buildList {
             for (index in 0 until data.length()) {
                 val item = data.optJSONObject(index) ?: continue
                 val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val format = SubtitleProviderResultParser.format(item.optString("format")) ?: continue
+                val format = SubtitleProviderResultParser.format(item.optString("format"))
+                    ?: SubtitleProviderResultParser.format(item.optString("release").substringAfterLast('.', ""))
+                    ?: "srt"
                 val languageValue = item.opt("language")
                 val languageCode = when (languageValue) {
                     is JSONObject -> languageValue.optString("code", "en")
                     null -> "en"
                     else -> languageValue.toString()
                 }
+                val filmTitle = item.optString("film_title")
+                    .ifBlank { item.optString("title") }
+                    .ifBlank { item.optString("movie_name") }
+                val releaseText = SubtitleProviderResultParser.release(
+                    item.optString("release"),
+                    filmTitle.ifBlank { "Subtitle" }
+                )
+                val itemYear = item.optInt("year", 0).takeIf { it in 1888..2100 }
+                val eval = SubtitleTitleMatcher.evaluate(
+                    queryTitle = originalTitle,
+                    candidateTitle = filmTitle.ifBlank { SubtitleQueryCleaner.clean(releaseText).title.ifBlank { releaseText } },
+                    queryYear = queryYear,
+                    candidateYear = itemYear,
+                    requestedMediaType = requestedType,
+                    alternateCandidateTitles = listOfNotNull(releaseText.takeIf { it.isNotBlank() }),
+                    allowProviderCrossScriptCandidate = true
+                )
+                if (!eval.isAcceptableCandidate) continue
+
                 val rawDownloadUrl = item.optString("download_url").trim()
                     .takeIf { it.isNotBlank() }
                     ?.let { raw ->
@@ -734,18 +1096,24 @@ class OnlineSubtitleRepository internal constructor(
                         }
                     }
                     ?.takeIf { isSafeSubtitleDownloadUrl(it, PUBLIC_HOST) }
-                add(OnlineSubtitle(
-                    fileId = 0L,
-                    language = SubtitleProviderResultParser.language(languageCode),
-                    release = SubtitleProviderResultParser.release(
-                        item.optString("release"), item.optString("film_title", "Subtitle")
-                    ),
-                    downloads = SubtitleProviderResultParser.downloadCount(item.optInt("downloads")),
-                    format = format,
-                    sourceId = id,
-                    provider = PUBLIC_PROVIDER,
-                    downloadUrl = rawDownloadUrl
-                ))
+                add(
+                    OnlineSubtitle(
+                        fileId = 0L,
+                        language = SubtitleProviderResultParser.language(languageCode),
+                        release = releaseText,
+                        downloads = SubtitleProviderResultParser.downloadCount(
+                            item.optInt("downloads", item.optInt("download_count", 0))
+                        ),
+                        format = format,
+                        sourceId = id,
+                        provider = PUBLIC_PROVIDER,
+                        downloadUrl = rawDownloadUrl,
+                        matchScore = eval.score,
+                        matchConfidence = eval.confidence,
+                        matchedTitle = filmTitle.takeIf { it.isNotBlank() },
+                        candidateYear = itemYear
+                    )
+                )
             }
         }.distinctBy { it.sourceId }.take(40)
         publicSearchCache.put(cacheKey, parsed)
@@ -757,16 +1125,40 @@ class OnlineSubtitleRepository internal constructor(
      * has been fully consumed, so the player's Cancel action closes a blocked read.
      */
     suspend fun download(subtitle: OnlineSubtitle): Uri = withContext(Dispatchers.IO) {
+        val preferArabic = SubtitleQueryCleaner.normalizeLanguage(subtitle.language) == "ar"
         when (subtitle.provider) {
             PUBLIC_PROVIDER -> downloadPublic(subtitle)
             SUBDL_PROVIDER -> downloadSubDl(subtitle)
             SUBF2M_PROVIDER -> downloadSubF2m(subtitle)
-            else -> error("مزود الترجمة لهذا الملف غير مدعوم")
+            "opensubtitles" -> if (subtitle.fileId > 0L && hasCredentials()) {
+                downloadOpenSubtitles(subtitle.fileId, preferArabic)
+            } else {
+                throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.DOWNLOAD,
+                    code = SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE,
+                    userMessage = "رابط التنزيل غير متاح حالياً أو منتهي الصلاحية",
+                    provider = subtitle.provider
+                )
+            }
+            else -> throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.DOWNLOAD,
+                code = SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE,
+                userMessage = "مزود الترجمة لهذا الملف غير مدعوم",
+                provider = subtitle.provider
+            )
         }
     }
 
     suspend fun download(fileId: Long): Uri = withContext(Dispatchers.IO) {
-        error("لم يعد تنزيل OpenSubtitles مدعوماً؛ أعد البحث عبر المزودين الحاليين")
+        if (fileId > 0L && hasCredentials()) {
+            downloadOpenSubtitles(fileId, preferArabic = false)
+        } else {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.DOWNLOAD,
+                code = SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE,
+                userMessage = "رابط التنزيل غير متاح حالياً؛ أعد البحث عبر المزودين الحاليين"
+            )
+        }
     }
 
     private suspend fun downloadPublic(subtitle: OnlineSubtitle): Uri {
@@ -799,7 +1191,12 @@ class OnlineSubtitleRepository internal constructor(
                 .ifBlank { apiPayload.optJSONObject("data")?.optString("download_url").orEmpty() }
                 .ifBlank { apiPayload.optString("url") }
                 .ifBlank { apiPayload.optString("link") }
-                .takeIf { it.isNotBlank() } ?: error("لم توفر الخدمة رابط تنزيل للترجمة")
+                .takeIf { it.isNotBlank() } ?: throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.DOWNLOAD,
+                code = SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE,
+                userMessage = "لم توفر الخدمة رابط تنزيل للترجمة",
+                provider = PUBLIC_PROVIDER
+            )
         } else {
             requireNotNull(subtitle.downloadUrl)
         }
@@ -828,19 +1225,51 @@ class OnlineSubtitleRepository internal constructor(
             val rawBytes = response.body?.byteStream()?.use(::readBounded) ?: byteArrayOf()
             if (!response.isSuccessful) {
                 if (isHtmlOrCloudflarePayload(rawBytes, contentType)) {
-                    error("تم حجب تنزيل الترجمة بواسطة حماية Cloudflare (HTTP ${response.code}).")
+                    throw SubtitleHttpException(
+                        response.code,
+                        "تم حجب تنزيل الترجمة بواسطة حماية Cloudflare (HTTP ${response.code})."
+                    )
                 }
-                error("تعذر تنزيل الترجمة (HTTP ${response.code})")
+                throw SubtitleHttpException(
+                    response.code,
+                    if (response.code in listOf(404, 410)) {
+                        "رابط التنزيل غير متاح حالياً أو منتهي الصلاحية"
+                    } else {
+                        "تعذر تنزيل الترجمة (HTTP ${response.code})"
+                    }
+                )
             }
             val bytes = unwrapGzipIfNeeded(rawBytes)
             validateSubtitleDownloadResponse(contentType, bytes, "subtitles.website")
             val preferArabic = SubtitleQueryCleaner.normalizeLanguage(subtitle.language) == "ar"
             val target = if (bytes.isZip()) {
-                extract(bytes, dir, 0L, cachePrefix, subtitle.format, preferArabic)
+                extract(
+                    bytes = bytes,
+                    dir = dir,
+                    id = 0L,
+                    outputPrefix = cachePrefix,
+                    preferredFormat = subtitle.format,
+                    preferArabicLegacy = preferArabic,
+                    seasonNumber = subtitle.seasonNumber,
+                    episodeNumber = subtitle.episodeNumber,
+                    expectedTitle = subtitle.matchedTitle ?: subtitle.release
+                )
             } else {
-                val ext = detect(bytes, preferArabic)
-                    ?: error("محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة")
+                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.PARSING,
+                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                    provider = PUBLIC_PROVIDER
+                )
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
+                if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                        provider = PUBLIC_PROVIDER
+                    )
+                }
                 writeSubtitleAtomically(dir, "$cachePrefix.$ext", normalized, preferArabic)
             }
             require(target.length() in 1..MAX_BYTES.toLong()) { "حجم ملف الترجمة غير صالح" }
@@ -849,33 +1278,41 @@ class OnlineSubtitleRepository internal constructor(
     }
 
     /**
-     * Uses SubDL v2 filename matching only when the actual video filename itself
-     * contains the requested season/episode. The endpoint's exact scope is designed
-     * to return subtitles for that release, not a neighbouring episode.
-     */
-    /**
-     * Resolves the movie or TV show's IMDb id through SubDL's documented v2 title search.
+     * Resolves the movie or TV show's IMDb id through SubDL's documented v2 title search,
+     * using flexible title/alias matching and treating year only as a tie-breaker.
      */
     private fun searchSubDlTvIdentity(
         title: String, year: Int?, apiKey: String, mediaType: String = "tv"
     ): String? {
-        val url = Uri.parse(SUBDL_V2_MOVIES_API).buildUpon()
-            .appendQueryParameter("q", (title + (year?.let { " $it" } ?: "")).take(180))
-            .appendQueryParameter("type", mediaType)
-            .build().toString()
-        val payload = execute(
-            Request.Builder().url(url)
-                .header("Authorization", "Bearer $apiKey")
-                .header("User-Agent", AGENT)
-                .header("Accept", "application/json")
-                .get().build()
-        )
-        val results = payload.optJSONArray("results") ?: return null
-        return SubtitleProviderResultParser.subDlImdbId(results, title, year, mediaType)
+        val queries = SubtitleTitleMatcher.expandSearchAliases(title).take(3)
+        for (query in queries) {
+            val url = Uri.parse(SUBDL_V2_MOVIES_API).buildUpon()
+                .appendQueryParameter("q", query.take(180))
+                .appendQueryParameter("type", mediaType)
+                .build().toString()
+            val payload = runCatching {
+                execute(
+                    Request.Builder().url(url)
+                        .header("Authorization", "Bearer $apiKey")
+                        .header("User-Agent", AGENT)
+                        .header("Accept", "application/json")
+                        .get().build()
+                )
+            }.getOrNull() ?: continue
+            val results = payload.optJSONArray("results") ?: continue
+            SubtitleProviderResultParser.subDlBestImdbId(results, title, year, mediaType)
+                ?.let { return it }
+        }
+        return null
     }
 
     private suspend fun downloadSubF2m(subtitle: OnlineSubtitle): Uri {
-        val detailUrl = subtitle.downloadUrl ?: error("رابط صفحة SubF2M غير متوفر؛ أعد البحث")
+        val detailUrl = subtitle.downloadUrl ?: throw SubtitlePipelineException(
+            stage = SubtitlePipelineStage.DOWNLOAD,
+            code = SubtitleErrorCode.DOWNLOAD_LINK_UNAVAILABLE,
+            userMessage = "رابط صفحة SubF2M غير متوفر؛ أعد البحث",
+            provider = SUBF2M_PROVIDER
+        )
         val directory = File(app.cacheDir, "online-subtitles").apply { mkdirs() }
         val prefix = "subtitle-subf2m-${subtitleCacheToken(subtitle.sourceId)}"
         findReusableCachedSubtitle(directory, prefix)?.let { return Uri.fromFile(it) }
@@ -885,13 +1322,32 @@ class OnlineSubtitleRepository internal constructor(
         val preferArabic = SubtitleQueryCleaner.normalizeLanguage(subtitle.language) == "ar"
         val target = if (bytes.isZip()) {
             extract(
-                bytes, directory, 0L, prefix, subtitle.format, preferArabic,
-                subtitle.seasonNumber, subtitle.episodeNumber
+                bytes = bytes,
+                dir = directory,
+                id = 0L,
+                outputPrefix = prefix,
+                preferredFormat = subtitle.format,
+                preferArabicLegacy = preferArabic,
+                seasonNumber = subtitle.seasonNumber,
+                episodeNumber = subtitle.episodeNumber,
+                expectedTitle = subtitle.matchedTitle ?: subtitle.release
             )
         } else {
-            val extension = detect(bytes, preferArabic)
-                ?: error("محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة")
+            val extension = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.PARSING,
+                code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                provider = SUBF2M_PROVIDER
+            )
             val normalized = normalizeSubtitleForStorage(bytes, extension, preferArabic)
+            if (!hasRenderableSubtitleCues(normalized, extension, preferArabic)) {
+                throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.PARSING,
+                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                    provider = SUBF2M_PROVIDER
+                )
+            }
             writeSubtitleAtomically(directory, "$prefix.$extension", normalized, preferArabic)
         }
         require(target.length() in 1..MAX_BYTES.toLong()) { "حجم ملف الترجمة غير صالح" }
@@ -936,10 +1392,17 @@ class OnlineSubtitleRepository internal constructor(
             error(payload.optString("error").takeIf { it.isNotBlank() }
                 ?: "رفضت خدمة SubDL v2 طلب مطابقة اسم الملف")
         }
-        val identityResults = payload.optJSONArray("results") ?: return emptyList()
-        if (!SubtitleProviderResultParser.subDlHasExactTitleMatch(identityResults, parsed.title, parsed.year, "tv")) {
+        val identityResults = payload.optJSONArray("results")
+        val firstIdentity = SubtitleProviderResultParser.evaluateSubDlResults(
+            results = identityResults,
+            title = parsed.title,
+            year = parsed.year,
+            mediaType = "tv"
+        ).firstOrNull()
+        if (firstIdentity != null && !firstIdentity.evaluation.isAcceptableCandidate) {
             return emptyList()
         }
+
         val match = payload.optJSONObject("match")
         if (match != null) {
             val matchedSeason = match.optInt("season", -1)
@@ -965,7 +1428,11 @@ class OnlineSubtitleRepository internal constructor(
                     providerSeason = item.optInt("season").takeIf { it > 0 } ?: matchedSeason,
                     providerEpisode = item.optInt("episode").takeIf { it > 0 } ?: item.optInt("episode_from").takeIf { it > 0 } ?: matchedEpisode,
                     providerEpisodeEnd = item.optInt("episode_end").takeIf { it > 0 },
-                    fullSeasonPack = item.optBoolean("full_season") || match?.optBoolean("full_season") == true
+                    fullSeasonPack = item.optBoolean("full_season") || match?.optBoolean("full_season") == true,
+                    matchScore = firstIdentity?.evaluation?.score,
+                    matchConfidence = firstIdentity?.evaluation?.confidence ?: SubtitleMatchConfidence.CONFIRMED,
+                    matchedTitle = firstIdentity?.name,
+                    candidateYear = firstIdentity?.year
                 ) ?: continue
                 add(parsedSubtitle)
             }
@@ -979,16 +1446,27 @@ class OnlineSubtitleRepository internal constructor(
         episode: Int?,
         year: Int?,
         apiKey: String,
-        tvSearch: Boolean = season != null || episode != null
+        tvSearch: Boolean = season != null || episode != null,
+        originalQueryTitle: String = title,
+        originalQueryYear: Int? = year,
+        sdId: Long? = null,
+        imdbId: String? = null
     ): List<OnlineSubtitle> {
         val languages = language.split(',').map(SubtitleQueryCleaner::normalizeLanguage)
             .filter { it in setOf("ar", "en") }.joinToString(",") { it.uppercase(Locale.ROOT) }
+        val requestedType = if (tvSearch || season != null || episode != null) "tv" else "any"
         val url = Uri.parse(SUBDL_API).buildUpon()
             .appendQueryParameter("api_key", apiKey)
-            .appendQueryParameter("film_name", title.take(150))
             .apply {
-                if (tvSearch || season != null || episode != null) appendQueryParameter("type", "tv")
-                if (year != null) appendQueryParameter("year", year.toString())
+                when {
+                    sdId != null && sdId > 0L -> appendQueryParameter("sd_id", sdId.toString())
+                    !imdbId.isNullOrBlank() -> appendQueryParameter("imdb_id", imdbId)
+                    else -> {
+                        appendQueryParameter("film_name", title.take(150))
+                        if (year != null) appendQueryParameter("year", year.toString())
+                    }
+                }
+                if (requestedType == "tv") appendQueryParameter("type", "tv")
             }
             .appendQueryParameter("languages", languages.ifBlank { "AR,EN" })
             .appendQueryParameter("subs_per_page", "30")
@@ -997,59 +1475,146 @@ class OnlineSubtitleRepository internal constructor(
                 season?.let { appendQueryParameter("season_number", it.toString()) }
                 episode?.let { appendQueryParameter("episode_number", it.toString()) }
             }.build().toString()
-        val payload = execute(Request.Builder().url(url).header("User-Agent", AGENT)
-            .header("Accept", "application/json").get().build())
+
+        val payload = execute(
+            Request.Builder().url(url)
+                .header("User-Agent", AGENT)
+                .header("Accept", "application/json")
+                .get().build()
+        )
         if (payload.has("status") && !payload.optBoolean("status")) {
-            error(payload.optString("error").takeIf { it.isNotBlank() }
-                ?: "رفضت خدمة SubDL طلب البحث")
+            val errText = payload.optString("error").trim()
+            // SubDL returns status=false with "can't find movie or tv" when no match exists on that query!
+            if (errText.contains("can't find", ignoreCase = true) ||
+                errText.contains("not found", ignoreCase = true) ||
+                errText.contains("no subtitles", ignoreCase = true)
+            ) {
+                return emptyList()
+            }
+            error(errText.ifBlank { "رفضت خدمة SubDL طلب البحث" })
         }
-        val identityResults = payload.optJSONArray("results") ?: return emptyList()
-        val requestedType = if (tvSearch || season != null || episode != null) "tv" else "any"
-        if (!SubtitleProviderResultParser.subDlHasExactTitleMatch(identityResults, title, year, requestedType)) {
-            return emptyList()
+
+        val identityResults = payload.optJSONArray("results")
+        val evaluatedCandidates = SubtitleProviderResultParser.evaluateSubDlResults(
+            results = identityResults,
+            title = originalQueryTitle,
+            year = originalQueryYear,
+            mediaType = requestedType
+        )
+        val firstCandidate = evaluatedCandidates.firstOrNull()
+        val combinedOut = mutableListOf<OnlineSubtitle>()
+
+        // SubDL's top-level `subtitles` array belongs to `results[0]` (when `results` is non-empty).
+        // Accept it whenever `results[0]` is an acceptable flexible match (or when `sd_id`/`imdb_id` was targeted).
+        val acceptTopLevelSubtitles = sdId != null || !imdbId.isNullOrBlank() ||
+            firstCandidate == null || firstCandidate.evaluation.isAcceptableCandidate
+
+        if (acceptTopLevelSubtitles) {
+            val data = payload.optJSONArray("subtitles")
+            if (data != null) {
+                combinedOut += extractSubDlSubtitleList(
+                    data = data,
+                    fallbackTitle = firstCandidate?.name?.ifBlank { title } ?: title,
+                    parentIdentity = firstCandidate
+                )
+            }
         }
-        val data = payload.optJSONArray("subtitles") ?: return emptyList()
-        return buildList {
-            for (index in 0 until data.length()) {
-                val parent = data.optJSONObject(index) ?: continue
-                val unpacked = parent.optJSONArray("unpack_files")
-                if (unpacked != null && unpacked.length() > 0) {
-                    for (fileIndex in 0 until unpacked.length()) {
-                        val file = unpacked.optJSONObject(fileIndex) ?: continue
-                        val parsed = SubtitleProviderResultParser.subDlSubtitle(
-                            url = file.optString("url"),
-                            releaseName = file.optString("release_name").ifBlank { file.optString("name") },
-                            languageCode = file.optString("language").ifBlank { file.optString("lang") },
-                            formatName = file.optString("format"),
-                            downloads = file.optInt("downloads"),
-                            fallbackTitle = title,
-                            providerSeason = file.optInt("season").takeIf { it > 0 } ?: parent.optInt("season").takeIf { it > 0 },
-                            providerEpisode = file.optInt("episode").takeIf { it > 0 } ?: file.optInt("episode_from").takeIf { it > 0 } ?: parent.optInt("episode").takeIf { it > 0 } ?: parent.optInt("episode_from").takeIf { it > 0 },
-                            providerEpisodeEnd = file.optInt("episode").takeIf { it > 0 }?.let {
-                                file.optInt("episode_end").takeIf { it > 0 } ?: it
-                            } ?: parent.optInt("episode_end").takeIf { it > 0 },
-                            fullSeasonPack = if (file.has("full_season")) file.optBoolean("full_season")
-                                else parent.optBoolean("full_season")
-                        ) ?: continue
-                        add(parsed)
-                    }
-                } else {
+
+        // Critical: If a weak result came first at results[0], do NOT stop there!
+        // Follow up on stronger candidates at results[1..N] using their sd_id or imdb_id.
+        if (sdId == null && imdbId.isNullOrBlank() && evaluatedCandidates.size > 1) {
+            val firstScore = firstCandidate?.evaluation?.score ?: 0
+            val betterFollowUps = evaluatedCandidates
+                .drop(1)
+                .filter { cand ->
+                    cand.evaluation.isAcceptableCandidate &&
+                        (cand.sdId != null || !cand.imdbId.isNullOrBlank()) &&
+                        (cand.evaluation.score > firstScore + 4 || !(firstCandidate?.evaluation?.isAcceptableCandidate ?: false))
+                }
+                .sortedByDescending { it.evaluation.score }
+                .take(2)
+
+            for (better in betterFollowUps) {
+                val followUpSubs = runCatching {
+                    searchSubDl(
+                        title = better.name.ifBlank { title },
+                        language = language,
+                        season = season,
+                        episode = episode,
+                        year = null,
+                        apiKey = apiKey,
+                        tvSearch = tvSearch,
+                        originalQueryTitle = originalQueryTitle,
+                        originalQueryYear = originalQueryYear,
+                        sdId = better.sdId,
+                        imdbId = if (better.sdId == null) better.imdbId else null
+                    )
+                }.getOrDefault(emptyList())
+                combinedOut += followUpSubs
+            }
+        }
+
+        return combinedOut.distinctBy { it.sourceId }.take(40)
+    }
+
+    private fun extractSubDlSubtitleList(
+        data: JSONArray,
+        fallbackTitle: String,
+        parentIdentity: SubDlCandidateIdentity?
+    ): List<OnlineSubtitle> = buildList {
+        val eval = parentIdentity?.evaluation
+        val matchedName = parentIdentity?.name?.takeIf { it.isNotBlank() }
+        val candYear = parentIdentity?.year
+        for (index in 0 until data.length()) {
+            val parent = data.optJSONObject(index) ?: continue
+            val unpacked = parent.optJSONArray("unpack_files")
+            if (unpacked != null && unpacked.length() > 0) {
+                for (fileIndex in 0 until unpacked.length()) {
+                    val file = unpacked.optJSONObject(fileIndex) ?: continue
                     val parsed = SubtitleProviderResultParser.subDlSubtitle(
-                        url = parent.optString("url"),
-                        releaseName = parent.optString("release_name").ifBlank { parent.optString("name") },
-                        languageCode = parent.optString("language").ifBlank { parent.optString("lang") },
-                        formatName = parent.optString("format"),
-                        downloads = parent.optInt("downloads"),
-                        fallbackTitle = title,
-                        providerSeason = parent.optInt("season").takeIf { it > 0 },
-                        providerEpisode = parent.optInt("episode").takeIf { it > 0 } ?: parent.optInt("episode_from").takeIf { it > 0 },
-                        providerEpisodeEnd = parent.optInt("episode_end").takeIf { it > 0 },
-                        fullSeasonPack = parent.optBoolean("full_season")
+                        url = file.optString("url"),
+                        releaseName = file.optString("release_name").ifBlank { file.optString("name") },
+                        languageCode = file.optString("language").ifBlank { file.optString("lang") },
+                        formatName = file.optString("format"),
+                        downloads = file.optInt("downloads"),
+                        fallbackTitle = fallbackTitle,
+                        providerSeason = file.optInt("season").takeIf { it > 0 } ?: parent.optInt("season").takeIf { it > 0 },
+                        providerEpisode = file.optInt("episode").takeIf { it > 0 }
+                            ?: file.optInt("episode_from").takeIf { it > 0 }
+                            ?: parent.optInt("episode").takeIf { it > 0 }
+                            ?: parent.optInt("episode_from").takeIf { it > 0 },
+                        providerEpisodeEnd = file.optInt("episode").takeIf { it > 0 }?.let {
+                            file.optInt("episode_end").takeIf { it > 0 } ?: it
+                        } ?: parent.optInt("episode_end").takeIf { it > 0 },
+                        fullSeasonPack = if (file.has("full_season")) file.optBoolean("full_season")
+                        else parent.optBoolean("full_season"),
+                        matchScore = eval?.score,
+                        matchConfidence = eval?.confidence ?: SubtitleMatchConfidence.CONFIRMED,
+                        matchedTitle = matchedName,
+                        candidateYear = candYear
                     ) ?: continue
                     add(parsed)
                 }
+            } else {
+                val parsed = SubtitleProviderResultParser.subDlSubtitle(
+                    url = parent.optString("url"),
+                    releaseName = parent.optString("release_name").ifBlank { parent.optString("name") },
+                    languageCode = parent.optString("language").ifBlank { parent.optString("lang") },
+                    formatName = parent.optString("format"),
+                    downloads = parent.optInt("downloads"),
+                    fallbackTitle = fallbackTitle,
+                    providerSeason = parent.optInt("season").takeIf { it > 0 },
+                    providerEpisode = parent.optInt("episode").takeIf { it > 0 } ?: parent.optInt("episode_from").takeIf { it > 0 },
+                    providerEpisodeEnd = parent.optInt("episode_end").takeIf { it > 0 },
+                    fullSeasonPack = parent.optBoolean("full_season"),
+                    matchScore = eval?.score,
+                    matchConfidence = eval?.confidence ?: SubtitleMatchConfidence.CONFIRMED,
+                    matchedTitle = matchedName,
+                    candidateYear = candYear
+                ) ?: continue
+                add(parsed)
             }
-        }.distinctBy { it.sourceId }.take(40)
+        }
     }
 
     private suspend fun downloadSubDl(subtitle: OnlineSubtitle): Uri {
@@ -1082,22 +1647,51 @@ class OnlineSubtitleRepository internal constructor(
             val rawBytes = response.body?.byteStream()?.use(::readBounded) ?: byteArrayOf()
             if (!response.isSuccessful) {
                 if (isHtmlOrCloudflarePayload(rawBytes, contentType)) {
-                    error("تم حجب تنزيل الترجمة من SubDL بواسطة حماية Cloudflare (HTTP ${response.code}). جرّب نتيجة أخرى أو أضف مفتاح SubDL API.")
+                    throw SubtitleHttpException(
+                        response.code,
+                        "تم حجب تنزيل الترجمة من SubDL بواسطة حماية Cloudflare (HTTP ${response.code}). جرّب نتيجة أخرى أو أضف مفتاح SubDL API."
+                    )
                 }
-                error("تعذر تنزيل ترجمة SubDL (HTTP ${response.code})")
+                throw SubtitleHttpException(
+                    response.code,
+                    if (response.code in listOf(404, 410)) {
+                        "رابط التنزيل غير متاح حالياً أو منتهي الصلاحية"
+                    } else {
+                        "تعذر تنزيل ترجمة SubDL (HTTP ${response.code})"
+                    }
+                )
             }
             val bytes = unwrapGzipIfNeeded(rawBytes)
             validateSubtitleDownloadResponse(contentType, bytes, "SubDL")
             val preferArabic = SubtitleQueryCleaner.normalizeLanguage(subtitle.language) == "ar"
             val target = if (bytes.isZip()) {
                 extract(
-                    bytes, directory, 0L, prefix, subtitle.format, preferArabic,
-                    subtitle.seasonNumber, subtitle.episodeNumber
+                    bytes = bytes,
+                    dir = directory,
+                    id = 0L,
+                    outputPrefix = prefix,
+                    preferredFormat = subtitle.format,
+                    preferArabicLegacy = preferArabic,
+                    seasonNumber = subtitle.seasonNumber,
+                    episodeNumber = subtitle.episodeNumber,
+                    expectedTitle = subtitle.matchedTitle ?: subtitle.release
                 )
             } else {
-                val ext = detect(bytes, preferArabic)
-                    ?: error("محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة")
+                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.PARSING,
+                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                    userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                    provider = SUBDL_PROVIDER
+                )
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
+                if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة",
+                        provider = SUBDL_PROVIDER
+                    )
+                }
                 writeSubtitleAtomically(directory, "$prefix.$ext", normalized, preferArabic)
             }
             require(target.length() in 1..MAX_BYTES.toLong()) { "حجم ملف الترجمة غير صالح" }
@@ -1198,9 +1792,22 @@ class OnlineSubtitleRepository internal constructor(
             val bytes = unwrapGzipIfNeeded(rawBytes)
             require(bytes.isNotEmpty() && bytes.size <= MAX_BYTES) { "حجم ملف الترجمة غير صالح" }
             val target = if (bytes.isZip()) extract(bytes, dir, fileId, preferArabicLegacy = preferArabic) else {
-                val ext = detect(bytes, preferArabic) ?: error("محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة")
+                val ext = detect(bytes, preferArabic) ?: throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.PARSING,
+                    code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                    userMessage = "الملف لا يحتوي على مقاطع ترجمة صالحة",
+                    provider = "opensubtitles"
+                )
                 val normalized = normalizeSubtitleForStorage(bytes, ext, preferArabic)
-                writeSubtitleAtomically(dir, "subtitle-$fileId.$ext", normalized)
+                if (!hasRenderableSubtitleCues(normalized, ext, preferArabic)) {
+                    throw SubtitlePipelineException(
+                        stage = SubtitlePipelineStage.PARSING,
+                        code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                        userMessage = "الملف لا يحتوي على مقاطع ترجمة صالحة",
+                        provider = "opensubtitles"
+                    )
+                }
+                writeSubtitleAtomically(dir, "subtitle-$fileId.$ext", normalized, preferArabic)
             }
             require(target.length() in 1..MAX_BYTES.toLong())
             Uri.fromFile(target)
@@ -1215,13 +1822,104 @@ class OnlineSubtitleRepository internal constructor(
         preferredFormat: String? = null,
         preferArabicLegacy: Boolean = false,
         seasonNumber: Int? = null,
-        episodeNumber: Int? = null
+        episodeNumber: Int? = null,
+        expectedTitle: String? = null
     ): File {
         var bestCandidate: Triple<String, ByteArray, Int>? = null
         var sawSupportedExtensionEntry = false
-        val episodeMatchRegex = if (seasonNumber != null && episodeNumber != null) {
-            Regex("(?i)(?:\\bs0*${seasonNumber}\\s*e0*${episodeNumber}\\b|\\b0*${seasonNumber}x0*${episodeNumber}\\b)")
-        } else null
+        val cleanedExpectedTitle = expectedTitle
+            ?.let { SubtitleQueryCleaner.clean(it).title.ifBlank { it } }
+            ?.takeIf { it.isNotBlank() }
+
+        fun evaluateZipCandidate(entryName: String, rawEntryBytes: ByteArray) {
+            if (isUnsafeZipEntryPath(entryName)) return
+            val baseName = entryName.replace('\\', '/').substringAfterLast('/').trim()
+            if (baseName.isEmpty() ||
+                entryName.startsWith("__MACOSX/", ignoreCase = true) ||
+                baseName.startsWith("._")
+            ) return
+
+            val entryExt = baseName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val knownCandidate = entryExt in FORMATS ||
+                entryExt == "txt" ||
+                entryExt == "sub" ||
+                entryExt == "sbv" ||
+                baseName == entryExt
+            val nonSubtitleAsset = entryExt in NON_SUBTITLE_EXTENSIONS
+            if (!knownCandidate && (nonSubtitleAsset || bestCandidate != null)) return
+
+            val rawPayload = runCatching { unwrapGzipIfNeeded(rawEntryBytes) }.getOrNull() ?: return
+            if (rawPayload.isEmpty()) return
+
+            val detectedExt = detect(rawPayload, preferArabicLegacy)
+                ?: entryExt.takeIf { it in FORMATS }
+                ?: return
+            if (detectedExt !in FORMATS) return
+            sawSupportedExtensionEntry = true
+
+            val normalizedPayload = runCatching {
+                normalizeSubtitleForStorage(rawPayload, detectedExt, preferArabicLegacy)
+            }.getOrNull() ?: return
+
+            if (!isValidSubtitlePayload(normalizedPayload, detectedExt, preferArabicLegacy)) return
+            if (!hasRenderableSubtitleCues(normalizedPayload, detectedExt, preferArabicLegacy)) return
+
+            var score = 0
+            val normalizedPath = entryName.replace('\\', '/')
+            if (seasonNumber != null || episodeNumber != null) {
+                val parsedEp = SubtitleResultPolicy.parseReleaseEpisode(normalizedPath)
+                val isMultiRange = SubtitleResultPolicy.isMultiEpisodeRange(normalizedPath, seasonNumber)
+                when {
+                    isMultiRange -> score -= 120
+                    seasonNumber != null && episodeNumber != null &&
+                        parsedEp?.first == seasonNumber && parsedEp.second == episodeNumber ->
+                        score += 140
+                    episodeNumber != null && parsedEp?.second == episodeNumber &&
+                        (seasonNumber == null || parsedEp.first == null || parsedEp.first == seasonNumber) ->
+                        score += 95
+                    (seasonNumber != null && parsedEp?.first != null && parsedEp.first != seasonNumber) ||
+                        (episodeNumber != null && parsedEp?.second != null && parsedEp.second != episodeNumber) ->
+                        score -= 250
+                }
+            }
+
+            if (cleanedExpectedTitle != null) {
+                val entryCleanTitle = SubtitleQueryCleaner.clean(baseName).title
+                if (entryCleanTitle.isNotBlank()) {
+                    val titleEval = SubtitleTitleMatcher.evaluate(cleanedExpectedTitle, entryCleanTitle)
+                    if (titleEval.isExactOrStrongMatch) score += 25
+                    else if (titleEval.isAcceptableCandidate) score += 10
+                }
+            }
+
+            val decodedSample = runCatching {
+                String(normalizedPayload, 0, minOf(normalizedPayload.size, 8192), Charsets.UTF_8)
+            }.getOrDefault("")
+            val arabicCharCount = decodedSample.count { it in '\u0600'..'\u06FF' }
+            val lowerName = normalizedPath.lowercase(Locale.ROOT)
+            val looksArabicName = Regex("""(?:^|[._\-\s/])(?:ar|ara|arabic)(?:[._\-\s/]|$)|عرب""").containsMatchIn(lowerName)
+            val looksEnglishName = Regex("""(?:^|[._\-\s/])(?:en|eng|english)(?:[._\-\s/]|$)""").containsMatchIn(lowerName)
+            if (preferArabicLegacy) {
+                if (looksArabicName || arabicCharCount >= 8) score += 55
+                else if (looksEnglishName) score -= 25
+            } else {
+                if (looksEnglishName || (arabicCharCount == 0 && !looksArabicName)) score += 35
+                else if (looksArabicName || arabicCharCount >= 8) score -= 25
+            }
+            if (preferredFormat != null && detectedExt.equals(preferredFormat, ignoreCase = true)) {
+                score += 20
+            } else if (detectedExt == "srt") {
+                score += 10
+            }
+
+            val currentBest = bestCandidate
+            if (currentBest == null ||
+                score > currentBest.third ||
+                (score == currentBest.third && normalizedPayload.size > currentBest.second.size)
+            ) {
+                bestCandidate = Triple(detectedExt, normalizedPayload, score)
+            }
+        }
 
         val charsetsToTry: List<Charset?> = buildList {
             add(null) // UTF-8 default
@@ -1232,6 +1930,8 @@ class OnlineSubtitleRepository internal constructor(
         }
 
         var lastArchiveError: Throwable? = null
+        var needCentralDirFallback = false
+
         for (entryCharset in charsetsToTry) {
             val zipStream = try {
                 if (entryCharset != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -1245,22 +1945,21 @@ class OnlineSubtitleRepository internal constructor(
             }
             val attemptResult = runCatching {
                 zipStream.use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
+                    while (true) {
+                        val entry = try {
+                            zip.nextEntry
+                        } catch (entryHeaderErr: Exception) {
+                            if (entryHeaderErr is IllegalArgumentException) throw entryHeaderErr
+                            needCentralDirFallback = true
+                            lastArchiveError = entryHeaderErr
+                            break
+                        } ?: break
+
                         val entryName = entry.name.orEmpty()
-                        val baseName = entryName.substringAfterLast('/').trim()
-                        val isSystemNoise = entry.isDirectory ||
-                            entryName.startsWith("__MACOSX/", ignoreCase = true) ||
-                            baseName.startsWith("._")
-                        if (!isSystemNoise) {
-                            val entryExt = baseName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                            val knownCandidate = entryExt in FORMATS ||
-                                entryExt == "txt" ||
-                                entryExt == "sub" ||
-                                entryExt == "sbv" ||
-                                baseName == entryExt
-                            val nonSubtitleAsset = entryExt in NON_SUBTITLE_EXTENSIONS
-                            if (knownCandidate || (!nonSubtitleAsset && bestCandidate == null)) {
+                        if (!entry.isDirectory && !isUnsafeZipEntryPath(entryName)) {
+                            // Isolate per-entry read/decompression failures so a corrupt entry
+                            // never prevents reading subsequent valid subtitle files in the ZIP!
+                            val entryRead = runCatching {
                                 val output = ByteArrayOutputStream()
                                 val buffer = ByteArray(8192)
                                 var total = 0
@@ -1268,82 +1967,55 @@ class OnlineSubtitleRepository internal constructor(
                                     val n = readStreamWithProgress(zip, buffer)
                                     if (n < 0) break
                                     total += n
-                                    require(total <= MAX_BYTES) { "ملف الترجمة كبير جدًا" }
+                                    if (total > MAX_BYTES) {
+                                        throw SubtitlePipelineException(
+                                            stage = SubtitlePipelineStage.VALIDATION,
+                                            code = SubtitleErrorCode.FILE_TOO_LARGE,
+                                            userMessage = "حجم ملف الترجمة يتجاوز الحد المسموح"
+                                        )
+                                    }
                                     output.write(buffer, 0, n)
                                 }
-                                val rawPayload = unwrapGzipIfNeeded(output.toByteArray())
-                                if (rawPayload.isNotEmpty()) {
-                                    val detectedExt = detect(rawPayload, preferArabicLegacy)
-                                        ?: entryExt.takeIf { it in FORMATS }
-                                    if (detectedExt != null && detectedExt in FORMATS) {
-                                        sawSupportedExtensionEntry = true
-                                        val normalizedPayload = runCatching {
-                                            normalizeSubtitleForStorage(
-                                                rawPayload,
-                                                detectedExt,
-                                                preferArabicLegacy
-                                            )
-                                        }.getOrNull()
-                                        if (normalizedPayload != null &&
-                                            isValidSubtitlePayload(normalizedPayload, detectedExt, preferArabicLegacy)
-                                        ) {
-                                            var score = 0
-                                            if (episodeMatchRegex != null && episodeMatchRegex.containsMatchIn(entryName)) {
-                                                score += 100
-                                            }
-                                            val decodedSample = runCatching {
-                                                String(normalizedPayload, 0, minOf(normalizedPayload.size, 8192), Charsets.UTF_8)
-                                            }.getOrDefault("")
-                                            val arabicCharCount = decodedSample.count { it in '\u0600'..'\u06FF' }
-                                            val lowerName = entryName.lowercase(Locale.ROOT)
-                                            val looksArabicName = Regex("""(?:^|[._\-\s/])(?:ar|ara|arabic)(?:[._\-\s/]|$)|عرب""").containsMatchIn(lowerName)
-                                            val looksEnglishName = Regex("""(?:^|[._\-\s/])(?:en|eng|english)(?:[._\-\s/]|$)""").containsMatchIn(lowerName)
-                                            if (preferArabicLegacy) {
-                                                if (looksArabicName || arabicCharCount >= 8) score += 50
-                                                else if (looksEnglishName) score -= 20
-                                            } else {
-                                                if (looksEnglishName || (arabicCharCount == 0 && !looksArabicName)) score += 30
-                                                else if (looksArabicName || arabicCharCount >= 8) score -= 20
-                                            }
-                                            if (preferredFormat != null && detectedExt.equals(preferredFormat, ignoreCase = true)) {
-                                                score += 20
-                                            } else if (detectedExt == "srt") {
-                                                score += 10
-                                            }
-                                            val currentBest = bestCandidate
-                                            if (currentBest == null ||
-                                                score > currentBest.third ||
-                                                (score == currentBest.third && normalizedPayload.size > currentBest.second.size)
-                                            ) {
-                                                bestCandidate = Triple(detectedExt, normalizedPayload, score)
-                                            }
-                                        }
-                                    }
-                                }
+                                output.toByteArray()
+                            }
+                            entryRead.onSuccess { rawEntryBytes ->
+                                evaluateZipCandidate(entryName, rawEntryBytes)
+                            }.onFailure { entryErr ->
+                                needCentralDirFallback = true
+                                lastArchiveError = entryErr
                             }
                         }
-                        zip.closeEntry()
-                        entry = zip.nextEntry
+                        runCatching { zip.closeEntry() }
                     }
                 }
             }
             if (attemptResult.isSuccess) {
-                lastArchiveError = null
+                if (!needCentralDirFallback) lastArchiveError = null
                 break
             }
             val err = attemptResult.exceptionOrNull()
             lastArchiveError = err
-            // Retry with legacy filename charsets when non-UTF-8 entry names trigger
-            // IllegalArgumentException ("MALFORMED") in ZipInputStream.
             if (err !is IllegalArgumentException) {
-                throw err ?: IOException("تعذر قراءة أرشيف الترجمة")
+                needCentralDirFallback = true
+                break
             }
         }
-        if (bestCandidate == null && lastArchiveError != null) {
-            throw lastArchiveError
+
+        // Central-directory ZipFile fallback: recovers valid entries even when an earlier entry
+        // in the archive had a corrupted deflate stream that halted sequential ZipInputStream!
+        if ((needCentralDirFallback || bestCandidate == null) && bytes.isZip()) {
+            extractViaCentralDirectory(dir, bytes, charsetsToTry, ::evaluateZipCandidate)
         }
+
         val chosen = bestCandidate
         if (chosen != null) {
+            if (episodeNumber != null && chosen.third <= -200) {
+                throw SubtitlePipelineException(
+                    stage = SubtitlePipelineStage.ARCHIVE,
+                    code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
+                    userMessage = "الأرشيف لا يحتوي على ترجمة مطابقة للحلقة المطلوبة"
+                )
+            }
             return writeSubtitleAtomically(
                 dir,
                 "$outputPrefix.${chosen.first}",
@@ -1352,9 +2024,71 @@ class OnlineSubtitleRepository internal constructor(
             )
         }
         if (sawSupportedExtensionEntry) {
-            error("محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة")
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.PARSING,
+                code = SubtitleErrorCode.NO_VALID_SUBTITLE_CUES,
+                userMessage = "محتوى ملف الترجمة غير صالح: لا يحتوي على أسطر توقيت صالحة"
+            )
         }
-        error("الأرشيف لا يحتوي على ملف ترجمة مدعوم")
+        if (lastArchiveError != null) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ARCHIVE,
+                code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
+                userMessage = "الأرشيف لا يحتوي على ملف ترجمة مدعوم أو أنه تالف",
+                cause = lastArchiveError
+            )
+        }
+        throw SubtitlePipelineException(
+            stage = SubtitlePipelineStage.ARCHIVE,
+            code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
+            userMessage = "الأرشيف لا يحتوي على ملف ترجمة مدعوم"
+        )
+    }
+
+    private fun extractViaCentralDirectory(
+        dir: File,
+        bytes: ByteArray,
+        charsetsToTry: List<Charset?>,
+        onEntry: (String, ByteArray) -> Unit
+    ) {
+        dir.mkdirs()
+        val tempZip = runCatching { File.createTempFile("archive-", ".zip.part", dir) }.getOrNull() ?: return
+        try {
+            tempZip.writeBytes(bytes)
+            for (charset in charsetsToTry) {
+                val opened = runCatching {
+                    val zipFile = if (charset != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        java.util.zip.ZipFile(tempZip, charset)
+                    } else {
+                        java.util.zip.ZipFile(tempZip)
+                    }
+                    zipFile.use { zf ->
+                        val entries = zf.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = runCatching { entries.nextElement() }.getOrNull() ?: continue
+                            val name = entry.name.orEmpty()
+                            if (entry.isDirectory || isUnsafeZipEntryPath(name)) continue
+                            if (entry.size > MAX_BYTES) continue
+                            val data = runCatching {
+                                zf.getInputStream(entry).use(::readBounded)
+                            }.getOrNull() ?: continue
+                            onEntry(name, data)
+                        }
+                    }
+                }
+                if (opened.isSuccess) break
+            }
+        } finally {
+            runCatching { tempZip.delete() }
+        }
+    }
+
+    private fun isUnsafeZipEntryPath(rawName: String): Boolean {
+        if (rawName.isBlank() || rawName.contains('\u0000')) return true
+        val normalized = rawName.replace('\\', '/')
+        if (normalized.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(normalized)) return true
+        val segments = normalized.split('/')
+        return segments.any { it == ".." }
     }
 
 
@@ -1610,10 +2344,17 @@ class OnlineSubtitleRepository internal constructor(
         preferArabicLegacy: Boolean = false
     ): File {
         require(bytes.size in 1..MAX_BYTES) { "حجم ملف الترجمة غير صالح" }
-        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val safeName = fileName.replace('\\', '/').substringAfterLast('/').trim()
+        require(safeName.isNotBlank() && safeName == fileName && !safeName.contains("..")) {
+            "اسم ملف الترجمة غير صالح"
+        }
+        val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         require(isValidSubtitlePayload(bytes, ext, preferArabicLegacy)) { "محتوى ملف الترجمة غير صالح" }
-        val target = File(dir, fileName)
-        val temporary = File.createTempFile("subtitle-", ".part", dir)
+        dir.mkdirs()
+        val canonicalDir = dir.canonicalFile
+        val target = File(canonicalDir, safeName).canonicalFile
+        require(target.parentFile == canonicalDir) { "مسار ملف الترجمة غير آمن" }
+        val temporary = File.createTempFile("subtitle-", ".part", canonicalDir)
         try {
             writeFileAtomically(
                 temporary,
@@ -1635,9 +2376,20 @@ class OnlineSubtitleRepository internal constructor(
             bytes[1] == 0x8b.toByte() &&
             bytes[2] == 0x08.toByte()
         if (!isGzip) return bytes
-        return runCatching {
+        return try {
             GZIPInputStream(bytes.inputStream()).use(::readBounded)
-        }.getOrDefault(bytes)
+        } catch (pipelineError: SubtitlePipelineException) {
+            throw pipelineError
+        } catch (sizeError: IllegalArgumentException) {
+            throw sizeError
+        } catch (gzipError: Exception) {
+            throw SubtitlePipelineException(
+                stage = SubtitlePipelineStage.ARCHIVE,
+                code = SubtitleErrorCode.ARCHIVE_EMPTY_OR_CORRUPT,
+                userMessage = "ملف الترجمة المضغوط تالف أو غير مكتمل",
+                cause = gzipError
+            )
+        }
     }
 
     private fun detect(bytes: ByteArray, preferArabicLegacy: Boolean = false): String? =
