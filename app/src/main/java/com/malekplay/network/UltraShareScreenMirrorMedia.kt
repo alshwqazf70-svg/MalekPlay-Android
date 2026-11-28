@@ -483,8 +483,8 @@ internal class MirrorViewerPlaybackTracker(
 
     companion object {
         const val FIRST_FRAME_RETRY_INTERVAL_MS = 2_500L
-        const val FIRST_FRAME_TOTAL_TIMEOUT_MS = 10_000L
-        const val FIRST_FRAME_MAX_RETRIES = 3
+        const val FIRST_FRAME_TOTAL_TIMEOUT_MS = 15_000L
+        const val FIRST_FRAME_MAX_RETRIES = 5
     }
 }
 
