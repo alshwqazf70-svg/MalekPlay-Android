@@ -106,6 +106,18 @@ class UltraShareRoundTwoIntegrationTest {
     }
 
     @Test
+    fun mirrorAutoLaunchAuthorizationKeepsUnionOfRosterAndMpc2Routes() {
+        val hosts = UltraShareMirrorOfferPolicy.pairedHostAddresses(
+            roomPeerHosts = listOf("192.168.49.1"),
+            activePeerHosts = listOf("192.168.49.2", "192.168.49.1"),
+            approvedSenderPeerHosts = listOf("192.168.49.3", " ")
+        )
+
+        // A non-empty roster must not hide the host address held by an active MPC2 session.
+        assertEquals(setOf("192.168.49.1", "192.168.49.2", "192.168.49.3"), hosts)
+    }
+
+    @Test
     fun peerLeaveCancelsOnlyLeavingPeerTasksWithoutDisturbingOtherPeers() = runBlocking {
         val registry = UltraShareRoomTaskRegistry()
         val sessionId = registry.currentSessionId()
