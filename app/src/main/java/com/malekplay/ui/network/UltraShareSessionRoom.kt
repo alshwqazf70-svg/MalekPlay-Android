@@ -231,7 +231,12 @@ fun UltraShareSessionRoom(
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD7A0FF)),
                     border = BorderStroke(1.dp, Color(0xFF9A63C7))
-                ) { Text("رمز المجموعة", fontWeight = FontWeight.SemiBold) }
+                ) {
+                    Text(
+                        if (connectedPeerHosts.isNotEmpty()) "إضافة جهاز جديد" else "رمز المجموعة",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 OutlinedButton(
                     onClick = onLeaveRoom,
                     modifier = Modifier.weight(1f),
