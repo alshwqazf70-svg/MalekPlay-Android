@@ -93,8 +93,31 @@ class UltraShareScreenMirrorService : Service() {
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
-                startForegroundForMediaProjection()
-                startMirroringSession(resultCode, dataIntent, requestedAudioMode)
+                mutableHostState.value = MirrorHostState(
+                    active = false,
+                    starting = true,
+                    statusMessage = "تم استلام إذن التقاط الشاشة؛ جارٍ تشغيل خدمة البث…"
+                )
+                UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "CONSENT_RECEIVED")
+                try {
+                    startForegroundForMediaProjection()
+                    UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "FOREGROUND_PROMOTED")
+                    mutableHostState.value = mutableHostState.value.copy(
+                        statusMessage = "خدمة البث تعمل؛ جارٍ إنشاء جلسة التقاط الشاشة…"
+                    )
+                    startMirroringSession(resultCode, dataIntent, requestedAudioMode)
+                } catch (failure: Exception) {
+                    UltraShareDiagnostics.failure("SCREEN_MIRROR_FOREGROUND_START", failure)
+                    stopMirroringSessionInternal(notifyStop = false)
+                    mutableHostState.value = MirrorHostState(
+                        active = false,
+                        starting = false,
+                        error = failure.localizedMessage ?: "تعذر تشغيل خدمة بث الشاشة.",
+                        statusMessage = "فشل بدء خدمة بث الشاشة."
+                    )
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
             }
             ACTION_STOP_MIRRORING -> {
                 stopMirroringSession(reason = "أوقفت مشاركة الشاشة الجماعية.")
@@ -127,7 +150,9 @@ class UltraShareScreenMirrorService : Service() {
         resultData: Intent,
         requestedAudioMode: UltraShareScreenMirrorPolicy.MirrorAudioMode
     ) {
-        stopMirroringSessionInternal(notifyStop = false)
+        // Do not remove the mediaProjection foreground promotion here. Android requires
+        // this service to remain foreground while the projection session is created.
+        stopMirroringSessionInternal(notifyStop = false, stopForeground = false)
         latestAudioWarning = null
         val audioRequested = requestedAudioMode != UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE
         mutableHostState.value = MirrorHostState(
@@ -142,9 +167,17 @@ class UltraShareScreenMirrorService : Service() {
                 UltraShareDiscovery.localPeerId(this)
             ) ?: error("تعذر تحديد هوية الجهاز للبث الجماعي.")
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mutableHostState.value = mutableHostState.value.copy(
+                statusMessage = "تم التحقق من المضيف؛ جارٍ إنشاء MediaProjection…"
+            )
+            UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "PROJECTION_CREATE")
             val projection = mgr.getMediaProjection(resultCode, resultData)
                 ?: error("تعذر إنشاء جلسة MediaProjection من النظام.")
             mediaProjection = projection
+            mutableHostState.value = mutableHostState.value.copy(
+                statusMessage = "تم إنشاء جلسة التقاط الشاشة؛ جارٍ تجهيز قناة الفيديو…"
+            )
+            UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "PROJECTION_CREATED")
 
             val sessionId = UltraShareScreenMirrorProtocol.canonicalId(UUID.randomUUID().toString())
                 ?: error("Invalid session ID")
@@ -172,6 +205,10 @@ class UltraShareScreenMirrorService : Service() {
             )
             val boundPort = hub.start(UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT)
             broadcasterHub = hub
+            mutableHostState.value = mutableHostState.value.copy(
+                statusMessage = "قناة الفيديو جاهزة؛ جارٍ تشغيل مشفّر الشاشة…"
+            )
+            UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "BROADCASTER_READY")
 
             val capturer = AndroidScreenMirrorCapturer(
                 context = this,
@@ -236,7 +273,9 @@ class UltraShareScreenMirrorService : Service() {
             )
             screenCapturer = capturer
             activeInstance = this
+            UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "CAPTURER_START")
             capturer.start()
+            UltraShareDiagnostics.event("SCREEN_MIRROR_STAGE", "CAPTURER_CONFIGURED")
         } catch (failure: Exception) {
             UltraShareDiagnostics.failure("SCREEN_MIRROR_START", failure)
             stopMirroringSessionInternal(notifyStop = false)
@@ -281,7 +320,10 @@ class UltraShareScreenMirrorService : Service() {
         )
     }
 
-    private fun stopMirroringSessionInternal(notifyStop: Boolean) {
+    private fun stopMirroringSessionInternal(
+        notifyStop: Boolean,
+        stopForeground: Boolean = true
+    ) {
         if (activeInstance === this) activeInstance = null
         val sid = activeSessionId
         val hostId = UltraShareScreenMirrorProtocol.canonicalId(
@@ -312,12 +354,28 @@ class UltraShareScreenMirrorService : Service() {
         activeConfig = null
         activeStreamKey?.fill(0)
         activeStreamKey = null
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (stopForeground) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
     }
 
     override fun onDestroy() {
         stopMirroringSessionInternal(notifyStop = true)
-        mutableHostState.value = MirrorHostState(active = false)
+        // Keep the terminal failure visible to the UI. Previously onDestroy() replaced
+        // the error emitted by startMirroringSession() with an empty state immediately.
+        val lastState = mutableHostState.value
+        mutableHostState.value = lastState.copy(
+            active = false,
+            starting = false,
+            sessionId = "",
+            streamPort = 0,
+            viewerCount = 0,
+            width = 0,
+            height = 0,
+            fps = 0,
+            bitrateBps = 0,
+            audioActive = false
+        )
         super.onDestroy()
     }
 
@@ -403,10 +461,25 @@ class UltraShareScreenMirrorService : Service() {
                 putExtra(EXTRA_ENABLE_AUDIO, audioMode != UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE)
                 putExtra(EXTRA_AUDIO_MODE, audioMode.wire)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            mutableHostState.value = MirrorHostState(
+                active = false,
+                starting = true,
+                statusMessage = "تم إرسال طلب تشغيل بث الشاشة إلى أندرويد…"
+            )
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (failure: Exception) {
+                UltraShareDiagnostics.failure("SCREEN_MIRROR_SERVICE_DISPATCH", failure)
+                mutableHostState.value = MirrorHostState(
+                    active = false,
+                    starting = false,
+                    error = failure.localizedMessage ?: "تعذر إرسال طلب تشغيل خدمة بث الشاشة.",
+                    statusMessage = "فشل إرسال طلب تشغيل خدمة البث."
+                )
             }
         }
 
