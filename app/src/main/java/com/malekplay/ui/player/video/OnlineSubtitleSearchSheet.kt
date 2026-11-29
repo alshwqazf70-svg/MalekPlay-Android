@@ -158,7 +158,6 @@ internal fun resolveSubtitleCardActionState(
     )
 }
 
-@StringRes
 internal data class SubtitleEpisodeDisplayInfo(val season: Int?, val episode: Int?)
 
 /** Uses episode metadata verified by the provider or present in its release name.
@@ -176,6 +175,7 @@ internal fun resolveSubtitleEpisodeDisplayInfo(subtitle: OnlineSubtitle): Subtit
     return SubtitleEpisodeDisplayInfo(season, episode)
 }
 
+@StringRes
 internal fun resolveSubtitleFooterStatusRes(
     loading: Boolean,
     downloadingKey: String?,
