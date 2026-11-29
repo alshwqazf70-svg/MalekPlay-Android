@@ -1897,7 +1897,7 @@ class UltraShareForegroundService : Service() {
                                 UltraShareDiagnostics.failure(
                                     "SCREEN_MIRROR_CONTROL_DECODE",
                                     failure,
-                                    mapOf("peerHost" to host, "authorityPeerId" to authorityId)
+                                    "peerHost=$host; authorityPeerId=$authorityId"
                                 )
                             }.getOrNull()
                         if (mirrorMsg != null) {
