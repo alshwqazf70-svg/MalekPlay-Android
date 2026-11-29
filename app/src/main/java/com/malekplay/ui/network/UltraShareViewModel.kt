@@ -302,6 +302,23 @@ class UltraShareViewModel @Inject constructor(
                         localPeerId = localPeerId
                     )
                 }
+                if (incomingOffer != current.incomingMirrorOffer) {
+                    UltraShareDiagnostics.event(
+                        "SCREEN_MIRROR_OFFER",
+                        if (validIncomingOffer != null) "OFFER_ACCEPTED_FOR_AUTO_LAUNCH" else "OFFER_REJECTED_BY_AUTO_LAUNCH_POLICY",
+                        mapOf(
+                            "sessionId" to incomingOffer?.sessionId,
+                            "hostAddress" to incomingOffer?.hostAddress,
+                            "hostPeerId" to incomingOffer?.hostPeerId,
+                            "localPeerId" to localPeerId,
+                            "pairedHostCount" to pairedHosts.size,
+                            "hostAddressPaired" to (incomingOffer?.hostAddress in pairedHosts),
+                            "sameAsLocalPeer" to (incomingOffer?.hostPeerId == localPeerId),
+                            "hasStreamKey" to (incomingOffer?.streamKey?.isNotEmpty() == true),
+                            "streamPort" to incomingOffer?.streamPort
+                        )
+                    )
+                }
                 val offerKey = validIncomingOffer?.let {
                     UltraShareMirrorOfferPolicy.offerKey(serviceState.transferSessionId, it)
                 }
