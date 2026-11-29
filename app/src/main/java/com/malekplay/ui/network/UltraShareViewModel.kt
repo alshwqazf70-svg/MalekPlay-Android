@@ -3428,16 +3428,26 @@ private fun forgetApprovedSenderTarget(host: String) {
 
     fun startHostScreenMirroring(resultCode: Int, data: android.content.Intent) {
         val current = _state.value
-        if (!com.malekplay.network.UltraShareScreenMirrorPolicy.canStartScreenMirroring(
+        val blockedReason =
+            com.malekplay.network.UltraShareScreenMirrorPolicy.screenMirrorStartBlockedReason(
                 current.meshRoomAuthority,
                 current.meshRoomReady
-            )) {
+            )
+        if (blockedReason != null) {
+            // Keep the rejection beside the screen-mirroring controls. The previous code
+            // only updated the global error field, which this card does not render.
             _state.value = current.copy(
-                error = if (current.meshRoomAuthority) {
-                    "جارٍ تجهيز غرفة Mesh الآمنة؛ انتظر اكتمال اتصال الأجهزة قبل بدء مشاركة الشاشة."
-                } else {
-                    "مشاركة الشاشة متاحة لمنشئ المجموعة فقط؛ الجهاز المنضم يشاهد البث ولا يلتقط شاشته."
-                }
+                error = blockedReason,
+                mirrorHostState = current.mirrorHostState.copy(
+                    active = false,
+                    starting = false,
+                    error = blockedReason,
+                    statusMessage = "لم يبدأ بث الشاشة."
+                )
+            )
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_START_BLOCKED",
+                if (current.meshRoomAuthority) "ROOM_NOT_READY" else "NOT_ROOM_AUTHORITY"
             )
             return
         }
