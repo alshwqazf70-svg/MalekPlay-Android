@@ -31,6 +31,12 @@ import java.util.UUID
  *   (foreground promotion occurs strictly with an active MediaProjection consent token).
  * - File transfers, QR pairing, and Android 15 `dataSync` limits remain completely unaffected.
  */
+internal fun isCurrentMirrorControlSession(activeSessionId: String?, messageSessionId: String): Boolean {
+    val active = UltraShareScreenMirrorProtocol.canonicalId(activeSessionId) ?: return false
+    val incoming = UltraShareScreenMirrorProtocol.canonicalId(messageSessionId) ?: return false
+    return active == incoming
+}
+
 class UltraShareScreenMirrorService : Service() {
 
     data class MirrorHostState(
@@ -512,11 +518,21 @@ class UltraShareScreenMirrorService : Service() {
             activeInstance?.broadcasterHub?.pruneUnauthorizedViewers()
         }
 
-        internal fun disconnectViewer(viewerPeerId: String) {
-            activeInstance?.broadcasterHub?.disconnectViewer(viewerPeerId)
+        internal fun disconnectViewer(viewerPeerId: String, sessionId: String) {
+            val instance = activeInstance ?: return
+            if (!isCurrentMirrorControlSession(instance.activeSessionId, sessionId)) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "VIEWER_LEAVE_REJECTED_STALE_SESSION")
+                return
+            }
+            instance.broadcasterHub?.disconnectViewer(viewerPeerId)
         }
 
-        internal fun requestKeyframeFromViewer(viewerPeerId: String) {
+        internal fun requestKeyframeFromViewer(viewerPeerId: String, sessionId: String) {
+            val instance = activeInstance ?: return
+            if (!isCurrentMirrorControlSession(instance.activeSessionId, sessionId)) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "KEYFRAME_REQUEST_REJECTED_STALE_SESSION")
+                return
+            }
             val allowed = authorizedViewersProvider()
             if (viewerPeerId !in allowed) {
                 UltraShareDiagnostics.event(
@@ -525,7 +541,7 @@ class UltraShareScreenMirrorService : Service() {
                 )
                 return
             }
-            val capturer = activeInstance?.screenCapturer
+            val capturer = instance.screenCapturer
             if (capturer == null) {
                 UltraShareDiagnostics.event(
                     "SCREEN_MIRROR_CONTROL",
