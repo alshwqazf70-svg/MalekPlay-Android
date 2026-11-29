@@ -585,12 +585,21 @@ internal class AndroidScreenMirrorCapturer(
     }
 
     fun requestKeyframe() {
-        val codec = videoEncoder ?: return
+        val codec = videoEncoder
+        if (codec == null) {
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_ENCODER",
+                "KEYFRAME_REQUEST_SKIPPED_NO_ENCODER"
+            )
+            return
+        }
         runCatching {
             val params = Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
             }
             codec.setParameters(params)
+        }.onFailure { failure ->
+            UltraShareDiagnostics.failure("SCREEN_MIRROR_KEYFRAME_REQUEST", failure)
         }
     }
 
