@@ -1417,13 +1417,23 @@ internal class AndroidScreenMirrorDecoder(
                     configuredWidth = w
                     configuredHeight = h
                     onVideoDimensionsChanged(w, h, frame.header.rotation)
-                    onVideoConfigApplied()
                     if (outputSurface != null && (configChanged || videoDecoder == null)) {
                         runCatching {
                             configureVideoDecoderLocked(frame.payload, w, h)
                         }.onFailure { err ->
+                            UltraShareDiagnostics.failure(
+                                "SCREEN_MIRROR_DECODER_CONFIGURE",
+                                err,
+                                "width=$w; height=$h; surfaceValid=${outputSurface?.isValid == true}"
+                            )
                             onDecoderError(err.localizedMessage ?: "تعذر ضبط دقة البث المستقبَل.")
                         }
+                    } else if (outputSurface == null) {
+                        UltraShareDiagnostics.event(
+                            "SCREEN_MIRROR_DECODER",
+                            "VIDEO_CONFIG_CACHED_WAITING_FOR_SURFACE",
+                            mapOf("width" to w, "height" to h)
+                        )
                     }
                 }
                 UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR,
@@ -1511,6 +1521,14 @@ internal class AndroidScreenMirrorDecoder(
             activeCodec.start()
             videoDecoder = activeCodec
             sequenceTracker.awaitingIdr = true
+            // Report configuration only after MediaCodec has successfully started on
+            // a valid Surface. Merely receiving VIDEO_CONFIG is not proof of readiness.
+            onVideoConfigApplied()
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_DECODER",
+                "VIDEO_CONFIG_APPLIED",
+                mapOf("width" to width, "height" to height, "codec" to activeCodec.name)
+            )
         } catch (err: Throwable) {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
