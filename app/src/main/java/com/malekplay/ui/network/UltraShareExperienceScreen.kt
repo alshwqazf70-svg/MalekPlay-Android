@@ -672,13 +672,19 @@ fun UltraShareExperienceScreen(
     }
 
     // Move directly to the live transfer room as soon as either direction starts.
-    LaunchedEffect(state.sending, state.sendProgress, state.receiveProgress) {
-        if (state.sending || state.sendProgress != null || state.receiveProgress != null) {
+    LaunchedEffect(state.sending, state.sendProgress, state.receiveProgress, page) {
+        if (page != UltraSharePage.RECEIVE &&
+            (state.sending || state.sendProgress != null || state.receiveProgress != null)
+        ) {
             page = UltraSharePage.TRANSFERS
         }
     }
-    LaunchedEffect(state.activePeers, state.approvedSenderPeerHosts) {
-        if (state.activePeers.isNotEmpty() || state.approvedSenderPeerHosts.isNotEmpty()) {
+    LaunchedEffect(state.activePeers, state.approvedSenderPeerHosts, page) {
+        // Keep the host's invitation visible while additional devices are joining.
+        // Pairing a peer must not navigate away from Receive or recreate the room.
+        if (page != UltraSharePage.RECEIVE &&
+            (state.activePeers.isNotEmpty() || state.approvedSenderPeerHosts.isNotEmpty())
+        ) {
             page = UltraSharePage.TRANSFERS
         }
     }
