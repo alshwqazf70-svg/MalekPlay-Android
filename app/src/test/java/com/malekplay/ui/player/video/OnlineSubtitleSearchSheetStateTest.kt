@@ -30,6 +30,27 @@ class OnlineSubtitleSearchSheetStateTest {
     )
 
     @Test
+    fun episodeLabelUsesProviderMetadataOrReleaseTagNotRequestedSearchScope() {
+        val requestedOnly = subtitle.copy(
+            release = "Avatar The Last Airbender",
+            seasonNumber = 1,
+            episodeNumber = 5
+        )
+        assertEquals(SubtitleEpisodeDisplayInfo(null, null), resolveSubtitleEpisodeDisplayInfo(requestedOnly))
+
+        val releaseTagged = requestedOnly.copy(
+            release = "Avatar.The.Last.Airbender.S01E05.1080p.WEB-DL"
+        )
+        assertEquals(SubtitleEpisodeDisplayInfo(1, 5), resolveSubtitleEpisodeDisplayInfo(releaseTagged))
+
+        val providerTagged = requestedOnly.copy(
+            providerSeasonNumber = 1,
+            providerEpisodeNumber = 4
+        )
+        assertEquals(SubtitleEpisodeDisplayInfo(1, 4), resolveSubtitleEpisodeDisplayInfo(providerTagged))
+    }
+
+    @Test
     fun primaryActionUsesDownloadAndApplyResourcesAndAccurateLoadingState() {
         val idle = resolveSubtitleCardActionState(
             subtitle = subtitle,
