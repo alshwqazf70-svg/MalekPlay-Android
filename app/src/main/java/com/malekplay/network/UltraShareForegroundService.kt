@@ -1892,8 +1892,31 @@ class UltraShareForegroundService : Service() {
                 ) {
                     val bytes = UltraShareControlChannel.receiveClientApplicationMessage(host) ?: break
                     if (UltraShareScreenMirrorProtocol.isMirrorControlPayload(bytes)) {
-                        val mirrorMsg = runCatching { UltraShareScreenMirrorProtocol.decodeControl(bytes) }.getOrNull()
+                        val mirrorMsg = runCatching { UltraShareScreenMirrorProtocol.decodeControl(bytes) }
+                            .onFailure { failure ->
+                                UltraShareDiagnostics.failure(
+                                    "SCREEN_MIRROR_CONTROL_DECODE",
+                                    failure,
+                                    mapOf("peerHost" to host, "authorityPeerId" to authorityId)
+                                )
+                            }.getOrNull()
                         if (mirrorMsg != null) {
+                            UltraShareDiagnostics.event(
+                                "SCREEN_MIRROR_CONTROL",
+                                "CONTROL_RECEIVED",
+                                mapOf(
+                                    "peerHost" to host,
+                                    "authorityPeerId" to authorityId,
+                                    "senderPeerId" to mirrorMsg.senderPeerId,
+                                    "sessionId" to mirrorMsg.sessionId,
+                                    "revision" to mirrorMsg.revision,
+                                    "type" to mirrorMsg.type.name,
+                                    "streamPort" to mirrorMsg.streamPort,
+                                    "hasStreamKey" to (mirrorMsg.streamKey != null),
+                                    "width" to mirrorMsg.config?.width,
+                                    "height" to mirrorMsg.config?.height
+                                )
+                            )
                             val hostDisplayName = currentState().activePeers
                                 .firstOrNull { it.host == host }?.name ?: "منشئ الغرفة"
                             updateStateIfSessionValid(pumpSessionId, peerHost = host) { current ->
