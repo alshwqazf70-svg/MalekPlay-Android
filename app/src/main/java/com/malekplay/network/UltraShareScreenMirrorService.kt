@@ -364,6 +364,7 @@ class UltraShareScreenMirrorService : Service() {
         // Keep the terminal failure visible to the UI. Previously onDestroy() replaced
         // the error emitted by startMirroringSession() with an empty state immediately.
         val lastState = mutableHostState.value
+        val stoppedUnexpectedly = lastState.active || lastState.starting
         mutableHostState.value = lastState.copy(
             active = false,
             starting = false,
@@ -374,7 +375,17 @@ class UltraShareScreenMirrorService : Service() {
             height = 0,
             fps = 0,
             bitrateBps = 0,
-            audioActive = false
+            audioActive = false,
+            error = lastState.error ?: if (stoppedUnexpectedly) {
+                "توقفت خدمة بث الشاشة قبل اكتمال الجلسة."
+            } else {
+                null
+            },
+            statusMessage = if (stoppedUnexpectedly && lastState.error == null) {
+                "توقفت خدمة بث الشاشة بشكل غير متوقع."
+            } else {
+                lastState.statusMessage
+            }
         )
         super.onDestroy()
     }
