@@ -362,6 +362,23 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertFalse(tracker.awaitingIdr)
     }
 
+    @Test fun avcCodecSpecificDataSplitsAnnexBSequenceParameterAndPictureParameterSets() {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e)
+        val pps = byteArrayOf(0, 0, 1, 0x68, 0xce, 0x06)
+        val combined = sps + pps
+
+        val split = splitAvcCodecSpecificData(combined)
+
+        assertNotNull(split)
+        assertArrayEquals(sps, split!!.sps)
+        assertArrayEquals(pps, split.pps)
+    }
+
+    @Test fun avcCodecSpecificDataRejectsPayloadWithoutBothParameterSets() {
+        val spsOnly = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e)
+        assertNull(splitAvcCodecSpecificData(spsOnly))
+    }
+
     @Test fun decoderInputFeederHandlesUnavailableBufferWithoutQueueBuildup() {
         val tracker = VideoStreamSequenceTracker().apply { awaitingIdr = false }
         var keyframeRequests = 0
