@@ -135,9 +135,19 @@ jobs:
           printf '%s' "$MALEKPLAY_RELEASE_STORE_BASE64" | base64 --decode > "$MALEKPLAY_RELEASE_STORE_FILE"
           chmod 600 "$MALEKPLAY_RELEASE_STORE_FILE"
           test -s "$MALEKPLAY_RELEASE_STORE_FILE"
-          openssl pkcs12 -in "$MALEKPLAY_RELEASE_STORE_FILE" -info -noout \
-            -passin env:MALEKPLAY_RELEASE_STORE_PASSWORD >/dev/null 2>&1
-          echo "Release signing keystore restored and validated."
+          actual_sha256="$(sha256sum "$MALEKPLAY_RELEASE_STORE_FILE" | awk '{print $1}')"
+          expected_sha256="ec3b5a5a14f5b634b82cfb20d1956fdb77d594b166fd8a72b0079c4098989e73"
+          if [ "$actual_sha256" != "$expected_sha256" ]; then
+            echo "::error::Decoded signing file SHA-256 does not match the verified local PKCS12 backup. Recreate MALEKPLAY_RELEASE_STORE_BASE64 from the original file."
+            exit 1
+          fi
+          if ! openssl pkcs12 -in "$MALEKPLAY_RELEASE_STORE_FILE" -info -noout \
+            -passin env:MALEKPLAY_RELEASE_STORE_PASSWORD 2> /tmp/malekplayer-pkcs12-check.log; then
+            echo "::error::PKCS12 file bytes match the verified original, but its import password was rejected. Check MALEKPLAY_RELEASE_STORE_PASSWORD."
+            cat /tmp/malekplayer-pkcs12-check.log
+            exit 1
+          fi
+          echo "Release signing keystore restored, checksum matched, and password validated."
       - name: Assemble a single universal minified Release APK
         run: |
           ./gradlew --stacktrace --max-workers=2 \
