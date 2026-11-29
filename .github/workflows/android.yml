@@ -97,7 +97,7 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      MALEKPLAY_RELEASE_STORE_FILE: ${{ runner.temp }}/malekplayer-release.p12
+      MALEKPLAY_RELEASE_STORE_FILE: /tmp/malekplayer-release.p12
       MALEKPLAY_RELEASE_STORE_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_STORE_PASSWORD }}
       MALEKPLAY_RELEASE_KEY_ALIAS: malekplayer-release
       MALEKPLAY_RELEASE_KEY_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_KEY_PASSWORD }}
@@ -171,7 +171,7 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      MALEKPLAY_RELEASE_STORE_FILE: ${{ runner.temp }}/malekplayer-release.p12
+      MALEKPLAY_RELEASE_STORE_FILE: /tmp/malekplayer-release.p12
       MALEKPLAY_RELEASE_STORE_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_STORE_PASSWORD }}
       MALEKPLAY_RELEASE_KEY_ALIAS: malekplayer-release
       MALEKPLAY_RELEASE_KEY_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_KEY_PASSWORD }}
