@@ -411,10 +411,35 @@ class ScreenMirrorViewerClient internal constructor(
     }
 
     private fun openLanSocket(): Socket {
-        val network = context?.let { LanNetworkSupport.findLanNetworkForHost(it, hostAddress) }
+        // Screen-mirror peers may be reachable through Wi-Fi Direct or a local hotspot
+        // that is not exposed as a matching ConnectivityManager subnet. Do not bind that
+        // socket to an unrelated active Wi-Fi/Ethernet network in that case.
+        val network = context?.let {
+            LanNetworkSupport.findLanNetworkForHost(
+                context = it,
+                host = hostAddress,
+                fallbackToActiveNetwork = false
+            )
+        }
+        val route = if (network != null) "matched-network" else "system-route"
         val socket = network?.socketFactory?.createSocket() ?: Socket()
-        socket.connect(InetSocketAddress(hostAddress, streamPort), HANDSHAKE_TIMEOUT_MS)
-        return socket
+        try {
+            socket.connect(InetSocketAddress(hostAddress, streamPort), HANDSHAKE_TIMEOUT_MS)
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_SOCKET",
+                "CONNECTED",
+                mapOf("host" to hostAddress, "port" to streamPort, "route" to route)
+            )
+            return socket
+        } catch (failure: Exception) {
+            runCatching { socket.close() }
+            UltraShareDiagnostics.failure(
+                "SCREEN_MIRROR_SOCKET_CONNECT",
+                failure,
+                "host=$hostAddress; port=$streamPort; route=$route"
+            )
+            throw failure
+        }
     }
 
     override fun close() {
