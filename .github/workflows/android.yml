@@ -97,6 +97,10 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      MALEKPLAY_RELEASE_STORE_FILE: ${{ runner.temp }}/malekplayer-release.p12
+      MALEKPLAY_RELEASE_STORE_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_STORE_PASSWORD }}
+      MALEKPLAY_RELEASE_KEY_ALIAS: malekplayer-release
+      MALEKPLAY_RELEASE_KEY_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_KEY_PASSWORD }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -119,6 +123,21 @@ jobs:
       - name: Install Android SDK platform and build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Restore and validate release signing key
+        shell: bash
+        env:
+          MALEKPLAY_RELEASE_STORE_BASE64: ${{ secrets.MALEKPLAY_RELEASE_STORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          : "${MALEKPLAY_RELEASE_STORE_BASE64:?Missing MALEKPLAY_RELEASE_STORE_BASE64 secret}"
+          : "${MALEKPLAY_RELEASE_STORE_PASSWORD:?Missing MALEKPLAY_RELEASE_STORE_PASSWORD secret}"
+          : "${MALEKPLAY_RELEASE_KEY_PASSWORD:?Missing MALEKPLAY_RELEASE_KEY_PASSWORD secret}"
+          printf '%s' "$MALEKPLAY_RELEASE_STORE_BASE64" | base64 --decode > "$MALEKPLAY_RELEASE_STORE_FILE"
+          chmod 600 "$MALEKPLAY_RELEASE_STORE_FILE"
+          test -s "$MALEKPLAY_RELEASE_STORE_FILE"
+          openssl pkcs12 -in "$MALEKPLAY_RELEASE_STORE_FILE" -info -noout \
+            -passin env:MALEKPLAY_RELEASE_STORE_PASSWORD >/dev/null 2>&1
+          echo "Release signing keystore restored and validated."
       - name: Assemble a single universal minified Release APK
         run: |
           ./gradlew --stacktrace --max-workers=2 \
@@ -133,13 +152,10 @@ jobs:
           test "${#apks[@]}" -gt 0
           echo "## Release APK signature verification" >> "$GITHUB_STEP_SUMMARY"
           for apk in "${apks[@]}"; do
-            if "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
-              echo "Signed and verified: $apk" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "Unsigned Release APK (not ready for direct installation): $apk" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            stat -c '%n %s bytes' "$apk"
-          done | tee -a "$GITHUB_STEP_SUMMARY"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+            echo "Signed and verified: $apk" | tee -a "$GITHUB_STEP_SUMMARY"
+            stat -c '%n %s bytes' "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: Upload optimized Release APKs
         uses: actions/upload-artifact@v4
         with:
@@ -155,6 +171,10 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      MALEKPLAY_RELEASE_STORE_FILE: ${{ runner.temp }}/malekplayer-release.p12
+      MALEKPLAY_RELEASE_STORE_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_STORE_PASSWORD }}
+      MALEKPLAY_RELEASE_KEY_ALIAS: malekplayer-release
+      MALEKPLAY_RELEASE_KEY_PASSWORD: ${{ secrets.MALEKPLAY_RELEASE_KEY_PASSWORD }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -177,6 +197,21 @@ jobs:
       - name: Install Android SDK platform and build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Restore and validate release signing key
+        shell: bash
+        env:
+          MALEKPLAY_RELEASE_STORE_BASE64: ${{ secrets.MALEKPLAY_RELEASE_STORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          : "${MALEKPLAY_RELEASE_STORE_BASE64:?Missing MALEKPLAY_RELEASE_STORE_BASE64 secret}"
+          : "${MALEKPLAY_RELEASE_STORE_PASSWORD:?Missing MALEKPLAY_RELEASE_STORE_PASSWORD secret}"
+          : "${MALEKPLAY_RELEASE_KEY_PASSWORD:?Missing MALEKPLAY_RELEASE_KEY_PASSWORD secret}"
+          printf '%s' "$MALEKPLAY_RELEASE_STORE_BASE64" | base64 --decode > "$MALEKPLAY_RELEASE_STORE_FILE"
+          chmod 600 "$MALEKPLAY_RELEASE_STORE_FILE"
+          test -s "$MALEKPLAY_RELEASE_STORE_FILE"
+          openssl pkcs12 -in "$MALEKPLAY_RELEASE_STORE_FILE" -info -noout \
+            -passin env:MALEKPLAY_RELEASE_STORE_PASSWORD >/dev/null 2>&1
+          echo "Release signing keystore restored and validated."
       - name: Assemble Google Play Android App Bundle
         run: |
           ./gradlew --stacktrace --max-workers=2 \
@@ -186,6 +221,9 @@ jobs:
           aab="$(find app/build/outputs/bundle/release -type f -name '*.aab' -print -quit)"
           test -n "$aab"
           test -s "$aab"
+          jarsigner -verify -verbose -certs "$aab" > /tmp/malekplayer-aab-signature.txt
+          grep -q "jar verified." /tmp/malekplayer-aab-signature.txt
+          echo "Signed and verified: $aab" >> "$GITHUB_STEP_SUMMARY"
       - name: Measure Google Play App Bundle
         shell: bash
         run: |
