@@ -818,9 +818,20 @@ internal class AndroidScreenMirrorCapturer(
         while (!stopped.get() && videoSessionGeneration.get() == generation) {
             val outIndex = try {
                 codec.dequeueOutputBuffer(info, 25_000L)
-            } catch (_: IllegalStateException) {
-                break
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                // A dead encoder drain loop leaves the service looking active while no
+                // further video can reach viewers. Surface the failure and terminate the
+                // mirror session instead of silently presenting a frozen/blank stream.
+                if (!stopped.get() && videoSessionGeneration.get() == generation) {
+                    UltraShareDiagnostics.failure("SCREEN_MIRROR_VIDEO_DRAIN", failure)
+                    val reason = failure.localizedMessage
+                        ?: "توقف مشفّر الفيديو أثناء قراءة الإطارات."
+                    mediaHandler.post {
+                        if (!stopped.get() && videoSessionGeneration.get() == generation) {
+                            onProjectionStopped(reason)
+                        }
+                    }
+                }
                 break
             }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) continue
