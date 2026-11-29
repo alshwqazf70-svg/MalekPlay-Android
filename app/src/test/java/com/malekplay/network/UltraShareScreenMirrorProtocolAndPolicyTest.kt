@@ -369,7 +369,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
 
         val split = splitAvcCodecSpecificData(combined)
 
-        assertNotNull(split)
+        assertTrue(split != null)
         assertArrayEquals(sps, split!!.sps)
         assertArrayEquals(pps, split.pps)
     }
