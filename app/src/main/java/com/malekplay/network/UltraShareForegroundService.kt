@@ -3664,9 +3664,24 @@ class UltraShareForegroundService : Service() {
         ) {
             val localId = UltraShareScreenMirrorProtocol.canonicalId(
                 UltraShareDiscovery.localPeerId(context)
-            ) ?: return
-            val canonicalSession = UltraShareScreenMirrorProtocol.canonicalId(sessionId) ?: return
-            if (!UltraShareControlChannel.supportsClientApplicationFrames(hostAddress)) return
+            )
+            if (localId == null) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "VIEWER_ACTION_SKIPPED_NO_LOCAL_ID")
+                return
+            }
+            val canonicalSession = UltraShareScreenMirrorProtocol.canonicalId(sessionId)
+            if (canonicalSession == null) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "VIEWER_ACTION_SKIPPED_INVALID_SESSION")
+                return
+            }
+            if (!UltraShareControlChannel.supportsClientApplicationFrames(hostAddress)) {
+                UltraShareDiagnostics.event(
+                    "SCREEN_MIRROR_CONTROL",
+                    "VIEWER_ACTION_SKIPPED_NO_CLIENT_CHANNEL",
+                    mapOf("action" to action.name, "host" to hostAddress)
+                )
+                return
+            }
             val wire = runCatching {
                 UltraShareScreenMirrorProtocol.encodeControl(
                     UltraShareScreenMirrorProtocol.ControlMessage(
@@ -3677,10 +3692,24 @@ class UltraShareForegroundService : Service() {
                         viewerAction = action
                     )
                 )
+            }.onFailure { failure ->
+                UltraShareDiagnostics.failure("SCREEN_MIRROR_VIEWER_ACTION_ENCODE", failure)
             }.getOrNull() ?: return
             mirrorViewerActionScope.launch {
                 runCatching {
                     UltraShareControlChannel.sendClientApplicationMessage(hostAddress, wire)
+                }.onSuccess {
+                    UltraShareDiagnostics.event(
+                        "SCREEN_MIRROR_CONTROL",
+                        "VIEWER_ACTION_SENT",
+                        mapOf("action" to action.name, "host" to hostAddress, "sessionId" to canonicalSession)
+                    )
+                }.onFailure { failure ->
+                    UltraShareDiagnostics.failure(
+                        "SCREEN_MIRROR_VIEWER_ACTION_SEND",
+                        failure,
+                        "action=${action.name}; host=$hostAddress; sessionId=$canonicalSession"
+                    )
                 }
             }
         }
