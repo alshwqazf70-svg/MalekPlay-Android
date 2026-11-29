@@ -16,6 +16,22 @@ import java.io.PipedOutputStream
 import java.util.concurrent.Executors
 
 class UltraShareScreenMirrorProtocolAndPolicyTest {
+    @Test
+    fun viewerControlActionsMustMatchTheActiveMirrorSession() {
+        val activeSession = "11223344556677889900aabbccddeeff"
+
+        assertTrue(isCurrentMirrorControlSession(activeSession, activeSession))
+        assertTrue(isCurrentMirrorControlSession(activeSession, activeSession.uppercase()))
+        assertFalse(
+            isCurrentMirrorControlSession(
+                activeSession,
+                "ffeeddccbbaa00998877665544332211"
+            )
+        )
+        assertFalse(isCurrentMirrorControlSession(null, activeSession))
+        assertFalse(isCurrentMirrorControlSession(activeSession, "not-a-session"))
+    }
+
 
     @Test
     fun onlyReadyMeshAuthorityCanStartScreenMirroring() {
