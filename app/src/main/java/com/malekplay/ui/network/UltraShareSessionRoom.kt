@@ -79,8 +79,10 @@ fun UltraShareSessionRoom(
     // tracked separately because the sender owns an outbound MPC2 client session.
     // Treat both as the same authenticated connection state in the shared UI.
     val connectedPeerHosts = (
-        state.activePeers.map { it.host } + state.approvedSenderPeerHosts
-    ).distinct()
+        state.activePeers.map { it.host } +
+            state.approvedSenderPeerHosts +
+            listOfNotNull(state.approvedPeerHost)
+    ).filter { it.isNotBlank() }.distinct()
     val activePeerCount = connectedPeerHosts.size
     val activePeer = state.activePeers.firstOrNull()
     val senderPeerHost = state.approvedSenderPeerHosts.firstOrNull()
