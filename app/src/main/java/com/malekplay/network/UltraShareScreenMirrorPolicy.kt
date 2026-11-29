@@ -39,6 +39,18 @@ object UltraShareScreenMirrorPolicy {
     fun canStartScreenMirroring(isRoomAuthority: Boolean, isRoomReady: Boolean): Boolean =
         isRoomAuthority && isRoomReady
 
+    /** Returns a user-visible reason when screen mirroring is not currently permitted. */
+    fun screenMirrorStartBlockedReason(
+        isRoomAuthority: Boolean,
+        isRoomReady: Boolean
+    ): String? = when {
+        !isRoomAuthority ->
+            "مشاركة الشاشة متاحة لمنشئ المجموعة فقط؛ الجهاز المنضم يشاهد البث ولا يلتقط شاشته."
+        !isRoomReady ->
+            "جارٍ تجهيز غرفة Mesh الآمنة؛ انتظر اكتمال اتصال الأجهزة قبل بدء مشاركة الشاشة."
+        else -> null
+    }
+
     /** Keep the temporary room alive while either side is actively mirroring. */
     fun shouldKeepRoomAliveForMirroring(
         hostActive: Boolean,
