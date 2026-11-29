@@ -843,14 +843,20 @@ internal class AndroidScreenMirrorCapturer(
                 }
                 break
             }
+            // A resize/restart can invalidate this drain generation while dequeueOutputBuffer
+            // is blocked. Never publish output returned by the retired encoder afterward.
+            if (stopped.get() || videoSessionGeneration.get() != generation) {
+                if (outIndex >= 0) runCatching { codec.releaseOutputBuffer(outIndex, false) }
+                break
+            }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) continue
             if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val fmt = runCatching { codec.outputFormat }.getOrNull()
-                if (fmt != null) {
+                if (fmt != null && !stopped.get() && videoSessionGeneration.get() == generation) {
                     val csd0 = fmt.getByteBuffer("csd-0")
                     val csd1 = fmt.getByteBuffer("csd-1")
                     val combined = combineCsdBuffers(csd0, csd1)
-                    if (combined.isNotEmpty()) {
+                    if (combined.isNotEmpty() && !stopped.get() && videoSessionGeneration.get() == generation) {
                         hub.publishVideoConfig(combined, width, height, activeRotation)
                     }
                 }
@@ -859,16 +865,18 @@ internal class AndroidScreenMirrorCapturer(
             if (outIndex < 0) continue
             try {
                 val buf = codec.getOutputBuffer(outIndex)
-                if (buf != null && info.size > 0) {
+                if (buf != null && info.size > 0 && !stopped.get() && videoSessionGeneration.get() == generation) {
                     buf.position(info.offset)
                     buf.limit(info.offset + info.size)
                     val bytes = ByteArray(info.size)
                     buf.get(bytes)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                        hub.publishVideoConfig(bytes, width, height, activeRotation)
+                        if (!stopped.get() && videoSessionGeneration.get() == generation) {
+                            hub.publishVideoConfig(bytes, width, height, activeRotation)
+                        }
                     } else {
                         val isKeyframe = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        hub.publishVideoFrame(
+                        if (!stopped.get() && videoSessionGeneration.get() == generation) hub.publishVideoFrame(
                             encodedBytes = bytes,
                             isKeyframe = isKeyframe,
                             timestampUs = info.presentationTimeUs,
