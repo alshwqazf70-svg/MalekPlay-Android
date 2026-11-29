@@ -48,10 +48,21 @@ android {
         !releaseStorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
         !releaseKeyPassword.isNullOrBlank()
+    val releaseTaskRequested = gradle.startParameter.taskNames.any { taskName ->
+        taskName.substringAfterLast(':').contains("Release", ignoreCase = true)
+    }
+    if (releaseTaskRequested) {
+        check(hasReleaseSigning) {
+            "Release builds require MALEKPLAY_RELEASE_STORE_FILE, " +
+                "MALEKPLAY_RELEASE_STORE_PASSWORD, MALEKPLAY_RELEASE_KEY_ALIAS, " +
+                "and MALEKPLAY_RELEASE_KEY_PASSWORD. Refusing to create an unsigned Release."
+        }
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
+                storeType = "pkcs12"
                 storeFile = file(requireNotNull(releaseStoreFile))
                 storePassword = requireNotNull(releaseStorePassword)
                 keyAlias = requireNotNull(releaseKeyAlias)
