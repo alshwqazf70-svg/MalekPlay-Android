@@ -94,6 +94,41 @@ class SubtitlePipelineComprehensiveRegressionTest {
     }
 
     @Test
+    fun subdlTitleSearchUsesDocumentedNumericSeasonAndEpisodeParameters() {
+        var capturedUrl: okhttp3.HttpUrl? = null
+        val repo = createMockedRepository(
+            NetworkCredentialVault(context),
+            subdlApiKey = "test-subdl-key"
+        ) { request ->
+            capturedUrl = request.url
+            val response = """
+                {
+                  "status": true,
+                  "results": [
+                    {"sd_id": 501, "name": "Avatar: The Last Airbender", "original_name": "Avatar: The Last Airbender", "year": 2005, "type": "tv", "imdb_id": "tt0417299"}
+                  ],
+                  "subtitles": [
+                    {"url": "/subtitle/avatar-s01e05-ar.zip", "release_name": "Avatar.The.Last.Airbender.S01E05.1080p", "language": "AR", "format": "srt", "season": 1, "episode": 5},
+                    {"url": "/subtitle/avatar-s01e05-en.zip", "release_name": "Avatar.The.Last.Airbender.S01E05.1080p", "language": "EN", "format": "srt", "season": 1, "episode": 5}
+                  ]
+                }
+            """.trimIndent()
+            textResponse(request, response, "application/json")
+        }
+
+        val results = repo.searchAutomatic("Avatar The Last Airbender", "ar,en", 1, 5)
+        val requestUrl = requireNotNull(capturedUrl)
+        assertEquals("/api/v1/subtitles", requestUrl.encodedPath)
+        assertEquals("tv", requestUrl.queryParameter("type"))
+        assertEquals("1", requestUrl.queryParameter("season_number"))
+        assertEquals("5", requestUrl.queryParameter("episode_number"))
+        assertNull(requestUrl.queryParameter("season"))
+        assertNull(requestUrl.queryParameter("episode"))
+        assertEquals(2, results.size)
+        assertTrue(results.all { it.providerSeasonNumber == 1 && it.providerEpisodeNumber == 5 })
+    }
+
+    @Test
     fun subdlFollowsUpStrongerSecondCandidateWhenFirstResultIsWrongMovie() {
         val vault = NetworkCredentialVault(context)
 
