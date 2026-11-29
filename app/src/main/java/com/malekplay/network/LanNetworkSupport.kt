@@ -296,7 +296,11 @@ internal object LanNetworkSupport {
      * active Wi-Fi or Ethernet network when available. Returns null when running on a local
      * hotspot/AP interface not managed by [ConnectivityManager].
      */
-    fun findLanNetworkForHost(context: Context?, host: String): Network? {
+    fun findLanNetworkForHost(
+        context: Context?,
+        host: String,
+        fallbackToActiveNetwork: Boolean = true
+    ): Network? {
         if (context == null) return null
         val connectivity = context.applicationContext
             .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
@@ -322,6 +326,11 @@ internal object LanNetworkSupport {
             }
             if (subnetMatch != null) return subnetMatch
         }
+
+        // Callers handling peer-to-peer/hotspot links may opt out of binding to an
+        // unrelated active Wi-Fi network when the peer's subnet is not represented in
+        // ConnectivityManager. In that case, let the system route the socket instead.
+        if (!fallbackToActiveNetwork) return null
 
         val active = connectivity.activeNetwork
         return if (active != null && active in lanCandidates) active else lanCandidates.firstOrNull()
