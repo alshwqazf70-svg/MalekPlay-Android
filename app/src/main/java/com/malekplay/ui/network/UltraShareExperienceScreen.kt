@@ -533,7 +533,9 @@ fun UltraShareExperienceScreen(
     }
 
     fun startReceivingGroup() {
-        if (state.receiving) return
+        // The foreground service is authoritative during brief Compose/ViewModel
+        // state propagation; never prompt permissions or restart an active room.
+        if (state.receiving || UltraShareForegroundService.state.value.receiving) return
         val required = UltraSharePlatformCompatibility.wifiDirectRuntimePermissions(Build.VERSION.SDK_INT).toTypedArray()
         val missing = required.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
