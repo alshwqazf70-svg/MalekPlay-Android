@@ -312,7 +312,7 @@ class UltraShareViewModel @Inject constructor(
                             "hostPeerId" to incomingOffer?.hostPeerId,
                             "localPeerId" to localPeerId,
                             "pairedHostCount" to pairedHosts.size,
-                            "hostAddressPaired" to (incomingOffer?.hostAddress in pairedHosts),
+                            "hostAddressPaired" to (incomingOffer?.hostAddress?.let(pairedHosts::contains) == true),
                             "sameAsLocalPeer" to (incomingOffer?.hostPeerId == localPeerId),
                             "hasStreamKey" to (incomingOffer?.streamKey?.isNotEmpty() == true),
                             "streamPort" to incomingOffer?.streamPort
