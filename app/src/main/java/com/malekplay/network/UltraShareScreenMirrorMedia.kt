@@ -1275,6 +1275,53 @@ internal class AndroidScreenMirrorCapturer(
 }
 
 /**
+ * Android AVC decoders expect SPS and PPS in their dedicated CSD slots. The
+ * broadcaster transports the encoder's csd-0 + csd-1 as one Annex-B payload,
+ * so split those NAL units again before configuring the receiving decoder.
+ */
+internal data class AvcCodecSpecificData(
+    val sps: ByteArray,
+    val pps: ByteArray
+)
+
+internal fun splitAvcCodecSpecificData(payload: ByteArray): AvcCodecSpecificData? {
+    if (payload.size < 8) return null
+
+    data class NalStart(val prefix: Int, val offset: Int)
+    val starts = mutableListOf<NalStart>()
+    var i = 0
+    while (i + 3 < payload.size) {
+        when {
+            payload[i] == 0.toByte() && payload[i + 1] == 0.toByte() &&
+                payload[i + 2] == 0.toByte() && payload[i + 3] == 1.toByte() -> {
+                starts += NalStart(4, i)
+                i += 4
+            }
+            payload[i] == 0.toByte() && payload[i + 1] == 0.toByte() &&
+                payload[i + 2] == 1.toByte() -> {
+                starts += NalStart(3, i)
+                i += 3
+            }
+            else -> i++
+        }
+    }
+    if (starts.isEmpty()) return null
+
+    var sps: ByteArray? = null
+    var pps: ByteArray? = null
+    starts.forEachIndexed { index, start ->
+        val nalOffset = start.offset + start.prefix
+        val end = starts.getOrNull(index + 1)?.offset ?: payload.size
+        if (nalOffset >= end) return@forEachIndexed
+        when (payload[nalOffset].toInt() and 0x1f) {
+            7 -> if (sps == null) sps = payload.copyOfRange(start.offset, end)
+            8 -> if (pps == null) pps = payload.copyOfRange(start.offset, end)
+        }
+    }
+    return if (sps != null && pps != null) AvcCodecSpecificData(sps!!, pps!!) else null
+}
+
+/**
  * Hardware/platform MediaCodec H.264 + AAC decoder rendering directly to a viewer Surface.
  * Handles missing frames safely by discarding orphan P-frames until the next IDR arrives.
  */
@@ -1424,8 +1471,17 @@ internal class AndroidScreenMirrorDecoder(
         if (!surface.isValid) {
             throw IllegalStateException("سطح العرض (Surface) غير صالح.")
         }
+        val parameterSets = splitAvcCodecSpecificData(csd)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+            if (parameterSets != null) {
+                // Keep SPS/PPS separate: several vendor decoders (notably older
+                // Qualcomm implementations) reject both parameter sets in csd-0.
+                setByteBuffer("csd-0", ByteBuffer.wrap(parameterSets.sps))
+                setByteBuffer("csd-1", ByteBuffer.wrap(parameterSets.pps))
+            } else {
+                // Compatibility fallback for codec-specific formats not expressed as Annex-B.
+                setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
