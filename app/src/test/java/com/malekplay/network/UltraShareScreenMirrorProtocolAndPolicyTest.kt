@@ -23,6 +23,19 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(true, false))
         assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(false, true))
         assertFalse(UltraShareScreenMirrorPolicy.canStartScreenMirroring(false, false))
+        assertNull(UltraShareScreenMirrorPolicy.screenMirrorStartBlockedReason(true, true))
+        assertEquals(
+            "جارٍ تجهيز غرفة Mesh الآمنة؛ انتظر اكتمال اتصال الأجهزة قبل بدء مشاركة الشاشة.",
+            UltraShareScreenMirrorPolicy.screenMirrorStartBlockedReason(true, false)
+        )
+        assertEquals(
+            "مشاركة الشاشة متاحة لمنشئ المجموعة فقط؛ الجهاز المنضم يشاهد البث ولا يلتقط شاشته.",
+            UltraShareScreenMirrorPolicy.screenMirrorStartBlockedReason(false, true)
+        )
+        assertEquals(
+            "مشاركة الشاشة متاحة لمنشئ المجموعة فقط؛ الجهاز المنضم يشاهد البث ولا يلتقط شاشته.",
+            UltraShareScreenMirrorPolicy.screenMirrorStartBlockedReason(false, false)
+        )
     }
 
     @Test
