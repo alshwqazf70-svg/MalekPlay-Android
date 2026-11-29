@@ -159,6 +159,23 @@ internal fun resolveSubtitleCardActionState(
 }
 
 @StringRes
+internal data class SubtitleEpisodeDisplayInfo(val season: Int?, val episode: Int?)
+
+/** Uses episode metadata verified by the provider or present in its release name.
+ * Requested search scope is intentionally not displayed as if every result confirmed it.
+ */
+internal fun resolveSubtitleEpisodeDisplayInfo(subtitle: OnlineSubtitle): SubtitleEpisodeDisplayInfo {
+    val parsed = SubtitleResultPolicy.parseReleaseEpisode(subtitle.release)
+    val providerSeason = subtitle.providerSeasonNumber?.takeIf { it > 0 }
+    val parsedSeason = parsed?.first
+    val season = providerSeason ?: parsedSeason
+    val episode = subtitle.providerEpisodeNumber?.takeIf { it > 0 }
+        ?: parsed?.second?.takeIf {
+            providerSeason == null || parsedSeason == null || parsedSeason == providerSeason
+        }
+    return SubtitleEpisodeDisplayInfo(season, episode)
+}
+
 internal fun resolveSubtitleFooterStatusRes(
     loading: Boolean,
     downloadingKey: String?,
@@ -873,11 +890,12 @@ fun OnlineSubtitleSearchSheet(
                                 fontWeight = FontWeight.SemiBold
                             )
 
+                            val actualEpisode = resolveSubtitleEpisodeDisplayInfo(subtitle)
                             val episodeContext = buildList {
-                                subtitle.seasonNumber?.let {
+                                actualEpisode.season?.let {
                                     add(stringResource(R.string.subtitle_season_chip, it))
                                 }
-                                subtitle.episodeNumber?.let {
+                                actualEpisode.episode?.let {
                                     add(stringResource(R.string.subtitle_episode_chip, it))
                                 }
                             }.joinToString("  •  ")
