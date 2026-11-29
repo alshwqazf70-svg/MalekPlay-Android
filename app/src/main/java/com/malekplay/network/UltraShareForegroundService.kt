@@ -1691,9 +1691,13 @@ class UltraShareForegroundService : Service() {
                         ) {
                             when (mirrorMsg.viewerAction) {
                                 UltraShareScreenMirrorProtocol.ViewerAction.REQUEST_IDR ->
-                                    UltraShareScreenMirrorService.requestKeyframeFromViewer(authenticatedPeerId)
+                                    UltraShareScreenMirrorService.requestKeyframeFromViewer(
+                                        authenticatedPeerId, mirrorMsg.sessionId
+                                    )
                                 UltraShareScreenMirrorProtocol.ViewerAction.LEFT ->
-                                    UltraShareScreenMirrorService.disconnectViewer(authenticatedPeerId)
+                                    UltraShareScreenMirrorService.disconnectViewer(
+                                        authenticatedPeerId, mirrorMsg.sessionId
+                                    )
                                 UltraShareScreenMirrorProtocol.ViewerAction.JOINED, null -> Unit
                             }
                         }
