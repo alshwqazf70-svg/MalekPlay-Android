@@ -518,9 +518,26 @@ class UltraShareScreenMirrorService : Service() {
 
         internal fun requestKeyframeFromViewer(viewerPeerId: String) {
             val allowed = authorizedViewersProvider()
-            if (viewerPeerId in allowed) {
-                activeInstance?.screenCapturer?.requestKeyframe()
+            if (viewerPeerId !in allowed) {
+                UltraShareDiagnostics.event(
+                    "SCREEN_MIRROR_CONTROL",
+                    "KEYFRAME_REQUEST_REJECTED_UNAUTHORIZED"
+                )
+                return
             }
+            val capturer = activeInstance?.screenCapturer
+            if (capturer == null) {
+                UltraShareDiagnostics.event(
+                    "SCREEN_MIRROR_CONTROL",
+                    "KEYFRAME_REQUEST_SKIPPED_NO_ACTIVE_CAPTURER"
+                )
+                return
+            }
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_CONTROL",
+                "KEYFRAME_REQUEST_ACCEPTED"
+            )
+            capturer.requestKeyframe()
         }
     }
 }
