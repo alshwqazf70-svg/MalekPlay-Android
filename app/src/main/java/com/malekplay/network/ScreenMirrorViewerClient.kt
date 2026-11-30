@@ -101,7 +101,7 @@ class ScreenMirrorViewerClient internal constructor(
 
     fun notifyFirstFrameRendered() {
         synchronized(playbackLock) {
-            val newlyRendered = playbackTracker.onFirstFrameRendered()
+            val newlyRendered = playbackTracker.onFirstFrameRendered(monotonicNowMs())
             if (newlyRendered || _status.value.phase != ConnectionPhase.STREAMING) {
                 val cur = _status.value
                 if (cur.phase != ConnectionPhase.STOPPED && cur.phase != ConnectionPhase.ERROR) {
