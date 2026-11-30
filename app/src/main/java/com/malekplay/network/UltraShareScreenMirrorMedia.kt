@@ -568,7 +568,11 @@ internal class AndroidScreenMirrorCapturer(
     private val onConfigChanged: (UltraShareScreenMirrorProtocol.StreamConfig) -> Unit,
     private val onProjectionStopped: (String?) -> Unit,
     private val onAudioStateChanged: (UltraShareScreenMirrorPolicy.MirrorAudioMode, String?) -> Unit = { _, _ -> },
-    initialViewerCapabilities: List<UltraShareScreenMirrorPolicy.ViewerVideoCapabilities> = emptyList()
+    initialViewerCapabilities: List<UltraShareScreenMirrorPolicy.ViewerVideoCapabilities> = emptyList(),
+    private val qualityMode: UltraShareScreenMirrorPolicy.MirrorQualityMode =
+        UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+    private val qualityPreset: UltraShareScreenMirrorPolicy.MirrorQualityPreset =
+        UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH
 ) {
     private val started = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
@@ -616,7 +620,8 @@ internal class AndroidScreenMirrorCapturer(
             if (!started.get()) return
             val (sourceWidth, sourceHeight, _) = readDisplayMetrics()
             val desiredProfile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
-                mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+                mode = qualityMode,
+                preset = qualityPreset,
                 viewerCapabilities = next
             )
             val desiredSize = UltraShareScreenMirrorPolicy.computeAlignedVideoSize(
@@ -756,7 +761,8 @@ internal class AndroidScreenMirrorCapturer(
         // reported verified decoder limits through the authenticated control channel.
         // This protects legacy Android 6 viewers instead of assuming host RAM == viewer capacity.
         val baseProfile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
-            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+            mode = qualityMode,
+            preset = qualityPreset,
             viewerCapabilities = negotiatedViewerCapabilities
         )
         val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
