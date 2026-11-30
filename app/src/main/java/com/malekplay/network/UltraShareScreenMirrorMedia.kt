@@ -27,6 +27,7 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import java.nio.ByteBuffer
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -1531,6 +1532,145 @@ internal fun splitAvcCodecSpecificData(payload: ByteArray): AvcCodecSpecificData
  * Hardware/platform MediaCodec H.264 + AAC decoder rendering directly to a viewer Surface.
  * Handles missing frames safely by discarding orphan P-frames until the next IDR arrives.
  */
+internal data class MirrorFrameQueueOfferResult(
+    val accepted: Boolean,
+    val droppedVideoFrame: Boolean
+)
+
+/**
+ * Bounded hand-off between the socket reader and the codec owner thread.
+ * Video deltas are expendable under pressure; codec config and the newest IDR
+ * are preserved preferentially so the decoder can recover without queue growth.
+ */
+internal class BoundedMirrorDecodeFrameQueue(
+    private val maxFrames: Int = 24,
+    private val maxBytes: Int = 2 * 1024 * 1024
+) {
+    private val frames = ArrayDeque<UltraShareScreenMirrorProtocol.MediaFrame>()
+    private var queuedBytes = 0
+
+    init {
+        require(maxFrames > 0)
+        require(maxBytes > 0)
+    }
+
+    @Synchronized
+    fun offer(frame: UltraShareScreenMirrorProtocol.MediaFrame): MirrorFrameQueueOfferResult {
+        val type = frame.header.frameType
+        if (type == UltraShareScreenMirrorProtocol.FrameType.HEARTBEAT ||
+            type == UltraShareScreenMirrorProtocol.FrameType.SCREEN_PROTECTED
+        ) return MirrorFrameQueueOfferResult(accepted = false, droppedVideoFrame = false)
+
+        if (frame.payload.size > maxBytes) {
+            return MirrorFrameQueueOfferResult(
+                accepted = false,
+                droppedVideoFrame = type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                    type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+            )
+        }
+
+        var droppedVideo = false
+        when (type) {
+            UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG -> {
+                droppedVideo = removeMatching {
+                    it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG ||
+                        it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                        it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+                } > 0
+            }
+            UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR -> {
+                droppedVideo = removeMatching {
+                    it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                        it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+                } > 0
+            }
+            else -> Unit
+        }
+
+        while (!hasCapacityFor(frame.payload.size)) {
+            val removable = when (type) {
+                UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME ->
+                    removeOldest { it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME }
+                UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA ->
+                    removeOldest {
+                        it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA ||
+                            it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME
+                    }
+                else ->
+                    removeOldest {
+                        it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA ||
+                            it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME
+                    }
+            }
+            if (!removable) break
+            if (type != UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME) droppedVideo = true
+        }
+
+        if (!hasCapacityFor(frame.payload.size)) {
+            val isVideo = type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+            return MirrorFrameQueueOfferResult(false, droppedVideo || isVideo)
+        }
+
+        val ownedFrame = frame.copy(payload = frame.payload.copyOf())
+        frames.addLast(ownedFrame)
+        queuedBytes += ownedFrame.payload.size
+        return MirrorFrameQueueOfferResult(true, droppedVideo)
+    }
+
+    @Synchronized
+    fun poll(): UltraShareScreenMirrorProtocol.MediaFrame? {
+        val frame = frames.pollFirst() ?: return null
+        queuedBytes = (queuedBytes - frame.payload.size).coerceAtLeast(0)
+        return frame
+    }
+
+    @Synchronized
+    fun clear() {
+        frames.clear()
+        queuedBytes = 0
+    }
+
+    @Synchronized
+    fun isEmpty(): Boolean = frames.isEmpty()
+
+    @Synchronized
+    fun size(): Int = frames.size
+
+    @Synchronized
+    fun bytes(): Int = queuedBytes
+
+    private fun hasCapacityFor(payloadBytes: Int): Boolean =
+        frames.size < maxFrames && queuedBytes <= maxBytes - payloadBytes
+
+    private fun removeMatching(predicate: (UltraShareScreenMirrorProtocol.MediaFrame) -> Boolean): Int {
+        var removed = 0
+        val iterator = frames.iterator()
+        while (iterator.hasNext()) {
+            val frame = iterator.next()
+            if (predicate(frame)) {
+                iterator.remove()
+                queuedBytes = (queuedBytes - frame.payload.size).coerceAtLeast(0)
+                removed++
+            }
+        }
+        return removed
+    }
+
+    private fun removeOldest(predicate: (UltraShareScreenMirrorProtocol.MediaFrame) -> Boolean): Boolean {
+        val iterator = frames.iterator()
+        while (iterator.hasNext()) {
+            val frame = iterator.next()
+            if (predicate(frame)) {
+                iterator.remove()
+                queuedBytes = (queuedBytes - frame.payload.size).coerceAtLeast(0)
+                return true
+            }
+        }
+        return false
+    }
+}
+
 internal class AndroidScreenMirrorDecoder(
     private val onVideoDimensionsChanged: (width: Int, height: Int, rotation: Int) -> Unit,
     private val onRequestKeyframe: () -> Unit,
@@ -1542,7 +1682,10 @@ internal class AndroidScreenMirrorDecoder(
     private val onSurfaceOrDecoderReset: () -> Unit = {}
 ) {
     private val lock = Any()
-    private val renderCallbackThread = HandlerThread("MalekMirrorRenderCb").apply { start() }
+    private val pendingFrameQueue = BoundedMirrorDecodeFrameQueue()
+    private val frameQueueLock = Any()
+    private var frameDrainScheduled = false
+    private val renderCallbackThread = HandlerThread("MalekMirrorCodecOwner").apply { start() }
     private val renderCallbackHandler = Handler(renderCallbackThread.looper)
     private var outputSurface: Surface? = null
     @Volatile private var videoDecoder: MediaCodec? = null
@@ -1624,7 +1767,68 @@ internal class AndroidScreenMirrorDecoder(
         audioMuted = muted
     }
 
+    /**
+     * Called by the socket reader. It only copies/enqueues bounded data; MediaCodec
+     * is exclusively touched by renderCallbackThread, never by the network thread.
+     */
     fun handleFrame(frame: UltraShareScreenMirrorProtocol.MediaFrame) {
+        if (closed) return
+        var shouldPostDrain = false
+        synchronized(frameQueueLock) {
+            if (closed) return
+            val offered = pendingFrameQueue.offer(frame)
+            if (!offered.accepted) {
+                if (offered.droppedVideoFrame) droppedInputFrames.incrementAndGet()
+                return
+            }
+            if (!frameDrainScheduled) {
+                frameDrainScheduled = true
+                shouldPostDrain = true
+            }
+        }
+        if (shouldPostDrain) {
+            if (!renderCallbackHandler.post { drainPendingFrames() }) {
+                synchronized(frameQueueLock) {
+                    frameDrainScheduled = false
+                    pendingFrameQueue.clear()
+                }
+            }
+        }
+    }
+
+    /**
+     * Process a small batch then yield the codec-owner looper to Surface lifecycle
+     * and render callbacks. A slow decoder can therefore never grow an unbounded
+     * Handler message backlog.
+     */
+    private fun drainPendingFrames() {
+        repeat(4) {
+            val frame = synchronized(frameQueueLock) {
+                val next = pendingFrameQueue.poll()
+                if (next == null) frameDrainScheduled = false
+                next
+            } ?: return
+
+            if (!closed) processFrameOnCodecThread(frame)
+        }
+
+        val repost = synchronized(frameQueueLock) {
+            if (closed || pendingFrameQueue.isEmpty()) {
+                frameDrainScheduled = false
+                false
+            } else {
+                true
+            }
+        }
+        if (repost && !renderCallbackHandler.post { drainPendingFrames() }) {
+            synchronized(frameQueueLock) {
+                frameDrainScheduled = false
+                pendingFrameQueue.clear()
+            }
+        }
+    }
+
+    private fun processFrameOnCodecThread(frame: UltraShareScreenMirrorProtocol.MediaFrame) {
         synchronized(lock) {
             if (closed) return
             when (frame.header.frameType) {
@@ -1662,20 +1866,16 @@ internal class AndroidScreenMirrorDecoder(
                     onVideoFrameReceived()
                     val isIdr = frame.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR
                     val decision = sequenceTracker.onVideoFrame(frame.header.mediaSeq, isIdr)
-                    if (decision.shouldRequestKeyframe) {
-                        onRequestKeyframe()
-                    }
-                    if (!decision.shouldFeedToDecoder) {
-                        return
-                    }
+                    if (decision.shouldRequestKeyframe) onRequestKeyframe()
+                    if (!decision.shouldFeedToDecoder) return
 
                     val codec = videoDecoder ?: return
-                    if (frame.header.width > 0 && frame.header.height > 0) {
-                        if (frame.header.width != configuredWidth || frame.header.height != configuredHeight) {
-                            configuredWidth = frame.header.width
-                            configuredHeight = frame.header.height
-                            onVideoDimensionsChanged(configuredWidth, configuredHeight, frame.header.rotation)
-                        }
+                    if (frame.header.width > 0 && frame.header.height > 0 &&
+                        (frame.header.width != configuredWidth || frame.header.height != configuredHeight)
+                    ) {
+                        configuredWidth = frame.header.width
+                        configuredHeight = frame.header.height
+                        onVideoDimensionsChanged(configuredWidth, configuredHeight, frame.header.rotation)
                     }
                     feedVideoBufferLocked(codec, frame.payload, frame.header.timestampUs, isIdr)
                 }
@@ -2006,6 +2206,10 @@ internal class AndroidScreenMirrorDecoder(
         // perform potentially blocking codec teardown away from the UI/caller thread.
         if (closed) return
         closed = true
+        synchronized(frameQueueLock) {
+            pendingFrameQueue.clear()
+            frameDrainScheduled = false
+        }
         renderCallbackHandler.post {
             synchronized(lock) {
                 outputSurface = null
