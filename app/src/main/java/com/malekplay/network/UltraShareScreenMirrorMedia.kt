@@ -1385,14 +1385,40 @@ internal class AndroidScreenMirrorCapturer(
     }
 
     private fun releaseVideoEncoderOnly() {
+        // Invalidate the drain loop first, then detach shared references. The drain
+        // thread is the sole owner of dequeue/get/releaseOutputBuffer while it runs.
         videoSessionGeneration.incrementAndGet()
-        runCatching { videoDrainThread?.join(400L) }
+        val drainThread = videoDrainThread
+        val codec = videoEncoder
+        val surface = inputSurface
         videoDrainThread = null
-        runCatching { videoEncoder?.stop() }
-        runCatching { videoEncoder?.release() }
         videoEncoder = null
-        runCatching { inputSurface?.release() }
         inputSurface = null
+
+        if (codec == null && surface == null) return
+
+        // Do not release MediaCodec after a short timed join: a slow legacy vendor
+        // driver may still be inside dequeueOutputBuffer. Cleanup waits off-thread
+        // until the last codec user has exited, then releases resources exactly once.
+        Thread({
+            var interrupted = false
+            if (drainThread != null && drainThread !== Thread.currentThread()) {
+                while (drainThread.isAlive) {
+                    try {
+                        drainThread.join(100L)
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { surface?.release() }
+            if (interrupted) Thread.currentThread().interrupt()
+        }, "MalekMirrorVideoRelease").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun releaseAudioOnly() {
