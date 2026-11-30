@@ -288,8 +288,8 @@ internal object VideoDecoderBufferFeeder {
         }
 
         buf.put(bytes, 0, bytes.size)
-        // KEY_FRAME is an output-buffer flag. The decoder identifies IDR from the
-        // encoded H.264 NAL units themselves; queue decoder input with no output flags.
+        // The H.264 NAL units identify IDR. Most decoders do not use KEY_FRAME
+        // as an input flag, so submit ordinary compressed input with flags = 0.
         adapter.queueInputBuffer(inIdx, 0, bytes.size, ptsUs, 0)
         adapter.drainOutputs(renderToSurface)
         return VideoInputFeedResult.FED
