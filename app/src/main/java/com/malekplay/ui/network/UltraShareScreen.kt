@@ -1847,7 +1847,7 @@ fun UltraShareScreen(
             }
         }
 
-        if (state.pairedSession) {
+        if (state.pairedSession || state.receiving || state.sending) {
             OutlinedButton(
                 onClick = { viewModel.stopRoom() },
                 modifier = Modifier.fillMaxWidth()
@@ -1994,7 +1994,7 @@ fun UltraShareScreen(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.sending
                 ) {
-                    if (state.receiving) Text(stringResource(R.string.ultra_share_stop_receiving))
+                    if (state.receiving) Text("إيقاف الغرفة")
                     else Text(stringResource(R.string.ultra_share_start_receiving))
                 }
             }
