@@ -1534,7 +1534,8 @@ internal fun splitAvcCodecSpecificData(payload: ByteArray): AvcCodecSpecificData
  */
 internal data class MirrorFrameQueueOfferResult(
     val accepted: Boolean,
-    val droppedVideoFrame: Boolean
+    val droppedVideoFrame: Boolean,
+    val shouldRequestKeyframe: Boolean = false
 )
 
 /**
@@ -1562,10 +1563,12 @@ internal class BoundedMirrorDecodeFrameQueue(
         ) return MirrorFrameQueueOfferResult(accepted = false, droppedVideoFrame = false)
 
         if (frame.payload.size > maxBytes) {
+            val isVideo = type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
             return MirrorFrameQueueOfferResult(
                 accepted = false,
-                droppedVideoFrame = type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
-                    type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+                droppedVideoFrame = isVideo,
+                shouldRequestKeyframe = isVideo
             )
         }
 
@@ -1609,7 +1612,11 @@ internal class BoundedMirrorDecodeFrameQueue(
         if (!hasCapacityFor(frame.payload.size)) {
             val isVideo = type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                 type == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
-            return MirrorFrameQueueOfferResult(false, droppedVideo || isVideo)
+            return MirrorFrameQueueOfferResult(
+                accepted = false,
+                droppedVideoFrame = droppedVideo || isVideo,
+                shouldRequestKeyframe = isVideo
+            )
         }
 
         val ownedFrame = frame.copy(payload = frame.payload.copyOf())
@@ -1684,6 +1691,7 @@ internal class AndroidScreenMirrorDecoder(
     private val lock = Any()
     private val pendingFrameQueue = BoundedMirrorDecodeFrameQueue()
     private val frameQueueLock = Any()
+    private val queueKeyframeRequestPending = AtomicBoolean(false)
     private var frameDrainScheduled = false
     private val renderCallbackThread = HandlerThread("MalekMirrorCodecOwner").apply { start() }
     private val renderCallbackHandler = Handler(renderCallbackThread.looper)
@@ -1779,6 +1787,7 @@ internal class AndroidScreenMirrorDecoder(
             val offered = pendingFrameQueue.offer(frame)
             if (!offered.accepted) {
                 if (offered.droppedVideoFrame) droppedInputFrames.incrementAndGet()
+                if (offered.shouldRequestKeyframe) requestKeyframeForQueuePressure()
                 return
             }
             if (!frameDrainScheduled) {
@@ -1793,6 +1802,24 @@ internal class AndroidScreenMirrorDecoder(
                     pendingFrameQueue.clear()
                 }
             }
+        }
+    }
+
+    /**
+     * Coalesce pressure-triggered recovery requests so a slow decoder cannot make
+     * the network control channel receive one keyframe request per discarded packet.
+     */
+    private fun requestKeyframeForQueuePressure() {
+        if (!queueKeyframeRequestPending.compareAndSet(false, true)) return
+        if (!renderCallbackHandler.post {
+                try {
+                    if (!closed) onRequestKeyframe()
+                } finally {
+                    queueKeyframeRequestPending.set(false)
+                }
+            }
+        ) {
+            queueKeyframeRequestPending.set(false)
         }
     }
 
