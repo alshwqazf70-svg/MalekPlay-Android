@@ -136,8 +136,11 @@ internal fun selectH264EncoderCandidates(
             widthAlignment = alignW,
             heightAlignment = alignH
         )
-        val primaryFps = minOf(baseProfile.fps, desc.maxSupportedFps.coerceAtLeast(15))
-        val primaryBitrate = minOf(baseProfile.bitrateBps, desc.maxSupportedBitrateBps.coerceAtLeast(500_000))
+        // Never inflate a codec's advertised limits: coerceAtLeast() here would
+        // silently request more FPS/bitrate than the device reports it can sustain.
+        if (desc.maxSupportedFps <= 0 || desc.maxSupportedBitrateBps < 100_000) continue
+        val primaryFps = minOf(baseProfile.fps, desc.maxSupportedFps)
+        val primaryBitrate = minOf(baseProfile.bitrateBps, desc.maxSupportedBitrateBps)
 
         if (desc.supportsSizeAndRate(primarySize.first, primarySize.second, primaryFps)) {
             val candidate = H264EncoderCandidate(
@@ -161,10 +164,10 @@ internal fun selectH264EncoderCandidates(
             widthAlignment = alignW,
             heightAlignment = alignH
         )
-        val reducedFps = minOf(UltraShareScreenMirrorPolicy.LOW_MEMORY_FPS, desc.maxSupportedFps.coerceAtLeast(15))
+        val reducedFps = minOf(UltraShareScreenMirrorPolicy.LOW_MEMORY_FPS, desc.maxSupportedFps)
         val reducedBitrate = minOf(
             UltraShareScreenMirrorPolicy.LOW_MEMORY_BITRATE_BPS,
-            desc.maxSupportedBitrateBps.coerceAtLeast(400_000)
+            desc.maxSupportedBitrateBps
         )
         if (desc.supportsSizeAndRate(reducedSize.first, reducedSize.second, reducedFps)) {
             val candidate = H264EncoderCandidate(
@@ -789,8 +792,9 @@ internal class AndroidScreenMirrorCapturer(
                     info.name.startsWith("c2.android.", ignoreCase = true)
             }
             val colorFormats = caps.colorFormats
-            val supportsSurface = colorFormats == null || colorFormats.isEmpty() ||
-                colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            // An absent/empty color-format list is not proof of surface-input support.
+            // Exclude it and let the normal fallback path try another codec.
+            val supportsSurface = colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             val fpsUpper = videoCaps.supportedFrameRates.upper.toInt().coerceAtLeast(15)
             val bitrateUpper = videoCaps.bitrateRange.upper.coerceAtLeast(500_000)
             descriptors += H264CodecDescriptor(
