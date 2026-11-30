@@ -2632,7 +2632,7 @@ object UltraShareWifiDirect {
             closed = true
             shutdownInProgress = false
             shutdownCallbacks.clear()
-            if (activeSession === this) activeSession = null
+            if (UltraShareWifiDirect.activeSession === this) UltraShareWifiDirect.activeSession = null
             // Stop active discovery when the screen/ViewModel goes away. This does
             // not tear down an established group, so an in-flight TCP transfer can
             // continue over the existing Wi-Fi Direct connection.
