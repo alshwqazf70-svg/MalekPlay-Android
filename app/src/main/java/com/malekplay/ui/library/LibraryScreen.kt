@@ -436,7 +436,8 @@ fun LibraryScreen(
                     MediaBulkDeleteBar(
                         mediaItems = visibleItems.filter { it.media.uri in selectedUris }.map { it.media },
                         onDeleted = viewModel::refresh,
-                        onClearSelection = { selectedUris.clear() }
+                        onClearSelection = { selectedUris.clear() },
+                        onRemoveDeleted = { deleted -> selectedUris.removeAll(deleted) }
                     )
                 }
                 if (visibleItems.isEmpty()) {
