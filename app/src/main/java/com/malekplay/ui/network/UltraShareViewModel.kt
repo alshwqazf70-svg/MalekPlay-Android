@@ -2285,6 +2285,22 @@ private fun forgetApprovedSenderTarget(host: String) {
             onError = { message ->
                 val receiving = _state.value.receiving || UltraShareForegroundService.state.value.receiving
                 val pending = pendingQrPairing
+                if (message.startsWith("غادر الجهاز الآخر مجموعة Wi-Fi Direct.") ||
+                    message.startsWith("انقطع اتصال Wi-Fi Direct أو فُقدت مجموعة الدعوة.")
+                ) {
+                    // A previously paired peer leaving is a room boundary, not a
+                    // startup failure. Do not launch the hotspot fallback over the
+                    // user's next create/join attempt; the P2P engine retires this group.
+                    wifiDirectPrimaryAttempt = false
+                    _state.value = _state.value.copy(
+                        wifiDirectScanning = false,
+                        requestingConnection = false,
+                        wifiDirectHost = null,
+                        error = message,
+                        status = "انتهى اتصال المجموعة السابقة؛ يمكنك إيقاف الغرفة أو بدء غرفة جديدة."
+                    )
+                    return@open
+                }
                 val prereqStatus = com.malekplay.network.UltraSharePlatformCompatibility
                     .currentWifiDirectPrerequisites(context)
                 if (prereqStatus != com.malekplay.network.UltraSharePlatformCompatibility.WifiDirectPrerequisiteStatus.READY) {
