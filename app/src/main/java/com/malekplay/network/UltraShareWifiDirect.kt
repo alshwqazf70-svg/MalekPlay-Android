@@ -2168,6 +2168,7 @@ object UltraShareWifiDirect {
                         groupCredentialsRequestToken++
                         cancelOwnerPeerConfirmation()
                         cancelClientPeerConfirmation()
+                        val connectionWasEstablished = wasConnected
                         val invitationMustBeRetired = shouldInvalidateWifiDirectInvitation(
                             groupFormed = info.groupFormed,
                             previouslyFormed = formedGroupObserved,
@@ -2175,7 +2176,7 @@ object UltraShareWifiDirect {
                                 localInvitationOperationPending
                         )
                         formedGroupObserved = false
-                        if (invitationMustBeRetired || wasConnected) {
+                        if (invitationMustBeRetired || connectionWasEstablished) {
                             // Retire every delayed advertisement callback before clearing
                             // Android's local DNS-SD table. A QR published for a group
                             // that no longer exists must never remain actionable.
@@ -2196,6 +2197,18 @@ object UltraShareWifiDirect {
                                 mapOf("invitationWasAdvertised" to invitationMustBeRetired)
                             )
                             reportError("انقطع اتصال Wi-Fi Direct أو فُقدت مجموعة الدعوة. أُبطلت الدعوة القديمة؛ أعد الاتصال أو استخدم مسار الشبكة المحلية الاحتياطي.")
+                            if (connectionWasEstablished) {
+                                // The remote group owner has ended the room. Retire this
+                                // now-orphaned client Session so the next create/join starts
+                                // with a fresh channel and no callbacks from the old group.
+                                stopAndClose { removed ->
+                                    UltraShareDiagnostics.event(
+                                        "WIFI_DIRECT",
+                                        "ORPHANED_CLIENT_SESSION_RETIRED",
+                                        mapOf("groupRemovalConfirmed" to removed)
+                                    )
+                                }
+                            }
                         }
                         return@requestConnectionInfo
                     }
@@ -2508,6 +2521,16 @@ object UltraShareWifiDirect {
                         wasConnected = false
                         cancelOwnerPeerConfirmation()
                         reportError("غادر الجهاز الآخر مجموعة Wi-Fi Direct. أعد الاقتران لإكمال المشاركة.")
+                        // A room owner with no remaining clients must release the
+                        // group too; otherwise the former joiner cannot become owner
+                        // and form a clean reverse-direction room.
+                        stopAndClose { removed ->
+                            UltraShareDiagnostics.event(
+                                "WIFI_DIRECT",
+                                "EMPTY_OWNER_ROOM_RETIRED_AFTER_LAST_PEER_LEFT",
+                                mapOf("groupRemovalConfirmed" to removed)
+                            )
+                        }
                     } else {
                         scheduleOwnerPeerConfirmation(info, token, attempt)
                     }
