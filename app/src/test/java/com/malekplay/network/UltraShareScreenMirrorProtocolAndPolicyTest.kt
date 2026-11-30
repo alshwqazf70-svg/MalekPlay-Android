@@ -471,12 +471,14 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
 
         // When a sufficiently sized buffer arrives for IDR, the full frame is queued.
         val largeBuffer = java.nio.ByteBuffer.allocate(64)
+        var queuedFlags = -1
         val okAdapter = object : VideoCodecBufferAdapter {
             override fun dequeueInputBuffer(timeoutUs: Long): Int = 4
             override fun getInputBuffer(index: Int) = largeBuffer
             override fun queueInputBuffer(index: Int, offset: Int, size: Int, ptsUs: Long, flags: Int) {
                 queuedIndex = index
                 queuedSize = size
+                queuedFlags = flags
             }
             override fun drainOutputs(renderToSurface: Boolean) = Unit
         }
@@ -493,6 +495,8 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(VideoInputFeedResult.FED, fed)
         assertEquals(4, queuedIndex)
         assertEquals(24, queuedSize)
+        // IDR is carried in the H.264 payload; KEY_FRAME is not a decoder input flag.
+        assertEquals(0, queuedFlags)
     }
 
     @Test fun encoderSelectionSkipsIncompatibleHardwareAndFallsBackOnFailure() {
