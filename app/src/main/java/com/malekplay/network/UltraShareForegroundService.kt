@@ -1302,11 +1302,14 @@ class UltraShareForegroundService : Service() {
         // resume the remaining queue without pairing again.
         val senderStillPaired = approvedSendTargets().isNotEmpty() ||
             currentState().approvedSenderPeerHosts.isNotEmpty()
+        val screenMirrorKeepsRoomAlive = hasActiveScreenMirrorSession()
         if (sendJobsByPeer.isNotEmpty() || receiveJob != null || batchReceiveJob != null ||
             hotspotController.isActive || currentState().hotspotStarting ||
-            receiverStillWaiting || senderStillPaired
+            receiverStillWaiting || senderStillPaired || screenMirrorKeepsRoomAlive
         ) {
-            if (receiverStillWaiting || senderStillPaired) startForegroundCompat()
+            if (receiverStillWaiting || senderStillPaired || screenMirrorKeepsRoomAlive) {
+                startForegroundCompat()
+            }
             return
         }
 
