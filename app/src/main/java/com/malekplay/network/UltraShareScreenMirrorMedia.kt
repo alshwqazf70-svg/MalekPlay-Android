@@ -31,6 +31,61 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * Reports a conservative H.264 decode ceiling for the local viewer.
+ * Uses actual decoder size/rate support, then applies memory/API guardrails.
+ */
+internal fun detectViewerVideoCapabilities(
+    context: Context,
+    sdkInt: Int = Build.VERSION.SDK_INT
+): UltraShareScreenMirrorPolicy.ViewerVideoCapabilities {
+    val fallback = UltraShareScreenMirrorPolicy.ViewerVideoCapabilities.CONSERVATIVE_UNKNOWN
+    return runCatching {
+        val memoryClassMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.memoryClass ?: 128
+        val presets = UltraShareScreenMirrorPolicy.MirrorQualityPreset.entries
+        val codecInfos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        val decoderCaps = codecInfos.asSequence()
+            .filterNot { it.isEncoder }
+            .filter { info -> info.supportedTypes.any {
+                it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+            } }
+            .mapNotNull { info ->
+                runCatching { info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
+                    .getOrNull()
+            }.toList()
+        if (decoderCaps.isEmpty()) return@runCatching fallback
+
+        val memoryCeiling = when {
+            memoryClassMb < 192 || sdkInt < Build.VERSION_CODES.O ->
+                UltraShareScreenMirrorPolicy.MirrorQualityPreset.LOW
+            memoryClassMb < 320 || sdkInt < Build.VERSION_CODES.Q ->
+                UltraShareScreenMirrorPolicy.MirrorQualityPreset.MEDIUM
+            memoryClassMb < 448 ->
+                UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH
+            else -> UltraShareScreenMirrorPolicy.MirrorQualityPreset.ULTRA
+        }
+        val ceilingIndex = presets.indexOf(memoryCeiling)
+        val supported = presets.take(ceilingIndex + 1).asReversed().firstOrNull { preset ->
+            decoderCaps.any { caps ->
+                runCatching {
+                    caps.areSizeAndRateSupported(
+                        preset.maxLongEdge,
+                        preset.maxShortEdge,
+                        preset.fps.toDouble()
+                    )
+                }.getOrDefault(false)
+            }
+        } ?: UltraShareScreenMirrorPolicy.MirrorQualityPreset.LOW
+        UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+            maxLongEdge = supported.maxLongEdge,
+            maxShortEdge = supported.maxShortEdge,
+            maxFps = supported.fps,
+            maxBitrateBps = supported.bitrateBps
+        )
+    }.getOrDefault(fallback)
+}
+
+/**
  * Pure JVM-testable descriptor of an H.264 encoder's capabilities.
  */
 internal data class H264CodecDescriptor(
@@ -512,7 +567,8 @@ internal class AndroidScreenMirrorCapturer(
     private val requestedAudioMode: UltraShareScreenMirrorPolicy.MirrorAudioMode,
     private val onConfigChanged: (UltraShareScreenMirrorProtocol.StreamConfig) -> Unit,
     private val onProjectionStopped: (String?) -> Unit,
-    private val onAudioStateChanged: (UltraShareScreenMirrorPolicy.MirrorAudioMode, String?) -> Unit = { _, _ -> }
+    private val onAudioStateChanged: (UltraShareScreenMirrorPolicy.MirrorAudioMode, String?) -> Unit = { _, _ -> },
+    initialViewerCapabilities: List<UltraShareScreenMirrorPolicy.ViewerVideoCapabilities> = emptyList()
 ) {
     private val started = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
@@ -543,6 +599,44 @@ internal class AndroidScreenMirrorCapturer(
 
     private val videoSessionGeneration = AtomicLong(0L)
     private val encoderRestartLock = Any()
+    @Volatile private var negotiatedViewerCapabilities = initialViewerCapabilities.distinct()
+
+    /**
+     * Apply newly authenticated viewer limits. A changed room ceiling rebuilds only
+     * the video encoder/virtual-display surface; audio and the MPC2/file channels stay live.
+     */
+    fun updateViewerCapabilities(
+        capabilities: List<UltraShareScreenMirrorPolicy.ViewerVideoCapabilities>
+    ) {
+        val next = capabilities.distinct()
+        if (next == negotiatedViewerCapabilities || stopped.get()) return
+        synchronized(encoderRestartLock) {
+            if (stopped.get() || next == negotiatedViewerCapabilities) return
+            negotiatedViewerCapabilities = next
+            if (!started.get()) return
+            runCatching {
+                virtualDisplay?.surface = null
+                releaseVideoEncoderOnly()
+                val updated = startVideoPipeline().copy(
+                    audioEnabled = activeAudioRunning,
+                    audioSampleRate = activeAudioSampleRate,
+                    audioChannelCount = activeAudioChannelCount,
+                    audioMode = activeAudioMode
+                )
+                currentConfig = updated
+                onConfigChanged(updated)
+                UltraShareDiagnostics.event(
+                    "SCREEN_MIRROR",
+                    "VIEWER_CAPABILITIES_APPLIED",
+                    mapOf("viewerCount" to next.size, "width" to updated.width, "height" to updated.height,
+                        "fps" to updated.fps, "bitrateBps" to updated.bitrateBps)
+                )
+            }.onFailure { failure ->
+                UltraShareDiagnostics.failure("SCREEN_MIRROR_VIEWER_CAPABILITY_RECONFIGURE", failure)
+                onProjectionStopped(failure.localizedMessage ?: "تعذر تكييف جودة البث مع قدرات المشاهد.")
+            }
+        }
+    }
 
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -649,7 +743,8 @@ internal class AndroidScreenMirrorCapturer(
         // reported verified decoder limits through the authenticated control channel.
         // This protects legacy Android 6 viewers instead of assuming host RAM == viewer capacity.
         val baseProfile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
-            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+            viewerCapabilities = negotiatedViewerCapabilities
         )
         val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val descriptors = mutableListOf<H264CodecDescriptor>()
