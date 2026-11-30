@@ -2286,7 +2286,7 @@ private fun forgetApprovedSenderTarget(host: String) {
                 val receiving = _state.value.receiving || UltraShareForegroundService.state.value.receiving
                 val pending = pendingQrPairing
                 if (message.startsWith("غادر الجهاز الآخر مجموعة Wi-Fi Direct.") ||
-                    message.startsWith("انقطع اتصال Wi-Fi Direct أو فُقدت مجموعة الدعوة.")
+                    message.startsWith("انقطع اتصال Wi-Fi Direct بعد اقتران الجهازين؛")
                 ) {
                     // A previously paired peer leaving is a room boundary, not a
                     // startup failure. Do not launch the hotspot fallback over the
