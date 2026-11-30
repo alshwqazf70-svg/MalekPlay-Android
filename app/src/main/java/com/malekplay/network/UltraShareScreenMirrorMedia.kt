@@ -627,10 +627,18 @@ internal class AndroidScreenMirrorCapturer(
             val desiredSize = UltraShareScreenMirrorPolicy.computeAlignedVideoSize(
                 sourceWidth, sourceHeight, desiredProfile.maxWidth, desiredProfile.maxHeight
             )
-            // A newly joined viewer that can handle the existing conservative stream
-            // must not trigger a pointless encoder restart or a visible interruption.
-            if (desiredSize.first >= activeWidth && desiredSize.second >= activeHeight &&
-                desiredProfile.fps >= activeFps && desiredProfile.bitrateBps >= activeBitrate
+            val profileUnchanged = desiredSize.first == activeWidth &&
+                desiredSize.second == activeHeight &&
+                desiredProfile.fps == activeFps &&
+                desiredProfile.bitrateBps == activeBitrate
+            // AUTO never raises quality merely because a stronger viewer joined.
+            // MANUAL may move up from the temporary safe baseline once the viewer
+            // proves that the selected preset is supported.
+            if (profileUnchanged || (
+                qualityMode == UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO &&
+                    desiredSize.first >= activeWidth && desiredSize.second >= activeHeight &&
+                    desiredProfile.fps >= activeFps && desiredProfile.bitrateBps >= activeBitrate
+                )
             ) return
             runCatching {
                 virtualDisplay?.surface = null
