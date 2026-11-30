@@ -544,7 +544,7 @@ class UltraShareForegroundService : Service() {
                     withContext(Dispatchers.Main.immediate) { finishService() }
                 }
                 stopLocalHotspot()
-                if (sendJobsByPeer.isEmpty() && receiveJob == null && batchReceiveJob == null) finishService()
+                // finishService() is called only after the P2P cleanup callback above.
                 return START_NOT_STICKY
             }
             ACTION_MESH_SESSION_READY -> {
