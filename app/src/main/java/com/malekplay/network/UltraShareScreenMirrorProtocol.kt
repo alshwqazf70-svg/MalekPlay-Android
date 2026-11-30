@@ -55,7 +55,9 @@ object UltraShareScreenMirrorProtocol {
     enum class ViewerAction(val wire: Int) {
         JOINED(1),
         LEFT(2),
-        REQUEST_IDR(3)
+        REQUEST_IDR(3),
+        /** Optional capability report; older peers safely ignore this unknown action. */
+        CAPABILITIES(4)
     }
 
     enum class FrameType(val wire: Int) {
@@ -104,7 +106,8 @@ object UltraShareScreenMirrorProtocol {
         val streamPort: Int = UltraShareScreenMirrorPolicy.DEFAULT_STREAM_PORT,
         val streamKey: ByteArray? = null,
         val config: StreamConfig? = null,
-        val viewerAction: ViewerAction? = null
+        val viewerAction: ViewerAction? = null,
+        val viewerCapabilities: UltraShareScreenMirrorPolicy.ViewerVideoCapabilities? = null
     ) {
         override fun toString(): String =
             "ControlMessage(type=$type, sessionId=$sessionId, senderPeerId=$senderPeerId, " +
@@ -164,7 +167,15 @@ object UltraShareScreenMirrorProtocol {
                     }
                     ControlType.MIRROR_STOP -> Unit
                     ControlType.MIRROR_VIEWER_STATE -> {
-                        out.writeByte(requireNotNull(message.viewerAction).wire)
+                        val action = requireNotNull(message.viewerAction)
+                        out.writeByte(action.wire)
+                        if (action == ViewerAction.CAPABILITIES) {
+                            val caps = requireNotNull(message.viewerCapabilities)
+                            out.writeShort(caps.maxLongEdge)
+                            out.writeShort(caps.maxShortEdge)
+                            out.writeByte(caps.maxFps)
+                            out.writeInt(caps.maxBitrateBps)
+                        }
                     }
                 }
             }
@@ -226,12 +237,21 @@ object UltraShareScreenMirrorProtocol {
                     val actionWire = input.readUnsignedByte()
                     val action = ViewerAction.entries.firstOrNull { it.wire == actionWire }
                         ?: error("Unknown viewer action.")
+                    val caps = if (action == ViewerAction.CAPABILITIES) {
+                        UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+                            maxLongEdge = input.readUnsignedShort(),
+                            maxShortEdge = input.readUnsignedShort(),
+                            maxFps = input.readUnsignedByte(),
+                            maxBitrateBps = input.readInt()
+                        )
+                    } else null
                     ControlMessage(
                         type = type,
                         sessionId = sessionId,
                         senderPeerId = senderPeerId,
                         revision = revision,
-                        viewerAction = action
+                        viewerAction = action,
+                        viewerCapabilities = caps
                     )
                 }
             }
@@ -250,7 +270,14 @@ object UltraShareScreenMirrorProtocol {
                 requireNotNull(message.config)
             }
             ControlType.MIRROR_STOP -> Unit
-            ControlType.MIRROR_VIEWER_STATE -> requireNotNull(message.viewerAction)
+            ControlType.MIRROR_VIEWER_STATE -> {
+                val action = requireNotNull(message.viewerAction)
+                if (action == ViewerAction.CAPABILITIES) {
+                    requireNotNull(message.viewerCapabilities)
+                } else {
+                    require(message.viewerCapabilities == null)
+                }
+            }
         }
     }
 
