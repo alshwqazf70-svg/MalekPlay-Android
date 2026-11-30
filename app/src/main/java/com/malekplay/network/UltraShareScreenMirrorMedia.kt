@@ -1793,7 +1793,7 @@ internal class AndroidScreenMirrorDecoder(
                     )
                 }
                 return
-            } catch (err: Throwable) {
+            } catch (err: Exception) {
                 lastFailure = err
                 runCatching { candidate?.setOnFrameRenderedListener(null, null) }
                 runCatching { candidate?.stop() }
