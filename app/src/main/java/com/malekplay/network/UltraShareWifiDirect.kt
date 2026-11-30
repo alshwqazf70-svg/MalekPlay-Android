@@ -48,6 +48,8 @@ object UltraShareWifiDirect {
         private var shutdownFailed = false
         private val shutdownCallbacks = mutableListOf<(Boolean) -> Unit>()
         val isClosed: Boolean get() = closed
+        val isStopping: Boolean get() = shutdownInProgress
+        val cleanupFailed: Boolean get() = shutdownFailed
         private var localInvitationService: WifiP2pDnsSdServiceInfo? = null
         private var localInvitationId: String? = null
         // A DNS-SD clear/add request may still be inside the framework even before
@@ -1070,6 +1072,10 @@ object UltraShareWifiDirect {
         @SuppressLint("MissingPermission")
         fun createGroup(onCreated: () -> Unit = {}) {
             check(!closed) { "جلسة Wi-Fi Direct غير نشطة." }
+            if (shutdownInProgress) {
+                reportError("جارٍ تنظيف جلسة Wi-Fi Direct السابقة؛ انتظر اكتمال الإيقاف قبل إنشاء مجموعة جديدة.")
+                return
+            }
             if (shutdownFailed) {
                 reportError("لم يؤكد Android إزالة مجموعة Wi-Fi Direct السابقة؛ اضغط إيقاف الغرفة لإعادة محاولة التنظيف قبل إنشاء مجموعة جديدة.")
                 return
@@ -1467,6 +1473,10 @@ object UltraShareWifiDirect {
         @SuppressLint("MissingPermission")
         fun connect(deviceAddress: String, preferThisDeviceAsGroupOwner: Boolean) {
             check(!closed) { "جلسة Wi-Fi Direct غير نشطة." }
+            if (shutdownInProgress) {
+                reportError("جارٍ تنظيف جلسة Wi-Fi Direct السابقة؛ انتظر اكتمال الإيقاف قبل الانضمام.")
+                return
+            }
             if (shutdownFailed) {
                 reportError("لم يؤكد Android إزالة مجموعة Wi-Fi Direct السابقة؛ أوقف الغرفة وأعد محاولة التنظيف قبل الانضمام.")
                 return
