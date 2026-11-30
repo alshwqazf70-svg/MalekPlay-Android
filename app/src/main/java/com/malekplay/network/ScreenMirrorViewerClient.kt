@@ -87,7 +87,7 @@ class ScreenMirrorViewerClient internal constructor(
 
     fun notifyVideoFrameReceived() {
         synchronized(playbackLock) {
-            playbackTracker.onVideoFrameReceived()
+            playbackTracker.onVideoFrameReceived(monotonicNowMs())
             syncStageLocked()
         }
     }
@@ -231,8 +231,13 @@ class ScreenMirrorViewerClient internal constructor(
                         watchdogJob = scope.launch {
                             while (!closed.get() && isActive && !socket.isClosed) {
                                 delay(500L)
+                                val nowMs = monotonicNowMs()
                                 val action = synchronized(playbackLock) {
-                                    playbackTracker.evaluateFirstFrameWatchdog(monotonicNowMs())
+                                    if (playbackTracker.firstFrameRendered) {
+                                        playbackTracker.evaluateStreamStallWatchdog(nowMs)
+                                    } else {
+                                        playbackTracker.evaluateFirstFrameWatchdog(nowMs)
+                                    }
                                 }
                                 when (action) {
                                     MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME -> {
@@ -243,6 +248,14 @@ class ScreenMirrorViewerClient internal constructor(
                                         _status.value = _status.value.copy(
                                             phase = ConnectionPhase.ERROR,
                                             errorMessage = "تم الاتصال بمصدر الفيديو، لكن تعذر وصول وعرض الإطار الأول."
+                                        )
+                                        runCatching { socket.close() }
+                                        break
+                                    }
+                                    MirrorViewerPlaybackTracker.WatchdogAction.RECONNECT -> {
+                                        _status.value = _status.value.copy(
+                                            phase = ConnectionPhase.RECONNECTING,
+                                            errorMessage = "توقف تحديث إطارات الفيديو؛ جارٍ استعادة البث."
                                         )
                                         runCatching { socket.close() }
                                         break
