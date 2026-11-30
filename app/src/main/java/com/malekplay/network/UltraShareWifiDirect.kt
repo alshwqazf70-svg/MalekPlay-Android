@@ -2196,7 +2196,12 @@ object UltraShareWifiDirect {
                                 "FORMED_GROUP_LOST_INVITATION_RETIRED",
                                 mapOf("invitationWasAdvertised" to invitationMustBeRetired)
                             )
-                            reportError("انقطع اتصال Wi-Fi Direct أو فُقدت مجموعة الدعوة. أُبطلت الدعوة القديمة؛ أعد الاتصال أو استخدم مسار الشبكة المحلية الاحتياطي.")
+                            reportError(
+                                if (connectionWasEstablished)
+                                    "انقطع اتصال Wi-Fi Direct بعد اقتران الجهازين؛ انتهت الغرفة السابقة."
+                                else
+                                    "فُقدت مجموعة دعوة Wi-Fi Direct قبل اكتمال الاقتران؛ أعد المحاولة أو استخدم مسار الشبكة المحلية الاحتياطي."
+                            )
                             if (connectionWasEstablished) {
                                 // The remote group owner has ended the room. Retire this
                                 // now-orphaned client Session so the next create/join starts
