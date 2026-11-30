@@ -118,15 +118,26 @@ class ScreenMirrorBroadcasterHub internal constructor(
                 val isVideoDelta = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
 
                 if (isConfig) {
-                    // Only the newest VIDEO_CONFIG/AUDIO_CONFIG is useful. Replace any
-                    // unsent older config of the same type and keep queuedBytes exact.
+                    // Replace the old config. A new video config invalidates every
+                    // queued frame encoded against the previous SPS/PPS; only a fresh
+                    // IDR after this config can safely resume dependent P-frames.
                     val iterator = queue.iterator()
                     while (iterator.hasNext()) {
                         val existing = iterator.next()
-                        if (existing.frameType == frame.frameType) {
+                        val replaceSameConfig = existing.frameType == frame.frameType
+                        val obsoleteVideo = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG &&
+                            (existing.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
+                                existing.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA)
+                        if (replaceSameConfig || obsoleteVideo) {
                             iterator.remove()
                             queuedBytes = (queuedBytes - existing.payload.size).coerceAtLeast(0)
+                            if (obsoleteVideo) videoDependencyLost = true
                         }
+                    }
+                    if (frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG) {
+                        awaitingKeyframe = true
+                        videoDependencyLost = true
+                        lastKeyframeRequestNs = 0L
                     }
                 }
 
