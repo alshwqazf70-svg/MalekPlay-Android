@@ -309,6 +309,13 @@ fun MediaBulkDeleteBar(
                                         }
                                     }
                                 } catch (cancelled: CancellationException) {
+                                    // A screen transition can cancel this UI coroutine after some
+                                    // rows were already deleted. Refresh synchronously before
+                                    // propagating cancellation so the library cannot retain stale rows.
+                                    if (deletedUris.isNotEmpty()) {
+                                        onRemoveDeleted(deletedUris)
+                                        onDeleted()
+                                    }
                                     throw cancelled
                                 } catch (error: Exception) {
                                     val unaccounted = uris.filter {
