@@ -241,7 +241,7 @@ class ScreenMirrorHubIntegrationTest {
         hub.use { server ->
             val port = server.start(0)
             val received = Collections.synchronizedList(mutableListOf<UltraShareScreenMirrorProtocol.MediaFrame>())
-            val done = CountDownLatch(14) // 2 vConfig + 1 aConfig + 2 protected + 5 video + 4 audio
+            val done = CountDownLatch(15) // 2 vConfig + 1 aConfig + 2 protected + 6 video + 4 audio
             val tracker = VideoStreamSequenceTracker()
             var falseKeyframes = 0
 
@@ -285,13 +285,15 @@ class ScreenMirrorHubIntegrationTest {
                 server.publishAudioFrame(byteArrayOf(4, 5, 6), 3_000L)
                 server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 2), isKeyframe = false, 33_000L, 720, 1280, 0)
                 server.publishVideoConfig(byteArrayOf(0, 0, 0, 1, 0x67, 2), 720, 1280, 90)
+                // New SPS/PPS invalidates queued dependent frames; resume only from a fresh IDR.
+                server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x65, 3), isKeyframe = true, 66_000L, 720, 1280, 90)
                 server.publishProtectedScreenState(true)
                 server.publishProtectedScreenState(false)
                 server.publishAudioFrame(byteArrayOf(7, 8, 9), 34_000L)
-                server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 3), isKeyframe = false, 66_000L, 720, 1280, 90)
-                server.publishAudioFrame(byteArrayOf(10, 11, 12), 67_000L)
                 server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 4), isKeyframe = false, 99_000L, 720, 1280, 90)
+                server.publishAudioFrame(byteArrayOf(10, 11, 12), 67_000L)
                 server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 5), isKeyframe = false, 132_000L, 720, 1280, 90)
+                server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 6), isKeyframe = false, 165_000L, 720, 1280, 90)
 
                 assertTrue(done.await(5, TimeUnit.SECONDS))
                 assertEquals(0, falseKeyframes)
@@ -301,7 +303,7 @@ class ScreenMirrorHubIntegrationTest {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                         it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
                 }.map { it.header.mediaSeq }
-                assertEquals(listOf(1L, 2L, 3L, 4L, 5L), videoSeqs)
+                assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), videoSeqs)
 
                 val audioSeqs = received.filter {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME
