@@ -1091,6 +1091,17 @@ class UltraShareForegroundService : Service() {
                 activePeers = emptyList(),
                 error = "أوقف Android خدمة النقل بعد بلوغ الحد الزمني المسموح. يمكنك بدء النقل مجدداً."
             ) }
+        // A foreground-service timeout is also a hard Wi-Fi Direct room boundary.
+        // Start P2P teardown before stopping this service; the Session owns bounded retries
+        // and retains the failed session so a later explicit stop can retry it.
+        UltraShareWifiDirect.stopActiveSession { removed ->
+            if (!removed) {
+                UltraShareDiagnostics.event(
+                    "WIFI_DIRECT",
+                    "TIMEOUT_GROUP_CLEANUP_UNCONFIRMED"
+                )
+            }
+        }
         idleDisconnectJob?.cancel()
         idleDisconnectJob = null
         sendJobsByPeer.values.toSet().forEach { it.cancel() }
@@ -1156,6 +1167,17 @@ class UltraShareForegroundService : Service() {
             currentState().activePeers.map { it.host } +
                 approvedSendTargets().map { it.host }
             ).distinct()
+        // onDestroy can be reached without the notification stop action (system reclaim,
+        // timeout, or explicit service stop). Always retire the process-owned P2P group.
+        // If timeout cleanup is already running, stopActiveSession joins its callbacks.
+        UltraShareWifiDirect.stopActiveSession { removed ->
+            if (!removed) {
+                UltraShareDiagnostics.event(
+                    "WIFI_DIRECT",
+                    "SERVICE_DESTROY_GROUP_CLEANUP_UNCONFIRMED"
+                )
+            }
+        }
         val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         cleanupScope.launch {
             destroyPeers.forEach(::disconnectApprovedPeer)
