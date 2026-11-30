@@ -613,6 +613,33 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(600_000, profile.bitrateBps)
     }
 
+    @Test fun encoderSelectionNeverInflatesAdvertisedFpsOrBitrate() {
+        val profile = UltraShareScreenMirrorPolicy.CaptureProfile(
+            maxWidth = 1280,
+            maxHeight = 720,
+            fps = 30,
+            bitrateBps = 2_500_000
+        )
+        val constrained = H264CodecDescriptor(
+            name = "OMX.vendor.constrained.avc",
+            isSoftwareOnly = false,
+            supportsSurfaceColorFormat = true,
+            widthAlignment = 16,
+            heightAlignment = 16,
+            maxSupportedFps = 10,
+            maxSupportedBitrateBps = 250_000,
+            supportsSizeAndRate = { _, _, fps -> fps <= 10 }
+        )
+        val candidate = selectH264EncoderCandidates(
+            descriptors = listOf(constrained),
+            sourceWidth = 720,
+            sourceHeight = 1280,
+            baseProfile = profile
+        ).first()
+        assertEquals(10, candidate.fps)
+        assertEquals(250_000, candidate.bitrateBps)
+    }
+
     @Test fun encoderSelectionSkipsIncompatibleHardwareAndFallsBackOnFailure() {
         val profile = UltraShareScreenMirrorPolicy.CaptureProfile(
             maxWidth = 1280,
