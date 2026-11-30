@@ -179,6 +179,62 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(UltraShareScreenMirrorProtocol.ViewerAction.REQUEST_IDR, decodedViewer.viewerAction)
     }
 
+    @Test fun viewerCapabilityControlMessageRoundTripsWithBoundedValues() {
+        val capabilities = UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+            maxLongEdge = 854,
+            maxShortEdge = 480,
+            maxFps = 20,
+            maxBitrateBps = 1_000_000
+        )
+        val message = UltraShareScreenMirrorProtocol.ControlMessage(
+            type = UltraShareScreenMirrorProtocol.ControlType.MIRROR_VIEWER_STATE,
+            sessionId = sessionId,
+            senderPeerId = viewerPeerId,
+            revision = 2L,
+            viewerAction = UltraShareScreenMirrorProtocol.ViewerAction.CAPABILITIES,
+            viewerCapabilities = capabilities
+        )
+        val decoded = requireNotNull(
+            UltraShareScreenMirrorProtocol.decodeControl(
+                UltraShareScreenMirrorProtocol.encodeControl(message)
+            )
+        )
+        assertEquals(UltraShareScreenMirrorProtocol.ViewerAction.CAPABILITIES, decoded.viewerAction)
+        assertEquals(capabilities, decoded.viewerCapabilities)
+    }
+
+    @Test fun nonCapabilityViewerActionsRejectUnexpectedCapabilityPayload() {
+        val invalid = UltraShareScreenMirrorProtocol.ControlMessage(
+            type = UltraShareScreenMirrorProtocol.ControlType.MIRROR_VIEWER_STATE,
+            sessionId = sessionId,
+            senderPeerId = viewerPeerId,
+            revision = 2L,
+            viewerAction = UltraShareScreenMirrorProtocol.ViewerAction.REQUEST_IDR,
+            viewerCapabilities = UltraShareScreenMirrorPolicy.ViewerVideoCapabilities.CONSERVATIVE_UNKNOWN
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            UltraShareScreenMirrorProtocol.encodeControl(invalid)
+        }
+    }
+
+    @Test fun automaticProfileNeverExceedsBaselineAndClampsToWeakViewer() {
+        val profile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+            viewerCapabilities = listOf(
+                UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+                    maxLongEdge = 480,
+                    maxShortEdge = 320,
+                    maxFps = 12,
+                    maxBitrateBps = 400_000
+                )
+            )
+        )
+        assertEquals(480, profile.maxWidth)
+        assertEquals(320, profile.maxHeight)
+        assertEquals(12, profile.fps)
+        assertEquals(400_000, profile.bitrateBps)
+    }
+
     @Test fun malformedControlFramesAreRejected() {
         assertNull(UltraShareScreenMirrorProtocol.decodeControl(byteArrayOf(1, 2, 3, 4)))
         val badKeyMsg = UltraShareScreenMirrorProtocol.ControlMessage(
