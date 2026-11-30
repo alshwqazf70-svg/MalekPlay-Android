@@ -1495,7 +1495,7 @@ internal class AndroidScreenMirrorDecoder(
     private val renderCallbackThread = HandlerThread("MalekMirrorRenderCb").apply { start() }
     private val renderCallbackHandler = Handler(renderCallbackThread.looper)
     private var outputSurface: Surface? = null
-    private var videoDecoder: MediaCodec? = null
+    @Volatile private var videoDecoder: MediaCodec? = null
     private var lastVideoConfig: ByteArray? = null
     private var configuredWidth = 0
     private var configuredHeight = 0
@@ -1507,7 +1507,7 @@ internal class AndroidScreenMirrorDecoder(
     private var audioTrack: AudioTrack? = null
     private var lastAudioConfig: ByteArray? = null
     @Volatile private var audioMuted = false
-    private var notifiedFirstFrameForCurrentDecoder = false
+    @Volatile private var notifiedFirstFrameForCurrentDecoder = false
     @Volatile private var closed = false
 
     /**
