@@ -335,7 +335,8 @@ fun MusicScreen(
                 MediaBulkDeleteBar(
                     mediaItems = songs.filter { it.media.uri in selectedSongs }.map { it.media },
                     onDeleted = libraryViewModel::refresh,
-                    onClearSelection = { selectedSongs.clear() }
+                    onClearSelection = { selectedSongs.clear() },
+                    onRemoveDeleted = { deleted -> selectedSongs.removeAll(deleted) }
                 )
             }
             SongsTab(
@@ -454,7 +455,8 @@ fun MusicScreen(
                 MediaBulkDeleteBar(
                     mediaItems = songs.filter { it.media.uri in selectedSongs }.map { it.media },
                     onDeleted = libraryViewModel::refresh,
-                    onClearSelection = { selectedSongs.clear() }
+                    onClearSelection = { selectedSongs.clear() },
+                    onRemoveDeleted = { deleted -> selectedSongs.removeAll(deleted) }
                 )
             }
 
