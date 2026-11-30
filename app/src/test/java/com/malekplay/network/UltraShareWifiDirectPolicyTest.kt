@@ -224,6 +224,19 @@ class UltraShareWifiDirectPolicyTest {
     }
 
     @Test
+    fun failedGroupRemovalUsesOnlyTwoBoundedRetriesWithBackoff() {
+        assertEquals(3, WIFI_DIRECT_GROUP_REMOVAL_MAX_ATTEMPTS)
+        assertTrue(shouldRetryWifiDirectGroupRemoval(1))
+        assertTrue(shouldRetryWifiDirectGroupRemoval(2))
+        assertFalse(shouldRetryWifiDirectGroupRemoval(0))
+        assertFalse(shouldRetryWifiDirectGroupRemoval(3))
+        assertFalse(shouldRetryWifiDirectGroupRemoval(4))
+        assertEquals(350L, wifiDirectGroupRemovalRetryDelayMs(1))
+        assertEquals(900L, wifiDirectGroupRemovalRetryDelayMs(2))
+        assertEquals(0L, wifiDirectGroupRemovalRetryDelayMs(3))
+    }
+
+    @Test
     fun retriesTransientWifiDirectFrameworkErrorsAcrossAndroidVersions() {
         assertTrue(shouldRetryWifiDirectConnectFailure(0, 0)) // ERROR (reason 0)
         assertTrue(shouldRetryWifiDirectConnectFailure(2, 1)) // BUSY
