@@ -1755,8 +1755,8 @@ internal class AndroidScreenMirrorDecoder(
 
     /**
      * Surface lifecycle callbacks commonly originate on the UI thread. Never let them
-     * wait for a MediaCodec operation: enqueue lifecycle work on the decoder callback
-     * looper, where it is serialized with codec callbacks and teardown.
+     * wait for a MediaCodec operation: enqueue lifecycle work on the codec-owner
+     * looper, where it is serialized with frame input and teardown.
      */
     fun attachSurface(surface: Surface?) {
         if (closed) return
@@ -1819,7 +1819,7 @@ internal class AndroidScreenMirrorDecoder(
 
     /**
      * Called by the socket reader. It only copies/enqueues bounded data; MediaCodec
-     * is exclusively touched by renderCallbackThread, never by the network thread.
+     * is exclusively touched by codecOwnerThread, never by the network thread.
      */
     fun handleFrame(frame: UltraShareScreenMirrorProtocol.MediaFrame) {
         if (closed) return
