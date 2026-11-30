@@ -13,9 +13,42 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class UltraShareScreenMirrorProtocolAndPolicyTest {
+    @Test
+    fun codecResourcesAreReleasedOnlyAfterWorkerHasExited() {
+        val allowWorkerExit = CountDownLatch(1)
+        val workerExited = CountDownLatch(1)
+        val releaseCalled = CountDownLatch(1)
+        val worker = Thread {
+            try {
+                allowWorkerExit.await()
+            } finally {
+                workerExited.countDown()
+            }
+        }.apply { start() }
+
+        val cleanup = releaseResourcesAfterWorkerExit(
+            worker = worker,
+            releaseThreadName = "TestCodecRelease"
+        ) {
+            releaseCalled.countDown()
+        }
+
+        assertFalse(
+            "Native resources must remain alive while the codec worker is active.",
+            releaseCalled.await(100, TimeUnit.MILLISECONDS)
+        )
+        allowWorkerExit.countDown()
+        assertTrue(workerExited.await(2, TimeUnit.SECONDS))
+        assertTrue(releaseCalled.await(2, TimeUnit.SECONDS))
+        cleanup.join(2_000L)
+        assertFalse("Cleanup worker should finish after releasing resources.", cleanup.isAlive)
+    }
+
     @Test
     fun renderedFrameCallbackGateOnlySignalsOncePerDecoder() {
         val gate = OneShotFrameRenderGate()
