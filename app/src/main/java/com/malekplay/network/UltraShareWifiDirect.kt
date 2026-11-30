@@ -29,6 +29,8 @@ object UltraShareWifiDirect {
         val status: String
     )
 
+    @Volatile private var activeSession: Session? = null
+
     class Session internal constructor(
         context: Context,
         private val manager: WifiP2pManager,
@@ -41,7 +43,10 @@ object UltraShareWifiDirect {
     ) : Closeable {
         private val appContext = context.applicationContext
         @Volatile private var channel: WifiP2pManager.Channel = initialChannel
-        private var closed = false
+        @Volatile private var closed = false
+        private var shutdownInProgress = false
+        private val shutdownCallbacks = mutableListOf<(Boolean) -> Unit>()
+        val isClosed: Boolean get() = closed
         private var localInvitationService: WifiP2pDnsSdServiceInfo? = null
         private var localInvitationId: String? = null
         // A DNS-SD clear/add request may still be inside the framework even before
@@ -1072,6 +1077,7 @@ object UltraShareWifiDirect {
             // not a continuation of a previous client connection attempt.
             connectionInfoRequestToken++
             groupCredentialsRequestToken++
+            cancelOwnerPeerConfirmation()
             // Supersede any previous create/await group attempt before waiting for
             // discovery shutdown; its delayed retries must not create a second group.
             groupAttemptTimeout?.let(mainHandler::removeCallbacks)
@@ -1341,15 +1347,70 @@ object UltraShareWifiDirect {
             groupCredentialsRequestToken++
         }
 
+        /**
+         * Ends this room's P2P lifecycle as one serialized operation. Concurrent stop
+         * requests (UI and notification) join the same cleanup instead of racing two
+         * removeGroup calls. A failed removal leaves the session available for retry.
+         */
+        @SuppressLint("MissingPermission")
+        fun stopAndClose(onComplete: (Boolean) -> Unit = {}) {
+            if (closed) {
+                onComplete(true)
+                return
+            }
+            shutdownCallbacks += onComplete
+            if (shutdownInProgress) return
+            shutdownInProgress = true
+            connectionInProgress = false
+            connectionAttemptToken++
+            connectionInfoRequestToken++
+            groupCredentialsRequestToken++
+            groupAttemptToken++
+            groupAttemptTimeout?.let(mainHandler::removeCallbacks)
+            groupAttemptTimeout = null
+            connectionTimeout?.let(mainHandler::removeCallbacks)
+            connectionTimeout = null
+            pairingTargetDeviceAddress = null
+            wasConnected = false
+            formedGroupObserved = false
+            cancelClientPeerConfirmation()
+            cancelOwnerPeerConfirmation()
+            val finish: (Boolean) -> Unit = { removed ->
+                shutdownInProgress = false
+                val callbacks = shutdownCallbacks.toList()
+                shutdownCallbacks.clear()
+                if (removed) close()
+                callbacks.forEach { callback -> runCatching { callback(removed) } }
+            }
+            stopInvitationDiscoveryChecked {
+                stopInvitationAdvertisementChecked {
+                    removeGroup(finish)
+                }
+            }
+        }
+
         @SuppressLint("MissingPermission")
         fun removeGroup(onComplete: (Boolean) -> Unit = {}) {
             if (closed) {
                 onComplete(false)
                 return
             }
-            // Credentials from the group being removed must not be published after
-            // fallback has cleared the ViewModel's P2P network state.
+            // Invalidate every callback and retry from the group being removed before
+            // crossing the asynchronous Android framework boundary.
+            connectionInProgress = false
+            connectionAttemptToken++
+            connectionInfoRequestToken++
             groupCredentialsRequestToken++
+            groupAttemptToken++
+            groupAttemptTimeout?.let(mainHandler::removeCallbacks)
+            groupAttemptTimeout = null
+            connectionTimeout?.let(mainHandler::removeCallbacks)
+            connectionTimeout = null
+            pairingTargetDeviceAddress = null
+            wasConnected = false
+            formedGroupObserved = false
+            cancelClientPeerConfirmation()
+            cancelOwnerPeerConfirmation()
             val completed = java.util.concurrent.atomic.AtomicBoolean(false)
             val timeout = Runnable {
                 if (completed.compareAndSet(false, true)) onComplete(false)
@@ -2548,6 +2609,9 @@ object UltraShareWifiDirect {
         override fun close() {
             if (closed) return
             closed = true
+            shutdownInProgress = false
+            shutdownCallbacks.clear()
+            if (activeSession === this) activeSession = null
             // Stop active discovery when the screen/ViewModel goes away. This does
             // not tear down an established group, so an in-flight TCP transfer can
             // continue over the existing Wi-Fi Direct connection.
@@ -2610,7 +2674,18 @@ object UltraShareWifiDirect {
         ) ?: error("تعذر تهيئة Wi-Fi Direct على هذا الجهاز.")
         val created = Session(context, manager, channel, onPeers, onConnected, onError, onLocalAddress, onGroupInfo)
         session = created
+        activeSession = created
         return created
+    }
+
+    /** Stops the process-wide P2P room when invoked from a foreground notification. */
+    fun stopActiveSession(onComplete: (Boolean) -> Unit = {}) {
+        val session = activeSession
+        if (session == null) {
+            onComplete(true)
+        } else {
+            session.stopAndClose(onComplete)
+        }
     }
 }
 
