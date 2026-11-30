@@ -511,6 +511,52 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(0, queuedFlags)
     }
 
+    @Test fun automaticMirrorQualityStartsAtConservativeBaseline() {
+        val profile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO
+        )
+        assertEquals(640, profile.maxWidth)
+        assertEquals(360, profile.maxHeight)
+        assertEquals(15, profile.fps)
+        assertEquals(600_000, profile.bitrateBps)
+    }
+
+    @Test fun manualMirrorQualityIsClampedToWeakestViewer() {
+        val profile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.MANUAL,
+            preset = UltraShareScreenMirrorPolicy.MirrorQualityPreset.ULTRA,
+            viewerCapabilities = listOf(
+                UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+                    maxLongEdge = 854,
+                    maxShortEdge = 480,
+                    maxFps = 20,
+                    maxBitrateBps = 1_000_000
+                ),
+                UltraShareScreenMirrorPolicy.ViewerVideoCapabilities(
+                    maxLongEdge = 1280,
+                    maxShortEdge = 720,
+                    maxFps = 30,
+                    maxBitrateBps = 2_000_000
+                )
+            )
+        )
+        assertEquals(854, profile.maxWidth)
+        assertEquals(480, profile.maxHeight)
+        assertEquals(20, profile.fps)
+        assertEquals(1_000_000, profile.bitrateBps)
+    }
+
+    @Test fun unknownLegacyViewerNeverUnlocksHighQualityInManualMode() {
+        val profile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.MANUAL,
+            preset = UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH
+        )
+        assertEquals(640, profile.maxWidth)
+        assertEquals(360, profile.maxHeight)
+        assertEquals(15, profile.fps)
+        assertEquals(600_000, profile.bitrateBps)
+    }
+
     @Test fun encoderSelectionSkipsIncompatibleHardwareAndFallsBackOnFailure() {
         val profile = UltraShareScreenMirrorPolicy.CaptureProfile(
             maxWidth = 1280,
