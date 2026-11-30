@@ -1542,6 +1542,8 @@ fun UltraShareExperienceScreen(
                         },
                         onToggleMirrorAudio = viewModel::setMirrorAudioRequested,
                         onSelectMirrorAudioMode = viewModel::setMirrorAudioMode,
+                        onSelectMirrorQualityMode = viewModel::setMirrorQualityMode,
+                        onSelectMirrorQualityPreset = viewModel::setMirrorQualityPreset,
                         onStartScreenMirror = {
                             if (UltraShareScreenMirrorPolicy.requiresRecordAudioPermission(state.mirrorAudioMode) &&
                                 !UltraShareScreenMirrorPolicy.hasRecordAudioPermission(context)
