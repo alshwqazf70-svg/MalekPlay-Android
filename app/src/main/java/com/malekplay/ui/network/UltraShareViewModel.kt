@@ -111,6 +111,10 @@ data class UltraShareUiState(
     val mirrorAudioRequested: Boolean = false,
     val mirrorAudioMode: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode =
         com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE,
+    val mirrorQualityMode: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode =
+        com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+    val mirrorQualityPreset: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset =
+        com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH,
     val waitingForHostMirror: Boolean = false,
     val locationPrereqStatus: com.malekplay.network.UltraSharePlatformCompatibility.WifiDirectPrerequisiteStatus =
         com.malekplay.network.UltraSharePlatformCompatibility.WifiDirectPrerequisiteStatus.READY,
@@ -3443,6 +3447,14 @@ private fun forgetApprovedSenderTarget(host: String) {
         )
     }
 
+    fun setMirrorQualityMode(mode: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode) {
+        _state.value = _state.value.copy(mirrorQualityMode = mode)
+    }
+
+    fun setMirrorQualityPreset(preset: com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset) {
+        _state.value = _state.value.copy(mirrorQualityPreset = preset)
+    }
+
     fun startHostScreenMirroring(resultCode: Int, data: android.content.Intent) {
         val current = _state.value
         val blockedReason =
@@ -3478,7 +3490,9 @@ private fun forgetApprovedSenderTarget(host: String) {
             resultCode = resultCode,
             data = data,
             enableAudio = effectiveAudioMode != com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE,
-            audioMode = effectiveAudioMode
+            audioMode = effectiveAudioMode,
+            qualityMode = current.mirrorQualityMode,
+            qualityPreset = current.mirrorQualityPreset
         )
     }
 
