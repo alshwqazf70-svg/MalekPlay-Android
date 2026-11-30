@@ -1698,6 +1698,12 @@ class UltraShareForegroundService : Service() {
                                     UltraShareScreenMirrorService.disconnectViewer(
                                         authenticatedPeerId, mirrorMsg.sessionId
                                     )
+                                UltraShareScreenMirrorProtocol.ViewerAction.CAPABILITIES ->
+                                    mirrorMsg.viewerCapabilities?.let { capabilities ->
+                                        UltraShareScreenMirrorService.updateViewerCapabilities(
+                                            authenticatedPeerId, mirrorMsg.sessionId, capabilities
+                                        )
+                                    }
                                 UltraShareScreenMirrorProtocol.ViewerAction.JOINED, null -> Unit
                             }
                         }
@@ -3664,7 +3670,8 @@ class UltraShareForegroundService : Service() {
             context: Context,
             hostAddress: String,
             sessionId: String,
-            action: UltraShareScreenMirrorProtocol.ViewerAction
+            action: UltraShareScreenMirrorProtocol.ViewerAction,
+            capabilities: UltraShareScreenMirrorPolicy.ViewerVideoCapabilities? = null
         ) {
             val localId = UltraShareScreenMirrorProtocol.canonicalId(
                 UltraShareDiscovery.localPeerId(context)
@@ -3693,7 +3700,8 @@ class UltraShareForegroundService : Service() {
                         sessionId = canonicalSession,
                         senderPeerId = localId,
                         revision = 1L,
-                        viewerAction = action
+                        viewerAction = action,
+                        viewerCapabilities = capabilities
                     )
                 )
             }.onFailure { failure ->
