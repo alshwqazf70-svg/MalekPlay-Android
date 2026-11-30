@@ -68,6 +68,8 @@ fun UltraShareSessionRoom(
     onLeaveRoom: () -> Unit,
     onToggleMirrorAudio: (Boolean) -> Unit = {},
     onSelectMirrorAudioMode: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode) -> Unit = {},
+    onSelectMirrorQualityMode: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode) -> Unit = {},
+    onSelectMirrorQualityPreset: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset) -> Unit = {},
     onStartScreenMirror: () -> Unit = {},
     onStopScreenMirror: () -> Unit = {},
     onJoinScreenMirror: () -> Unit = {},
@@ -251,6 +253,8 @@ fun UltraShareSessionRoom(
                 connected = connected,
                 onToggleMirrorAudio = onToggleMirrorAudio,
                 onSelectMirrorAudioMode = onSelectMirrorAudioMode,
+                onSelectMirrorQualityMode = onSelectMirrorQualityMode,
+                onSelectMirrorQualityPreset = onSelectMirrorQualityPreset,
                 onStartScreenMirror = onStartScreenMirror,
                 onStopScreenMirror = onStopScreenMirror,
                 onJoinScreenMirror = onJoinScreenMirror,
@@ -1001,6 +1005,8 @@ private fun GroupScreenMirrorCard(
     connected: Boolean,
     onToggleMirrorAudio: (Boolean) -> Unit,
     onSelectMirrorAudioMode: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorAudioMode) -> Unit,
+    onSelectMirrorQualityMode: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode) -> Unit,
+    onSelectMirrorQualityPreset: (com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset) -> Unit,
     onStartScreenMirror: () -> Unit,
     onStopScreenMirror: () -> Unit,
     onJoinScreenMirror: () -> Unit,
@@ -1185,6 +1191,85 @@ private fun GroupScreenMirrorCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        "جودة بث الشاشة",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val qualityModes = com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode.entries
+                        qualityModes.forEach { mode ->
+                            val selected = state.mirrorQualityMode == mode
+                            val label = if (mode == com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO) {
+                                "تلقائي"
+                            } else "يدوي"
+                            if (selected) {
+                                Button(
+                                    onClick = { onSelectMirrorQualityMode(mode) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MalekPlayColors.PurpleBright,
+                                        contentColor = Color(0xFF190F22)
+                                    )
+                                ) { Text(label, fontWeight = FontWeight.Bold) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSelectMirrorQualityMode(mode) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD7A0FF)),
+                                    border = BorderStroke(1.dp, Color(0xFF9A63C7))
+                                ) { Text(label) }
+                            }
+                        }
+                    }
+                    Text(
+                        if (state.mirrorQualityMode == com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO) {
+                            "التلقائي يبدأ بأقل جودة آمنة ويخفضها أكثر إذا كان أحد الأجهزة أضعف."
+                        } else {
+                            "اختر الجودة يدويًا؛ سيظل البث محدودًا بقدرة أضعف جهاز مشاهد."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (state.mirrorQualityMode == com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityMode.MANUAL) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.entries.forEach { preset ->
+                                val selected = state.mirrorQualityPreset == preset
+                                val label = when (preset) {
+                                    com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.LOW -> "منخفضة"
+                                    com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.MEDIUM -> "متوسطة"
+                                    com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH -> "عالية"
+                                    com.malekplay.network.UltraShareScreenMirrorPolicy.MirrorQualityPreset.ULTRA -> "فائقة"
+                                }
+                                if (selected) {
+                                    Button(
+                                        onClick = { onSelectMirrorQualityPreset(preset) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 3.dp, vertical = 8.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MalekPlayColors.PurpleBright,
+                                            contentColor = Color(0xFF190F22)
+                                        )
+                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onSelectMirrorQualityPreset(preset) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 3.dp, vertical = 8.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD7A0FF)),
+                                        border = BorderStroke(1.dp, Color(0xFF9A63C7))
+                                    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                            }
+                        }
+                    }
                     Text(
                         "وضع الصوت أثناء مشاركة الشاشة",
                         color = MaterialTheme.colorScheme.onSurface,
