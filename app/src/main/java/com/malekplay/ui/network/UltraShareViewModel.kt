@@ -3597,12 +3597,19 @@ private fun forgetApprovedSenderTarget(host: String) {
             currentUiState.incomingMirrorOffer != null ||
             currentUiState.watchingMirrorSession != null
         val p2pSession = wifiDirectSession
-        if (p2pSession != null && roomMustOutliveUi) {
+        if (p2pSession != null &&
+            (roomMustOutliveUi || p2pSession.isStopping || p2pSession.cleanupFailed)
+        ) {
             // The foreground service owns the live room after navigation leaves.
-            // Detach callbacks that capture this ViewModel, but keep the session
-            // registered process-wide so notification stop can still remove P2P.
+            // Also retain a session while asynchronous removal is pending or failed;
+            // closing it here would cancel the cleanup callback and orphan the P2P group.
             p2pSession.detachUiCallbacks()
-            UltraShareDiagnostics.event("WIFI_DIRECT", "SESSION_RETAINED_FOR_BACKGROUND_ROOM")
+            UltraShareDiagnostics.event(
+                "WIFI_DIRECT",
+                if (p2pSession.isStopping) "SESSION_RETAINED_DURING_SHUTDOWN"
+                else if (p2pSession.cleanupFailed) "SESSION_RETAINED_AFTER_UNCONFIRMED_SHUTDOWN"
+                else "SESSION_RETAINED_FOR_BACKGROUND_ROOM"
+            )
         } else {
             p2pSession?.close()
         }
