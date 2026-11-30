@@ -105,6 +105,7 @@ fun ScreenMirrorViewerModal(
             onVideoFrameReceived = { activeClientRef?.notifyVideoFrameReceived() },
             onFrameDecoded = { rendered -> activeClientRef?.notifyFrameDecoded(rendered) },
             onFirstFrameRendered = { activeClientRef?.notifyFirstFrameRendered() },
+            onVideoOutputProgress = { activeClientRef?.notifyVideoOutputProgress() },
             onSurfaceOrDecoderReset = { activeClientRef?.notifySurfaceOrDecoderReset() }
         )
     }
@@ -133,7 +134,8 @@ fun ScreenMirrorViewerModal(
                     sessionId = offer.sessionId,
                     action = UltraShareScreenMirrorProtocol.ViewerAction.REQUEST_IDR
                 )
-            }
+            },
+            onDecoderRecovery = { decoder.reinitializeForRetry() }
         ).also { activeClientRef = it }
     }
 

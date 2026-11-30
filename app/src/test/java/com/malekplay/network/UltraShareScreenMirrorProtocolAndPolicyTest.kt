@@ -636,6 +636,35 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
     }
 
     @Test
+    fun streamStallWatchdogDetectsDecoderOutputFreezeEvenWhenPacketsContinue() {
+        val tracker = MirrorViewerPlaybackTracker()
+        tracker.onConnectedToSource(1_000L)
+        tracker.onFirstFrameRendered(2_000L)
+
+        // Incoming video packets continue, but the decoder produces no output.
+        tracker.onVideoFrameReceived(5_000L)
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(5_500L)
+        )
+        tracker.onVideoFrameReceived(6_000L)
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(8_000L)
+        )
+        tracker.onVideoFrameReceived(8_000L)
+        tracker.onVideoOutputProgress(8_100L)
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(11_499L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(11_500L)
+        )
+    }
+
+    @Test
     fun streamStallWatchdogDoesNotTriggerBeforeFirstRenderedFrameOrAfterDecoderFailure() {
         val tracker = MirrorViewerPlaybackTracker()
         tracker.onConnectedToSource(1_000L)

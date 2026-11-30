@@ -488,6 +488,8 @@ internal class MirrorViewerPlaybackTracker(
         private set
     var lastVideoFrameAtMs: Long = 0L
         private set
+    var lastVideoOutputAtMs: Long = 0L
+        private set
     private var protectedScreenActive: Boolean = false
     var decoderError: String? = null
         private set
@@ -506,11 +508,13 @@ internal class MirrorViewerPlaybackTracker(
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         lastVideoFrameAtMs = nowMs
+        lastVideoOutputAtMs = nowMs
     }
 
     fun onProtectedScreenStateChanged(active: Boolean, nowMs: Long) {
         protectedScreenActive = active
         lastVideoFrameAtMs = nowMs
+        lastVideoOutputAtMs = nowMs
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
     }
@@ -527,10 +531,19 @@ internal class MirrorViewerPlaybackTracker(
             // Once streaming, packet arrival is the liveness signal used by the
             // post-first-frame watchdog. Keep the initial-frame retry policy separate.
             lastVideoFrameAtMs = nowMs
-            keyframeRetryCount = 0
-            lastKeyframeRequestMs = nowMs
         } else if (stage < MirrorViewerStage.FRAME_RECEIVED) {
             stage = MirrorViewerStage.FRAME_RECEIVED
+        }
+    }
+
+    fun onVideoOutputProgress(nowMs: Long = System.nanoTime() / 1_000_000L) {
+        if (!firstFrameRendered || protectedScreenActive) return
+        lastVideoOutputAtMs = nowMs
+        val inputIsLive = lastVideoFrameAtMs > 0L &&
+            (nowMs - lastVideoFrameAtMs).coerceAtLeast(0L) < STREAM_STALL_TIMEOUT_MS
+        if (inputIsLive) {
+            keyframeRetryCount = 0
+            lastKeyframeRequestMs = nowMs
         }
     }
 
@@ -546,6 +559,7 @@ internal class MirrorViewerPlaybackTracker(
         stage = MirrorViewerStage.FIRST_FRAME_RENDERED
         decoderError = null
         lastVideoFrameAtMs = nowMs
+        lastVideoOutputAtMs = nowMs
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         return !wasRendered
@@ -562,6 +576,7 @@ internal class MirrorViewerPlaybackTracker(
         }
         waitingSinceMs = nowMs
         lastVideoFrameAtMs = nowMs
+        lastVideoOutputAtMs = nowMs
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         return true
@@ -576,9 +591,10 @@ internal class MirrorViewerPlaybackTracker(
         if (!firstFrameRendered || protectedScreenActive || decoderError != null || lastVideoFrameAtMs <= 0L) {
             return WatchdogAction.NONE
         }
-        if ((nowMs - lastVideoFrameAtMs).coerceAtLeast(0L) < stallTimeoutMs) {
-            return WatchdogAction.NONE
-        }
+        val inputStalled = (nowMs - lastVideoFrameAtMs).coerceAtLeast(0L) >= stallTimeoutMs
+        val outputStalled = lastVideoOutputAtMs <= 0L ||
+            (nowMs - lastVideoOutputAtMs).coerceAtLeast(0L) >= stallTimeoutMs
+        if (!inputStalled && !outputStalled) return WatchdogAction.NONE
         if ((nowMs - lastKeyframeRequestMs).coerceAtLeast(0L) < retryIntervalMs) {
             return WatchdogAction.NONE
         }
@@ -1732,6 +1748,7 @@ internal class AndroidScreenMirrorDecoder(
     private val onVideoFrameReceived: () -> Unit = {},
     private val onFrameDecoded: (renderedToSurface: Boolean) -> Unit = {},
     private val onFirstFrameRendered: () -> Unit = {},
+    private val onVideoOutputProgress: () -> Unit = {},
     private val onSurfaceOrDecoderReset: () -> Unit = {}
 ) {
     private val lock = Any()
@@ -1753,6 +1770,7 @@ internal class AndroidScreenMirrorDecoder(
     private var consecutiveVideoDecodeFailures = 0
     private val sequenceTracker = VideoStreamSequenceTracker()
     private val droppedInputFrames = AtomicLong(0L)
+    private val lastOutputProgressCallbackNs = AtomicLong(0L)
 
     private var audioDecoder: MediaCodec? = null
     private var audioTrack: AudioTrack? = null
@@ -2113,6 +2131,15 @@ internal class AndroidScreenMirrorDecoder(
                             val shouldRender = renderToSurface && outputSize > 0
                             codec.releaseOutputBuffer(outIdx, shouldRender)
                             drained++
+                            if (outputSize > 0) {
+                                val nowNs = System.nanoTime()
+                                val previousNs = lastOutputProgressCallbackNs.get()
+                                if ((previousNs == 0L || nowNs - previousNs >= 500_000_000L) &&
+                                    lastOutputProgressCallbackNs.compareAndSet(previousNs, nowNs)
+                                ) {
+                                    onVideoOutputProgress()
+                                }
+                            }
                             // This callback only advances the pre-first-frame diagnostic stage.
                             // Once the first Surface render is confirmed, avoid per-frame StateFlow work.
                             if (outputSize > 0 && !notifiedFirstFrameForCurrentDecoder) {

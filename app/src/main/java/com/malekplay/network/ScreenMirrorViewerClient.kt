@@ -37,6 +37,7 @@ class ScreenMirrorViewerClient internal constructor(
     streamKey: ByteArray,
     private val frameSink: (UltraShareScreenMirrorProtocol.MediaFrame) -> Unit,
     private val onRequestKeyframe: () -> Unit = {},
+    private val onDecoderRecovery: (() -> Unit)? = null,
     private val allowLoopbackForTest: Boolean = false,
     private val maxReconnectAttempts: Int = 8
 ) : Closeable {
@@ -96,6 +97,12 @@ class ScreenMirrorViewerClient internal constructor(
         synchronized(playbackLock) {
             playbackTracker.onFrameDecoded(renderedToSurface)
             syncStageLocked()
+        }
+    }
+
+    fun notifyVideoOutputProgress() {
+        synchronized(playbackLock) {
+            playbackTracker.onVideoOutputProgress(monotonicNowMs())
         }
     }
 
@@ -257,6 +264,10 @@ class ScreenMirrorViewerClient internal constructor(
                                             phase = ConnectionPhase.RECONNECTING,
                                             errorMessage = "توقف تحديث إطارات الفيديو؛ جارٍ استعادة البث."
                                         )
+                                        runCatching {
+                                            if (onDecoderRecovery != null) onDecoderRecovery.invoke()
+                                            else onRequestKeyframe()
+                                        }
                                         runCatching { socket.close() }
                                         break
                                     }
