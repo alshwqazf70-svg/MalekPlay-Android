@@ -663,23 +663,17 @@ class UltraShareViewModel @Inject constructor(
         session: UltraShareWifiDirect.Session,
         onComplete: (Boolean) -> Unit
     ) {
-        // Retire credentials immediately; discovery and group-removal callbacks are
-        // asynchronous and must not republish a QR for the group being removed.
-        session.invalidateGroupCredentials()
-        session.stopInvitationDiscoveryChecked { discoveryStopped ->
-            if (!discoveryStopped) {
-                // A stale DNS-SD request must not prevent us from attempting to
-                // remove the actual P2P group and activate a usable LAN fallback.
-                UltraShareDiagnostics.event("WIFI_DIRECT", "DISCOVERY_CLEANUP_FAILED_CONTINUING_GROUP_REMOVAL")
+        // Session owns the serialized stop sequence. UI stop, notification stop,
+        // and fallback cleanup may arrive together; they must join one operation.
+        session.stopAndClose { removed ->
+            if (!removed) {
+                UltraShareDiagnostics.event(
+                    "WIFI_DIRECT",
+                    "ROOM_SHUTDOWN_GROUP_REMOVAL_UNCONFIRMED"
+                )
             }
-            session.stopInvitationAdvertisementChecked { advertisementStopped ->
-                if (!advertisementStopped) {
-                    UltraShareDiagnostics.event("WIFI_DIRECT", "ADVERTISEMENT_CLEANUP_FAILED_CONTINUING_GROUP_REMOVAL")
-                }
-                // Group removal is the safety boundary: only its confirmed result
-                // decides whether another Wi-Fi transport may be started.
-                session.removeGroup(onComplete)
-            }
+            if (wifiDirectSession === session && removed) wifiDirectSession = null
+            onComplete(removed)
         }
     }
 
@@ -1193,6 +1187,11 @@ private fun forgetApprovedSenderTarget(host: String) {
 
     fun stopHotspot() {
         UltraShareForegroundService.stopHotspot(context)
+    }
+
+    /** Explicitly ends the entire paired room on either the creator or joining device. */
+    fun stopRoom() {
+        stopReceiving()
     }
 
     fun stopReceiving() {
@@ -2146,6 +2145,7 @@ private fun forgetApprovedSenderTarget(host: String) {
 
 
     private fun ensureWifiDirectSession(): UltraShareWifiDirect.Session {
+        if (wifiDirectSession?.isClosed == true) wifiDirectSession = null
         return wifiDirectSession ?: UltraShareWifiDirect.open(
             context = context,
             onPeers = { peers ->
