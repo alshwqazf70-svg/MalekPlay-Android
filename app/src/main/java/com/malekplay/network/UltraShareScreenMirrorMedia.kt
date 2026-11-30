@@ -486,6 +486,8 @@ internal class MirrorViewerPlaybackTracker(
         private set
     var keyframeRetryCount: Int = 0
         private set
+    var lastVideoFrameAtMs: Long = 0L
+        private set
     var decoderError: String? = null
         private set
 
@@ -502,6 +504,7 @@ internal class MirrorViewerPlaybackTracker(
         waitingSinceMs = nowMs
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
+        lastVideoFrameAtMs = nowMs
     }
 
     fun onVideoConfigReceived() {
@@ -511,8 +514,14 @@ internal class MirrorViewerPlaybackTracker(
         }
     }
 
-    fun onVideoFrameReceived() {
-        if (!firstFrameRendered && stage < MirrorViewerStage.FRAME_RECEIVED) {
+    fun onVideoFrameReceived(nowMs: Long = System.nanoTime() / 1_000_000L) {
+        if (firstFrameRendered) {
+            // Once streaming, packet arrival is the liveness signal used by the
+            // post-first-frame watchdog. Keep the initial-frame retry policy separate.
+            lastVideoFrameAtMs = nowMs
+            keyframeRetryCount = 0
+            lastKeyframeRequestMs = nowMs
+        } else if (stage < MirrorViewerStage.FRAME_RECEIVED) {
             stage = MirrorViewerStage.FRAME_RECEIVED
         }
     }
@@ -528,6 +537,8 @@ internal class MirrorViewerPlaybackTracker(
         firstFrameRendered = true
         stage = MirrorViewerStage.FIRST_FRAME_RENDERED
         decoderError = null
+        if (lastVideoFrameAtMs <= 0L) lastVideoFrameAtMs = System.nanoTime() / 1_000_000L
+        keyframeRetryCount = 0
         return !wasRendered
     }
 
@@ -541,9 +552,31 @@ internal class MirrorViewerPlaybackTracker(
             stage
         }
         waitingSinceMs = nowMs
+        lastVideoFrameAtMs = nowMs
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         return true
+    }
+
+    fun evaluateStreamStallWatchdog(
+        nowMs: Long,
+        stallTimeoutMs: Long = STREAM_STALL_TIMEOUT_MS,
+        retryIntervalMs: Long = STREAM_STALL_RETRY_INTERVAL_MS,
+        maxRetries: Int = STREAM_STALL_MAX_RETRIES
+    ): WatchdogAction {
+        if (!firstFrameRendered || decoderError != null || lastVideoFrameAtMs <= 0L) {
+            return WatchdogAction.NONE
+        }
+        if ((nowMs - lastVideoFrameAtMs).coerceAtLeast(0L) < stallTimeoutMs) {
+            return WatchdogAction.NONE
+        }
+        if ((nowMs - lastKeyframeRequestMs).coerceAtLeast(0L) < retryIntervalMs) {
+            return WatchdogAction.NONE
+        }
+        if (keyframeRetryCount >= maxRetries) return WatchdogAction.RECONNECT
+        keyframeRetryCount++
+        lastKeyframeRequestMs = nowMs
+        return WatchdogAction.REQUEST_KEYFRAME
     }
 
     fun onDecoderFailure(message: String) {
@@ -554,7 +587,8 @@ internal class MirrorViewerPlaybackTracker(
     enum class WatchdogAction {
         NONE,
         REQUEST_KEYFRAME,
-        TIMED_OUT
+        TIMED_OUT,
+        RECONNECT
     }
 
     fun evaluateFirstFrameWatchdog(
@@ -584,6 +618,9 @@ internal class MirrorViewerPlaybackTracker(
         const val FIRST_FRAME_RETRY_INTERVAL_MS = 2_500L
         const val FIRST_FRAME_TOTAL_TIMEOUT_MS = 15_000L
         const val FIRST_FRAME_MAX_RETRIES = 5
+        const val STREAM_STALL_TIMEOUT_MS = 3_500L
+        const val STREAM_STALL_RETRY_INTERVAL_MS = 2_500L
+        const val STREAM_STALL_MAX_RETRIES = 3
     }
 }
 
