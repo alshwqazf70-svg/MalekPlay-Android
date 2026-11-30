@@ -466,7 +466,7 @@ class UltraShareForegroundService : Service() {
                 serviceScope.launch(Dispatchers.IO) {
                     closeMeshRoom()
                     hostsToDisconnect.forEach(::disconnectApprovedPeer)
-                    val p2pCleaned = withTimeoutOrNull(8_000L) { p2pCleanup.await() } ?: false
+                    val p2pCleaned = withTimeoutOrNull(20_000L) { p2pCleanup.await() } ?: false
                     if (!p2pCleaned) {
                         UltraShareDiagnostics.event("WIFI_DIRECT", "NOTIFICATION_STOP_P2P_CLEANUP_UNCONFIRMED")
                     }
@@ -537,7 +537,7 @@ class UltraShareForegroundService : Service() {
                 UltraShareWifiDirect.stopActiveSession { cleaned -> p2pCleanup.complete(cleaned) }
                 serviceScope.launch(Dispatchers.IO) {
                     hostsToDisconnect.forEach(::disconnectApprovedPeer)
-                    val p2pCleaned = withTimeoutOrNull(8_000L) { p2pCleanup.await() } ?: false
+                    val p2pCleaned = withTimeoutOrNull(20_000L) { p2pCleanup.await() } ?: false
                     if (!p2pCleaned) {
                         UltraShareDiagnostics.event("WIFI_DIRECT", "NOTIFICATION_CANCEL_P2P_CLEANUP_UNCONFIRMED")
                     }
