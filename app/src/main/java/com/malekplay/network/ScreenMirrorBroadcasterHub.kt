@@ -91,8 +91,17 @@ class ScreenMirrorBroadcasterHub internal constructor(
         val queue = ArrayDeque<QueuedFrame>()
         var queuedBytes = 0
         var awaitingKeyframe = true
+        private var lastKeyframeRequestNs = 0L
         val closedFlag = AtomicBoolean(false)
         @Volatile var writerJob: Job? = null
+
+        private fun requestKeyframeIfNeededLocked() {
+            val nowNs = System.nanoTime()
+            if (lastKeyframeRequestNs == 0L || nowNs - lastKeyframeRequestNs >= KEYFRAME_REQUEST_COOLDOWN_NS) {
+                lastKeyframeRequestNs = nowNs
+                onKeyframeRequested()
+            }
+        }
 
         fun enqueue(frame: QueuedFrame, isConfig: Boolean) {
             if (closedFlag.get()) return
@@ -104,6 +113,7 @@ class ScreenMirrorBroadcasterHub internal constructor(
             }
             synchronized(queueLock) {
                 if (closedFlag.get()) return
+                var videoDependencyLost = false
                 val isVideoIdr = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR
                 val isVideoDelta = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
 
@@ -122,6 +132,7 @@ class ScreenMirrorBroadcasterHub internal constructor(
 
                 if (awaitingKeyframe && isVideoDelta) {
                     droppedFramesCounter.incrementAndGet()
+                    requestKeyframeIfNeededLocked()
                     return
                 }
                 if (isVideoIdr) {
@@ -137,6 +148,7 @@ class ScreenMirrorBroadcasterHub internal constructor(
                         }
                     }
                     awaitingKeyframe = false
+                    lastKeyframeRequestNs = 0L
                 }
 
                 // Backpressure: evict oldest non-config frames if count or byte cap is reached.
@@ -149,18 +161,26 @@ class ScreenMirrorBroadcasterHub internal constructor(
                     if (dropped.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                         dropped.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
                     ) {
-                        awaitingKeyframe = true
+                        // A newly enqueued IDR is itself a valid recovery point; evicting
+                        // stale queued video before it must not invalidate that IDR.
+                        if (!isVideoIdr) {
+                            awaitingKeyframe = true
+                            videoDependencyLost = true
+                        }
                     }
                 }
 
+                if (videoDependencyLost) requestKeyframeIfNeededLocked()
                 if (awaitingKeyframe && isVideoDelta) {
+                    droppedFramesCounter.incrementAndGet()
+                    requestKeyframeIfNeededLocked()
                     return
                 }
                 if (!isConfig && (queue.size >= maxQueuedFramesPerViewer || queuedBytes + frame.payload.size > maxQueuedBytesPerViewer)) {
                     droppedFramesCounter.incrementAndGet()
                     if (isVideoIdr || isVideoDelta) {
                         awaitingKeyframe = true
-                        onKeyframeRequested()
+                        requestKeyframeIfNeededLocked()
                     }
                     return
                 }
@@ -516,5 +536,6 @@ class ScreenMirrorBroadcasterHub internal constructor(
         const val STREAM_WRITE_TIMEOUT_MS = 10_000
         const val DEFAULT_MAX_QUEUED_FRAMES = 16
         const val DEFAULT_MAX_QUEUED_BYTES = 2 * 1024 * 1024
+        private const val KEYFRAME_REQUEST_COOLDOWN_NS = 750_000_000L
     }
 }
