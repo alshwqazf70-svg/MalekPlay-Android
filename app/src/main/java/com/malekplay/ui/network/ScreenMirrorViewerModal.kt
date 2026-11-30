@@ -65,6 +65,7 @@ import com.malekplay.network.ScreenMirrorViewerClient
 import com.malekplay.network.UltraShareDiscovery
 import com.malekplay.network.UltraShareForegroundService
 import com.malekplay.network.UltraShareScreenMirrorProtocol
+import com.malekplay.network.detectViewerVideoCapabilities
 
 @Composable
 fun ScreenMirrorViewerModal(
@@ -141,6 +142,15 @@ fun ScreenMirrorViewerModal(
         if (existingSurface != null && existingSurface.isValid) {
             decoder.attachSurface(existingSurface)
         }
+        // Report the local H.264 decoder ceiling over the existing authenticated MPC2
+        // channel. Legacy hosts ignore this optional action and continue with AUTO-low.
+        UltraShareForegroundService.sendMirrorViewerAction(
+            context = context,
+            hostAddress = offer.hostAddress,
+            sessionId = offer.sessionId,
+            action = UltraShareScreenMirrorProtocol.ViewerAction.CAPABILITIES,
+            capabilities = detectViewerVideoCapabilities(context)
+        )
         viewerClient.start()
         onDispose {
             viewerClient.close()
