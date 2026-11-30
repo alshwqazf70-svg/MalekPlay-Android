@@ -45,6 +45,7 @@ object UltraShareWifiDirect {
         @Volatile private var channel: WifiP2pManager.Channel = initialChannel
         @Volatile private var closed = false
         private var shutdownInProgress = false
+        private var shutdownFailed = false
         private val shutdownCallbacks = mutableListOf<(Boolean) -> Unit>()
         val isClosed: Boolean get() = closed
         private var localInvitationService: WifiP2pDnsSdServiceInfo? = null
@@ -1069,6 +1070,10 @@ object UltraShareWifiDirect {
         @SuppressLint("MissingPermission")
         fun createGroup(onCreated: () -> Unit = {}) {
             check(!closed) { "جلسة Wi-Fi Direct غير نشطة." }
+            if (shutdownFailed) {
+                reportError("لم يؤكد Android إزالة مجموعة Wi-Fi Direct السابقة؛ اضغط إيقاف الغرفة لإعادة محاولة التنظيف قبل إنشاء مجموعة جديدة.")
+                return
+            }
             if (!UltraSharePlatformCompatibility.canCreateWifiDirectGroup(Build.VERSION.SDK_INT)) {
                 reportError("هذا الإصدار من Android لا يدعم إنشاء مجموعة Wi-Fi Direct.")
                 return
@@ -1361,6 +1366,7 @@ object UltraShareWifiDirect {
             shutdownCallbacks += onComplete
             if (shutdownInProgress) return
             shutdownInProgress = true
+            shutdownFailed = false
             connectionInProgress = false
             connectionAttemptToken++
             connectionInfoRequestToken++
@@ -1377,6 +1383,7 @@ object UltraShareWifiDirect {
             cancelOwnerPeerConfirmation()
             val finish: (Boolean) -> Unit = { removed ->
                 shutdownInProgress = false
+                shutdownFailed = !removed
                 val callbacks = shutdownCallbacks.toList()
                 shutdownCallbacks.clear()
                 if (removed) close()
@@ -1460,6 +1467,10 @@ object UltraShareWifiDirect {
         @SuppressLint("MissingPermission")
         fun connect(deviceAddress: String, preferThisDeviceAsGroupOwner: Boolean) {
             check(!closed) { "جلسة Wi-Fi Direct غير نشطة." }
+            if (shutdownFailed) {
+                reportError("لم يؤكد Android إزالة مجموعة Wi-Fi Direct السابقة؛ أوقف الغرفة وأعد محاولة التنظيف قبل الانضمام.")
+                return
+            }
             if (peerDiscoveryActive) {
                 // Serialize discovery shutdown before the connect request; some OEMs
                 // reject a connection if peer discovery is still marked active.
