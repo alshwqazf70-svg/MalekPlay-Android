@@ -170,6 +170,9 @@ class UltraShareScreenMirrorService : Service() {
             statusMessage = "جارٍ تهيئة بث الشاشة الجماعية…"
         )
         try {
+            // Capability reports are scoped to one mirror session; never carry
+            // decoder limits from a previous room into a newly created stream.
+            viewerCapabilities.clear()
             val hostPeerId = UltraShareScreenMirrorProtocol.canonicalId(
                 UltraShareDiscovery.localPeerId(this)
             ) ?: error("تعذر تحديد هوية الجهاز للبث الجماعي.")
