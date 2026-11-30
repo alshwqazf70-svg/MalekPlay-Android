@@ -3,8 +3,10 @@ package com.malekplay.ui.components
 import android.Manifest
 import android.app.Activity
 import android.app.RecoverableSecurityException
-import android.content.pm.PackageManager
+import android.content.ContentResolver
 import android.content.IntentSender
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
@@ -33,34 +35,97 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.malekplay.domain.model.MediaItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class DeleteAttempt {
+    DELETED,
+    FAILED,
+    APPROVAL_DENIED
+}
+
+internal fun distinctMediaStoreDeleteUriStrings(values: Iterable<String>): List<String> =
+    LinkedHashSet(values).toList()
+
+internal fun isMediaStoreDeleteUriString(value: String): Boolean {
+    val parsed = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    return parsed.scheme.equals("content", ignoreCase = true) &&
+        parsed.rawAuthority == "media" &&
+        parsed.path?.startsWith("/") == true
+}
+
+private suspend fun mediaStoreItemExists(
+    resolver: ContentResolver,
+    uri: Uri
+): Boolean = withContext(Dispatchers.IO) {
+    // A null cursor is treated as an unverifiable result, never as proof of deletion.
+    resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+        ?.use { it.moveToFirst() } ?: true
+}
 
 @SuppressLint("NewApi")
-private fun recoverableDeleteIntentSender(exception: RecoverableSecurityException): IntentSender =
-    exception.userAction.actionIntent.intentSender
+private suspend fun deleteMediaStoreItemBeforeAndroid11(
+    resolver: ContentResolver,
+    uri: Uri,
+    requestApproval: suspend (IntentSender) -> Boolean
+): DeleteAttempt {
+    try {
+        val deletedRows = withContext(Dispatchers.IO) {
+            resolver.delete(uri, null, null)
+        }
+        if (deletedRows > 0) return DeleteAttempt.DELETED
+        return if (mediaStoreItemExists(resolver, uri)) {
+            DeleteAttempt.FAILED
+        } else {
+            DeleteAttempt.DELETED
+        }
+    } catch (security: SecurityException) {
+        val recoverable = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            security as? RecoverableSecurityException
+        } else {
+            null
+        } ?: return DeleteAttempt.FAILED
+
+        if (!requestApproval(recoverable.userAction.actionIntent.intentSender)) {
+            return DeleteAttempt.APPROVAL_DENIED
+        }
+
+        val retriedRows = withContext(Dispatchers.IO) {
+            resolver.delete(uri, null, null)
+        }
+        if (retriedRows > 0) return DeleteAttempt.DELETED
+        return if (mediaStoreItemExists(resolver, uri)) {
+            DeleteAttempt.FAILED
+        } else {
+            DeleteAttempt.DELETED
+        }
+    }
+}
 
 /**
  * Shared bulk-delete action for every library surface.
  *
- * Android 11+ supports one system confirmation for a MediaStore batch.
- * Android 10 exposes recoverable approval per protected URI, so process the
- * selection sequentially and retry only the URI whose approval was granted.
+ * Android 11+ receives one platform batch-delete request. Android 10 does not
+ * expose a batch-consent API for MediaStore: protected items require their own
+ * RecoverableSecurityException approval. If the user declines, the remaining
+ * batch is left untouched instead of showing a chain of further dialogs.
  */
 @Composable
 fun MediaBulkDeleteBar(
     mediaItems: List<MediaItem>,
     onDeleted: () -> Unit,
     onClearSelection: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRemoveDeleted: (Set<Uri>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
     var showConfirmation by remember { mutableStateOf(false) }
+    var isDeleting by remember { mutableStateOf(false) }
     var pendingApproval by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var pendingPermission by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 
@@ -68,7 +133,9 @@ fun MediaBulkDeleteBar(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         pendingApproval?.let { deferred ->
-            if (!deferred.isCompleted) deferred.complete(result.resultCode == Activity.RESULT_OK)
+            if (!deferred.isCompleted) {
+                deferred.complete(result.resultCode == Activity.RESULT_OK)
+            }
         }
         pendingApproval = null
     }
@@ -76,20 +143,18 @@ fun MediaBulkDeleteBar(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            pendingPermission?.let { deferred ->
-                if (!deferred.isCompleted) deferred.complete(granted)
-            }
-            pendingPermission = null
-        } else {
-            pendingPermission?.let { deferred ->
-                if (!deferred.isCompleted) deferred.complete(false)
-            }
-            pendingPermission = null
+        pendingPermission?.let { deferred ->
+            if (!deferred.isCompleted) deferred.complete(granted)
         }
+        pendingPermission = null
     }
 
     if (mediaItems.isEmpty()) return
+
+    val uniqueUriStrings = remember(mediaItems) {
+        distinctMediaStoreDeleteUriStrings(mediaItems.map { it.uri.toString() })
+    }
+    val selectedCount = uniqueUriStrings.size
 
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
@@ -102,129 +167,216 @@ fun MediaBulkDeleteBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "${mediaItems.size} ملف محدد",
+                text = "$selectedCount ملف محدد",
                 modifier = Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 style = MaterialTheme.typography.titleSmall
             )
-            TextButton(onClick = onClearSelection) { Text("إلغاء") }
-            TextButton(onClick = { showConfirmation = true }) {
-                Text("حذف المحدد", color = MaterialTheme.colorScheme.error)
+            TextButton(
+                enabled = !isDeleting,
+                onClick = onClearSelection
+            ) { Text("إلغاء") }
+            TextButton(
+                enabled = !isDeleting,
+                onClick = { showConfirmation = true }
+            ) {
+                Text(
+                    if (isDeleting) "جارٍ الحذف..." else "حذف المحدد",
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
 
     if (showConfirmation) {
         AlertDialog(
-            onDismissRequest = { showConfirmation = false },
+            onDismissRequest = { if (!isDeleting) showConfirmation = false },
             title = { Text("حذف الملفات المحددة؟") },
             text = {
-                Text("سيطلب Android الموافقة اللازمة لحذف ${mediaItems.size} ملف. في Android 10 قد تظهر موافقة منفصلة لبعض الملفات المحمية.")
+                Text(
+                    "سيطلب Android الموافقة اللازمة لحذف $selectedCount ملف. " +
+                        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                            "في Android 10 قد تظهر موافقة منفصلة لكل ملف محمي، وإذا رفضت إحدى الموافقات سيتوقف باقي الحذف."
+                        } else {
+                            "في Android 11 فأحدث يرسل التطبيق طلب موافقة جماعياً واحداً."
+                        }
+                )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showConfirmation = false
-                    val uris = mediaItems.map { it.uri }.distinct()
-                    if (uris.size != mediaItems.size || uris.any { it.scheme != "content" || it.authority != "media" }) {
-                        Toast.makeText(context, "تعذر الحذف: بعض العناصر ليست ملفات MediaStore", Toast.LENGTH_LONG).show()
-                    } else {
-                        scope.launch {
-                            var deletedCount = 0
-                            var failedCount = 0
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    val request = MediaStore.createDeleteRequest(resolver, uris)
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        showConfirmation = false
+                        val invalidUris = uniqueUriStrings.filterNot(::isMediaStoreDeleteUriString)
+                        if (invalidUris.isNotEmpty() || uniqueUriStrings.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                "تعذر الحذف: توجد عناصر ليست ملفات MediaStore صالحة",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val uris = uniqueUriStrings.map(Uri::parse)
+                            isDeleting = true
+                            scope.launch {
+                                val deletedUris = LinkedHashSet<Uri>()
+                                val failedUris = LinkedHashSet<Uri>()
+                                var approvalDenied = false
+
+                                suspend fun awaitApproval(sender: IntentSender): Boolean {
                                     val deferred = CompletableDeferred<Boolean>()
                                     pendingApproval = deferred
-                                    approvalLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                                    val approved = deferred.await()
-                                    if (approved) {
-                                        val remaining = withContext(Dispatchers.IO) {
-                                            uris.count { uri ->
-                                                resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use {
-                                                    it.moveToFirst()
-                                                } ?: false
-                                            }
-                                        }
-                                        deletedCount = uris.size - remaining
-                                        failedCount = remaining
-                                    } else {
-                                        failedCount = uris.size
-                                    }
-                                } else {
-                                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-                                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        val permissionResult = CompletableDeferred<Boolean>()
-                                        pendingPermission = permissionResult
-                                        permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                        if (!permissionResult.await()) {
-                                            failedCount = uris.size
-                                        }
-                                    }
-
-                                    if (failedCount == 0) {
-                                        for (uri in uris) {
-                                            var itemDeleted = false
-                                            try {
-                                                try {
-                                                    withContext(Dispatchers.IO) { resolver.delete(uri, null, null) }
-                                                } catch (security: SecurityException) {
-                                                    val recoverable = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                                                        security as? RecoverableSecurityException
-                                                    } else null
-                                                    if (recoverable == null) throw security
-
-                                                    val deferred = CompletableDeferred<Boolean>()
-                                                    pendingApproval = deferred
-                                                    approvalLauncher.launch(
-                                                        IntentSenderRequest.Builder(
-                                                            recoverableDeleteIntentSender(recoverable)
-                                                        ).build()
-                                                    )
-                                                    if (!deferred.await()) throw SecurityException("رفض المستخدم حذف هذا الملف")
-                                                    // Retry only this URI after its own approval; never restart the batch.
-                                                    withContext(Dispatchers.IO) { resolver.delete(uri, null, null) }
-                                                }
-                                                itemDeleted = withContext(Dispatchers.IO) {
-                                                    resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use {
-                                                        !it.moveToFirst()
-                                                    } ?: false
-                                                }
-                                            } catch (_: Exception) {
-                                                itemDeleted = false
-                                            }
-                                            if (itemDeleted) deletedCount++ else failedCount++
-                                        }
+                                    return try {
+                                        approvalLauncher.launch(
+                                            IntentSenderRequest.Builder(sender).build()
+                                        )
+                                        deferred.await()
+                                    } finally {
+                                        if (pendingApproval === deferred) pendingApproval = null
                                     }
                                 }
-                            } catch (error: Exception) {
-                                failedCount = (uris.size - deletedCount).coerceAtLeast(0)
-                                Toast.makeText(context, error.localizedMessage ?: "تعذر إكمال الحذف", Toast.LENGTH_LONG).show()
-                            } finally {
-                                pendingApproval = null
-                                pendingPermission = null
-                            }
 
-                            if (deletedCount > 0) onDeleted()
-                            if (failedCount == 0 && deletedCount > 0) {
-                                Toast.makeText(context, "تم حذف جميع الملفات المحددة ($deletedCount)", Toast.LENGTH_LONG).show()
-                                onClearSelection()
-                            } else if (deletedCount > 0) {
-                                Toast.makeText(context, "تم حذف $deletedCount ملف، وتعذر حذف $failedCount ملف. بقيت الملفات غير المحذوفة محددة.", Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(context, "لم يُحذف أي ملف. بقيت العناصر محددة لتتمكن من إعادة المحاولة.", Toast.LENGTH_LONG).show()
+                                try {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        val request = withContext(Dispatchers.IO) {
+                                            MediaStore.createDeleteRequest(resolver, uris)
+                                        }
+                                        if (awaitApproval(request.intentSender)) {
+                                            for (uri in uris) {
+                                                try {
+                                                    if (mediaStoreItemExists(resolver, uri)) {
+                                                        failedUris.add(uri)
+                                                    } else {
+                                                        deletedUris.add(uri)
+                                                    }
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Exception) {
+                                                    failedUris.add(uri)
+                                                }
+                                            }
+                                        } else {
+                                            failedUris.addAll(uris)
+                                            approvalDenied = true
+                                        }
+                                    } else {
+                                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                            ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            val permissionResult = CompletableDeferred<Boolean>()
+                                            pendingPermission = permissionResult
+                                            try {
+                                                permissionLauncher.launch(
+                                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                                )
+                                                if (!permissionResult.await()) {
+                                                    failedUris.addAll(uris)
+                                                }
+                                            } finally {
+                                                if (pendingPermission === permissionResult) {
+                                                    pendingPermission = null
+                                                }
+                                            }
+                                        }
+
+                                        if (failedUris.isEmpty()) {
+                                            for ((index, uri) in uris.withIndex()) {
+                                                val attempt = try {
+                                                    deleteMediaStoreItemBeforeAndroid11(
+                                                        resolver,
+                                                        uri,
+                                                        ::awaitApproval
+                                                    )
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Exception) {
+                                                    DeleteAttempt.FAILED
+                                                }
+
+                                                when (attempt) {
+                                                    DeleteAttempt.DELETED -> deletedUris.add(uri)
+                                                    DeleteAttempt.FAILED -> failedUris.add(uri)
+                                                    DeleteAttempt.APPROVAL_DENIED -> {
+                                                        failedUris.add(uri)
+                                                        failedUris.addAll(uris.drop(index + 1))
+                                                        approvalDenied = true
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    val unaccounted = uris.filter {
+                                        it !in deletedUris && it !in failedUris
+                                    }
+                                    failedUris.addAll(unaccounted)
+                                    Toast.makeText(
+                                        context,
+                                        error.localizedMessage ?: "تعذر إكمال الحذف",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } finally {
+                                    pendingApproval = null
+                                    pendingPermission = null
+                                    isDeleting = false
+                                }
+
+                                if (deletedUris.isNotEmpty()) {
+                                    onRemoveDeleted(deletedUris)
+                                    onDeleted()
+                                }
+
+                                val deletedCount = deletedUris.size
+                                val failedCount = failedUris.size
+                                when {
+                                    failedCount == 0 && deletedCount > 0 -> {
+                                        Toast.makeText(
+                                            context,
+                                            "تم حذف جميع الملفات المحددة ($deletedCount)",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        onClearSelection()
+                                    }
+                                    deletedCount > 0 -> {
+                                        Toast.makeText(
+                                            context,
+                                            "تم حذف $deletedCount ملف، وتعذر حذف $failedCount ملف. بقيت الملفات غير المحذوفة محددة.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                    approvalDenied -> {
+                                        Toast.makeText(
+                                            context,
+                                            "أُلغيت موافقة الحذف. لم يُحذف أي ملف وبقيت العناصر محددة.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                    else -> {
+                                        Toast.makeText(
+                                            context,
+                                            "لم يُحذف أي ملف. بقيت العناصر محددة لتتمكن من إعادة المحاولة.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
                             }
                         }
                     }
-                }) {
+                ) {
                     Text("تأكيد الحذف", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmation = false }) { Text("تراجع") }
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = { showConfirmation = false }
+                ) { Text("تراجع") }
             }
         )
     }
 }
-
