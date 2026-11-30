@@ -573,9 +573,12 @@ class UltraShareViewModel @Inject constructor(
 
     fun startReceiving() {
         if (_state.value.receiving || UltraShareForegroundService.state.value.receiving) return
-        if (wifiDirectCleanupInProgress) {
+        val activeP2pSession = wifiDirectSession
+        if (wifiDirectCleanupInProgress || activeP2pSession?.isStopping == true || activeP2pSession?.cleanupFailed == true) {
             _state.value = _state.value.copy(
-                error = "يجري إغلاق جلسة Wi-Fi Direct السابقة؛ انتظر اكتمال التنظيف ثم أعد المحاولة."
+                error = if (activeP2pSession?.cleanupFailed == true)
+                    "لم يؤكد Android إزالة مجموعة Wi-Fi Direct السابقة؛ اضغط إيقاف الغرفة مرة أخرى لإعادة محاولة التنظيف قبل إنشاء مجموعة جديدة."
+                else "يجري إغلاق جلسة Wi-Fi Direct السابقة؛ انتظر اكتمال التنظيف ثم أعد المحاولة."
             )
             return
         }
@@ -2145,7 +2148,14 @@ private fun forgetApprovedSenderTarget(host: String) {
 
 
     private fun ensureWifiDirectSession(): UltraShareWifiDirect.Session {
-        if (wifiDirectSession?.isClosed == true) wifiDirectSession = null
+        val existing = wifiDirectSession
+        check(existing?.isStopping != true) {
+            "يجري تنظيف جلسة Wi-Fi Direct السابقة؛ انتظر اكتمال التنظيف قبل بدء اتصال جديد."
+        }
+        check(existing?.cleanupFailed != true) {
+            "لم يؤكد Android إزالة المجموعة السابقة؛ أوقف الغرفة وأعد محاولة التنظيف قبل بدء اتصال جديد."
+        }
+        if (existing?.isClosed == true) wifiDirectSession = null
         return wifiDirectSession ?: UltraShareWifiDirect.open(
             context = context,
             onPeers = { peers ->
