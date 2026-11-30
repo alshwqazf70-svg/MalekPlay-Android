@@ -1425,14 +1425,34 @@ internal class AndroidScreenMirrorCapturer(
         activeAudioRunning = false
         val rec = audioRecord
         val enc = audioEncoder
+        val pump = audioPumpThread
         audioRecord = null
         audioEncoder = null
-        runCatching { rec?.stop() }
-        runCatching { rec?.release() }
-        runCatching { audioPumpThread?.join(400L) }
         audioPumpThread = null
-        runCatching { enc?.stop() }
-        runCatching { enc?.release() }
+
+        // AudioRecord.stop() unblocks a pending blocking read. The pump remains the
+        // sole codec user until it exits; release both native resources afterward.
+        runCatching { rec?.stop() }
+        if (rec == null && enc == null) return
+        Thread({
+            var interrupted = false
+            if (pump != null && pump !== Thread.currentThread()) {
+                while (pump.isAlive) {
+                    try {
+                        pump.join(100L)
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            }
+            runCatching { rec?.release() }
+            runCatching { enc?.stop() }
+            runCatching { enc?.release() }
+            if (interrupted) Thread.currentThread().interrupt()
+        }, "MalekMirrorAudioRelease").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun stop() {
