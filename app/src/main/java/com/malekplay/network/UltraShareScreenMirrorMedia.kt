@@ -532,12 +532,13 @@ internal class MirrorViewerPlaybackTracker(
         }
     }
 
-    fun onFirstFrameRendered(): Boolean {
+    fun onFirstFrameRendered(nowMs: Long = System.nanoTime() / 1_000_000L): Boolean {
         val wasRendered = firstFrameRendered
         firstFrameRendered = true
         stage = MirrorViewerStage.FIRST_FRAME_RENDERED
         decoderError = null
-        if (lastVideoFrameAtMs <= 0L) lastVideoFrameAtMs = System.nanoTime() / 1_000_000L
+        lastVideoFrameAtMs = nowMs
+        lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         return !wasRendered
     }
