@@ -1375,9 +1375,12 @@ internal class AndroidScreenMirrorCapturer(
     }
 
     private fun releaseAudioOnlyFromPump(rec: AudioRecord, enc: MediaCodec) {
+        // An external stop/reconfigure may already have detached these resources and
+        // scheduled their release after this pump exits. Do not race that owner.
+        if (audioRecord !== rec || audioEncoder !== enc) return
         activeAudioRunning = false
-        if (audioRecord === rec) audioRecord = null
-        if (audioEncoder === enc) audioEncoder = null
+        audioRecord = null
+        audioEncoder = null
         runCatching { rec.stop() }
         runCatching { rec.release() }
         runCatching { enc.stop() }
