@@ -17,6 +17,18 @@ import java.util.concurrent.Executors
 
 class UltraShareScreenMirrorProtocolAndPolicyTest {
     @Test
+    fun renderedFrameCallbackGateOnlySignalsOncePerDecoder() {
+        val gate = OneShotFrameRenderGate()
+        assertTrue(gate.markRendered())
+        repeat(120) {
+            assertFalse("Subsequent rendered frames must not wake the callback path.", gate.markRendered())
+        }
+
+        // A newly configured decoder gets a fresh one-shot gate.
+        assertTrue(OneShotFrameRenderGate().markRendered())
+    }
+
+    @Test
     fun viewerControlActionsMustMatchTheActiveMirrorSession() {
         val activeSession = "11223344556677889900aabbccddeeff"
 
