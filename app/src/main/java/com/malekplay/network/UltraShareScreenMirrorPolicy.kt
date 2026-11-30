@@ -26,6 +26,47 @@ object UltraShareScreenMirrorPolicy {
     const val LOW_MEMORY_FPS = 24
     const val LOW_MEMORY_BITRATE_BPS = 1_500_000
 
+    enum class MirrorQualityMode { AUTO, MANUAL }
+
+    enum class MirrorQualityPreset(
+        val maxLongEdge: Int,
+        val maxShortEdge: Int,
+        val fps: Int,
+        val bitrateBps: Int
+    ) {
+        LOW(640, 360, 15, 600_000),
+        MEDIUM(854, 480, 20, 1_000_000),
+        HIGH(1280, 720, 30, 2_500_000),
+        ULTRA(1920, 1080, 30, 5_000_000)
+    }
+
+    /**
+     * Decoder limits reported by a viewer over the authenticated room control channel.
+     * Unknown/legacy viewers intentionally use a conservative Android 6-safe ceiling.
+     */
+    data class ViewerVideoCapabilities(
+        val maxLongEdge: Int,
+        val maxShortEdge: Int,
+        val maxFps: Int,
+        val maxBitrateBps: Int
+    ) {
+        init {
+            require(maxLongEdge in 320..4096)
+            require(maxShortEdge in 240..4096)
+            require(maxFps in 1..120)
+            require(maxBitrateBps in 100_000..50_000_000)
+        }
+
+        companion object {
+            val CONSERVATIVE_UNKNOWN = ViewerVideoCapabilities(
+                maxLongEdge = 640,
+                maxShortEdge = 360,
+                maxFps = 15,
+                maxBitrateBps = 600_000
+            )
+        }
+    }
+
     data class CaptureProfile(
         val maxWidth: Int,
         val maxHeight: Int,
@@ -175,6 +216,46 @@ object UltraShareScreenMirrorPolicy {
                 maxViewers = MAX_MIRROR_VIEWERS
             )
         }
+    }
+
+    /**
+     * Resolves one encoder ceiling for the whole room. AUTO deliberately starts at
+     * the conservative baseline; MANUAL raises quality only when every known viewer
+     * advertises support. Missing capabilities never imply a powerful decoder.
+     */
+    fun resolveCaptureProfile(
+        mode: MirrorQualityMode,
+        preset: MirrorQualityPreset = MirrorQualityPreset.HIGH,
+        viewerCapabilities: List<ViewerVideoCapabilities> = emptyList(),
+        activeViewers: Int = 1
+    ): CaptureProfile {
+        val requested = if (mode == MirrorQualityMode.AUTO) {
+            ViewerVideoCapabilities.CONSERVATIVE_UNKNOWN
+        } else {
+            ViewerVideoCapabilities(
+                maxLongEdge = preset.maxLongEdge,
+                maxShortEdge = preset.maxShortEdge,
+                maxFps = preset.fps,
+                maxBitrateBps = preset.bitrateBps
+            )
+        }
+        val limits = (viewerCapabilities.ifEmpty {
+            listOf(ViewerVideoCapabilities.CONSERVATIVE_UNKNOWN)
+        }).fold(requested) { current, viewer ->
+            ViewerVideoCapabilities(
+                maxLongEdge = minOf(current.maxLongEdge, viewer.maxLongEdge),
+                maxShortEdge = minOf(current.maxShortEdge, viewer.maxShortEdge),
+                maxFps = minOf(current.maxFps, viewer.maxFps),
+                maxBitrateBps = minOf(current.maxBitrateBps, viewer.maxBitrateBps)
+            )
+        }
+        return CaptureProfile(
+            maxWidth = limits.maxLongEdge,
+            maxHeight = limits.maxShortEdge,
+            fps = limits.maxFps,
+            bitrateBps = limits.maxBitrateBps,
+            maxViewers = MAX_MIRROR_VIEWERS
+        )
     }
 
     /**
