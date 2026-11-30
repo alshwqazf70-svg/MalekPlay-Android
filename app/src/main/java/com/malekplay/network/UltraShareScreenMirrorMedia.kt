@@ -1675,17 +1675,14 @@ internal class AndroidScreenMirrorDecoder(
             val firstFrameGate = OneShotFrameRenderGate()
             activeCodec.setOnFrameRenderedListener(
                 { _, _, _ ->
-                    var shouldNotify = false
-                    synchronized(lock) {
-                        if (!closed && videoDecoder === activeCodec &&
-                            !notifiedFirstFrameForCurrentDecoder && firstFrameGate.markRendered()
-                        ) {
-                            notifiedFirstFrameForCurrentDecoder = true
-                            consecutiveVideoDecodeFailures = 0
-                            shouldNotify = true
-                        }
-                    }
+                    // This callback runs on renderCallbackHandler. It must never wait
+                    // for the codec lock: codec.stop()/release() can wait for callbacks
+                    // on older vendor implementations, creating a lock inversion.
+                    val shouldNotify = !closed &&
+                        videoDecoder === activeCodec &&
+                        firstFrameGate.markRendered()
                     if (shouldNotify) {
+                        notifiedFirstFrameForCurrentDecoder = true
                         onFirstFrameRendered()
                         // This listener only proves that the first frame reached the Surface.
                         // Unregister it after that one event to avoid a callback/handler wake-up
