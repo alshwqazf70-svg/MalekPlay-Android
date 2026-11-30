@@ -1508,7 +1508,7 @@ internal class AndroidScreenMirrorDecoder(
     private var lastAudioConfig: ByteArray? = null
     @Volatile private var audioMuted = false
     private var notifiedFirstFrameForCurrentDecoder = false
-    private var closed = false
+    @Volatile private var closed = false
 
     /**
      * Surface lifecycle callbacks commonly originate on the UI thread. Never let them
