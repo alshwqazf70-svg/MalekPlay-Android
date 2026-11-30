@@ -38,6 +38,7 @@ import com.malekplay.domain.model.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -312,12 +313,22 @@ fun MediaBulkDeleteBar(
                                         }
                                     }
                                 } catch (cancelled: CancellationException) {
-                                    // A screen transition can cancel this UI coroutine after some
-                                    // rows were already deleted. Refresh synchronously before
-                                    // propagating cancellation so the library cannot retain stale rows.
-                                    if (deletedUris.isNotEmpty()) {
-                                        onRemoveDeleted(deletedUris)
-                                        onDeleted()
+                                    // A screen transition can cancel the UI coroutine after the
+                                    // provider committed a delete but before its result returned.
+                                    // Reconcile the batch once without cancellation before leaving.
+                                    withContext(NonCancellable) {
+                                        for (uri in uris) {
+                                            if (uri !in deletedUris) {
+                                                val stillExists = runCatching {
+                                                    mediaStoreItemExists(resolver, uri)
+                                                }.getOrDefault(true)
+                                                if (!stillExists) deletedUris.add(uri)
+                                            }
+                                        }
+                                        if (deletedUris.isNotEmpty()) {
+                                            onRemoveDeleted(deletedUris)
+                                            onDeleted()
+                                        }
                                     }
                                     throw cancelled
                                 } catch (error: Exception) {
