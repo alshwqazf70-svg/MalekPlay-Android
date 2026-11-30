@@ -68,6 +68,7 @@ class UltraShareScreenMirrorService : Service() {
     @Volatile private var activeConfig: UltraShareScreenMirrorProtocol.StreamConfig? = null
     @Volatile private var activeRevision: Long = 0L
     @Volatile private var latestAudioWarning: String? = null
+    private val viewerCapabilities = java.util.concurrent.ConcurrentHashMap<String, UltraShareScreenMirrorPolicy.ViewerVideoCapabilities>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -221,6 +222,7 @@ class UltraShareScreenMirrorService : Service() {
                 mediaProjection = projection,
                 hub = hub,
                 requestedAudioMode = requestedAudioMode,
+                initialViewerCapabilities = viewerCapabilities.values.toList(),
                 onConfigChanged = { cfg ->
                     activeConfig = cfg
                     val rev = ++activeRevision
@@ -524,7 +526,38 @@ class UltraShareScreenMirrorService : Service() {
                 UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "VIEWER_LEAVE_REJECTED_STALE_SESSION")
                 return
             }
+            instance.viewerCapabilities.remove(viewerPeerId)
+            instance.screenCapturer?.updateViewerCapabilities(instance.viewerCapabilities.values.toList())
             instance.broadcasterHub?.disconnectViewer(viewerPeerId)
+        }
+
+        internal fun updateViewerCapabilities(
+            viewerPeerId: String,
+            sessionId: String,
+            capabilities: UltraShareScreenMirrorPolicy.ViewerVideoCapabilities
+        ) {
+            val instance = activeInstance ?: return
+            if (!isCurrentMirrorControlSession(instance.activeSessionId, sessionId)) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "CAPABILITIES_REJECTED_STALE_SESSION")
+                return
+            }
+            if (viewerPeerId !in authorizedViewersProvider()) {
+                UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "CAPABILITIES_REJECTED_UNAUTHORIZED")
+                return
+            }
+            instance.viewerCapabilities[viewerPeerId] = capabilities
+            instance.screenCapturer?.updateViewerCapabilities(instance.viewerCapabilities.values.toList())
+            UltraShareDiagnostics.event(
+                "SCREEN_MIRROR_CONTROL",
+                "VIEWER_CAPABILITIES_ACCEPTED",
+                mapOf(
+                    "viewerPeerId" to viewerPeerId,
+                    "maxLongEdge" to capabilities.maxLongEdge,
+                    "maxShortEdge" to capabilities.maxShortEdge,
+                    "maxFps" to capabilities.maxFps,
+                    "maxBitrateBps" to capabilities.maxBitrateBps
+                )
+            )
         }
 
         internal fun requestKeyframeFromViewer(viewerPeerId: String, sessionId: String) {
