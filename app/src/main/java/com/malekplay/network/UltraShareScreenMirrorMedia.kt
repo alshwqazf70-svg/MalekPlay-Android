@@ -1999,8 +1999,10 @@ internal class AndroidScreenMirrorDecoder(
                             notifiedFirstFrameForCurrentDecoder = true
                             onFirstFrameRendered()
                             // One callback is sufficient; avoid per-frame wakeups on legacy devices.
-                            renderCallbackHandler.post {
-                                runCatching { activeCodec.setOnFrameRenderedListener(null, null) }
+                            codecOwnerHandler.post {
+                                if (videoDecoder === activeCodec) {
+                                    runCatching { activeCodec.setOnFrameRenderedListener(null, null) }
+                                }
                             }
                         }
                     },
