@@ -488,6 +488,7 @@ internal class MirrorViewerPlaybackTracker(
         private set
     var lastVideoFrameAtMs: Long = 0L
         private set
+    private var protectedScreenActive: Boolean = false
     var decoderError: String? = null
         private set
 
@@ -505,6 +506,13 @@ internal class MirrorViewerPlaybackTracker(
         lastKeyframeRequestMs = nowMs
         keyframeRetryCount = 0
         lastVideoFrameAtMs = nowMs
+    }
+
+    fun onProtectedScreenStateChanged(active: Boolean, nowMs: Long) {
+        protectedScreenActive = active
+        lastVideoFrameAtMs = nowMs
+        lastKeyframeRequestMs = nowMs
+        keyframeRetryCount = 0
     }
 
     fun onVideoConfigReceived() {
@@ -565,7 +573,7 @@ internal class MirrorViewerPlaybackTracker(
         retryIntervalMs: Long = STREAM_STALL_RETRY_INTERVAL_MS,
         maxRetries: Int = STREAM_STALL_MAX_RETRIES
     ): WatchdogAction {
-        if (!firstFrameRendered || decoderError != null || lastVideoFrameAtMs <= 0L) {
+        if (!firstFrameRendered || protectedScreenActive || decoderError != null || lastVideoFrameAtMs <= 0L) {
             return WatchdogAction.NONE
         }
         if ((nowMs - lastVideoFrameAtMs).coerceAtLeast(0L) < stallTimeoutMs) {
