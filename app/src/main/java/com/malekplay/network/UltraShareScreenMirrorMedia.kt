@@ -1693,7 +1693,11 @@ internal class AndroidScreenMirrorDecoder(
     private val frameQueueLock = Any()
     private val queueKeyframeRequestPending = AtomicBoolean(false)
     private var frameDrainScheduled = false
-    private val renderCallbackThread = HandlerThread("MalekMirrorCodecOwner").apply { start() }
+    // Codec calls and MediaCodec callbacks must use different loopers. Some vendor
+    // codecs wait for pending callbacks during stop/release; sharing one looper deadlocks.
+    private val codecOwnerThread = HandlerThread("MalekMirrorCodecOwner").apply { start() }
+    private val codecOwnerHandler = Handler(codecOwnerThread.looper)
+    private val renderCallbackThread = HandlerThread("MalekMirrorRenderCb").apply { start() }
     private val renderCallbackHandler = Handler(renderCallbackThread.looper)
     private var outputSurface: Surface? = null
     @Volatile private var videoDecoder: MediaCodec? = null
@@ -1718,7 +1722,7 @@ internal class AndroidScreenMirrorDecoder(
      */
     fun attachSurface(surface: Surface?) {
         if (closed) return
-        renderCallbackHandler.post {
+        codecOwnerHandler.post {
             synchronized(lock) {
                 if (closed) return@synchronized
                 if (surface != null && outputSurface === surface && videoDecoder != null && surface.isValid) {
@@ -1752,7 +1756,7 @@ internal class AndroidScreenMirrorDecoder(
 
     fun reinitializeForRetry() {
         if (closed) return
-        renderCallbackHandler.post {
+        codecOwnerHandler.post {
             synchronized(lock) {
                 if (closed) return@synchronized
                 consecutiveVideoDecodeFailures = 0
@@ -1796,7 +1800,7 @@ internal class AndroidScreenMirrorDecoder(
             }
         }
         if (shouldPostDrain) {
-            if (!renderCallbackHandler.post { drainPendingFrames() }) {
+            if (!codecOwnerHandler.post { drainPendingFrames() }) {
                 synchronized(frameQueueLock) {
                     frameDrainScheduled = false
                     pendingFrameQueue.clear()
@@ -1811,7 +1815,7 @@ internal class AndroidScreenMirrorDecoder(
      */
     private fun requestKeyframeForQueuePressure() {
         if (!queueKeyframeRequestPending.compareAndSet(false, true)) return
-        if (!renderCallbackHandler.post {
+        if (!codecOwnerHandler.post {
                 try {
                     if (!closed) onRequestKeyframe()
                 } finally {
@@ -1847,7 +1851,7 @@ internal class AndroidScreenMirrorDecoder(
                 true
             }
         }
-        if (repost && !renderCallbackHandler.post { drainPendingFrames() }) {
+        if (repost && !codecOwnerHandler.post { drainPendingFrames() }) {
             synchronized(frameQueueLock) {
                 frameDrainScheduled = false
                 pendingFrameQueue.clear()
@@ -2237,13 +2241,16 @@ internal class AndroidScreenMirrorDecoder(
             pendingFrameQueue.clear()
             frameDrainScheduled = false
         }
-        renderCallbackHandler.post {
+        codecOwnerHandler.post {
             synchronized(lock) {
                 outputSurface = null
                 releaseVideoDecoderOnly()
                 releaseAudioOnly()
             }
+            // All codec resources are now detached; drain any already queued render
+            // callbacks on their independent looper before shutting both threads down.
             runCatching { renderCallbackThread.quitSafely() }
+            runCatching { codecOwnerThread.quitSafely() }
         }
     }
 }
