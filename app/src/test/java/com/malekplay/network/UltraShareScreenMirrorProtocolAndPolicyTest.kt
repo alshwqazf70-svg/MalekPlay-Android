@@ -557,6 +557,77 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertFalse(tracker.awaitingIdr)
     }
 
+    @Test
+    fun streamStallWatchdogRequestsIdrAfterFirstFrameAndReconnectsAfterBoundedRetries() {
+        val tracker = MirrorViewerPlaybackTracker()
+        tracker.onConnectedToSource(1_000L)
+        tracker.onVideoConfigReceived()
+        tracker.onFirstFrameRendered(2_000L)
+
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(5_499L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(5_500L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(7_999L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(8_000L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(10_500L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.RECONNECT,
+            tracker.evaluateStreamStallWatchdog(13_000L)
+        )
+    }
+
+    @Test
+    fun streamStallWatchdogResetsAfterVideoProgressResumes() {
+        val tracker = MirrorViewerPlaybackTracker()
+        tracker.onConnectedToSource(1_000L)
+        tracker.onFirstFrameRendered(2_000L)
+
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(5_500L)
+        )
+        tracker.onVideoFrameReceived(6_000L)
+
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(9_499L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(9_500L)
+        )
+    }
+
+    @Test
+    fun streamStallWatchdogDoesNotTriggerBeforeFirstRenderedFrameOrAfterDecoderFailure() {
+        val tracker = MirrorViewerPlaybackTracker()
+        tracker.onConnectedToSource(1_000L)
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(30_000L)
+        )
+        tracker.onFirstFrameRendered(2_000L)
+        tracker.onDecoderFailure("decoder failed")
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(30_000L)
+        )
+    }
+
     @Test fun avcCodecSpecificDataSplitsAnnexBSequenceParameterAndPictureParameterSets() {
         val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e)
         val pps = byteArrayOf(0, 0, 1, 0x68, 0xce.toByte(), 0x06)
