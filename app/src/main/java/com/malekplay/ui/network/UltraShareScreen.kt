@@ -1847,6 +1847,15 @@ fun UltraShareScreen(
             }
         }
 
+        if (state.pairedSession) {
+            OutlinedButton(
+                onClick = { viewModel.stopRoom() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("إيقاف الغرفة والخروج")
+            }
+        }
+
         // Zapya-inspired connection landing: two primary actions and quick nearby methods.
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1979,7 +1988,7 @@ fun UltraShareScreen(
                 }
                 Button(
                     onClick = {
-                        if (state.receiving) viewModel.stopReceiving()
+                        if (state.receiving) viewModel.stopRoom()
                         else requestWifiDirectAction { viewModel.startReceiving() }
                     },
                     modifier = Modifier.fillMaxWidth(),
