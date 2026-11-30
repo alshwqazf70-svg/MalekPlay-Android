@@ -1593,7 +1593,9 @@ internal class AndroidScreenMirrorDecoder(
                         if (outIdx >= 0) {
                             val shouldRender = renderToSurface && info.size > 0
                             codec.releaseOutputBuffer(outIdx, shouldRender)
-                            if (info.size > 0) {
+                            // This callback only advances the pre-first-frame diagnostic stage.
+                            // Once the first Surface render is confirmed, avoid per-frame StateFlow work.
+                            if (info.size > 0 && !notifiedFirstFrameForCurrentDecoder) {
                                 onFrameDecoded(shouldRender)
                             }
                         } else {
