@@ -96,10 +96,29 @@ class ScreenMirrorBroadcasterHub internal constructor(
 
         fun enqueue(frame: QueuedFrame, isConfig: Boolean) {
             if (closedFlag.get()) return
+            // Codec configuration is small but essential. Reject malformed oversized
+            // config payloads instead of allowing them to bypass the per-viewer byte cap.
+            if (isConfig && frame.payload.size > maxQueuedBytesPerViewer) {
+                droppedFramesCounter.incrementAndGet()
+                return
+            }
             synchronized(queueLock) {
                 if (closedFlag.get()) return
                 val isVideoIdr = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR
                 val isVideoDelta = frame.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
+
+                if (isConfig) {
+                    // Only the newest VIDEO_CONFIG/AUDIO_CONFIG is useful. Replace any
+                    // unsent older config of the same type and keep queuedBytes exact.
+                    val iterator = queue.iterator()
+                    while (iterator.hasNext()) {
+                        val existing = iterator.next()
+                        if (existing.frameType == frame.frameType) {
+                            iterator.remove()
+                            queuedBytes = (queuedBytes - existing.payload.size).coerceAtLeast(0)
+                        }
+                    }
+                }
 
                 if (awaitingKeyframe && isVideoDelta) {
                     droppedFramesCounter.incrementAndGet()
