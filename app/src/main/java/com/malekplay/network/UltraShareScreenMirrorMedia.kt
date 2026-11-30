@@ -1717,50 +1717,96 @@ internal class AndroidScreenMirrorDecoder(
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
         }
-        var codec: MediaCodec? = null
-        try {
-            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            // Available on API 23+ (minSdk = 23): confirms a frame was actually rendered onto Surface.
-            val activeCodec = codec
-            val firstFrameGate = OneShotFrameRenderGate()
-            activeCodec.setOnFrameRenderedListener(
-                { _, _, _ ->
-                    // This callback runs on renderCallbackHandler. It must never wait
-                    // for the codec lock: codec.stop()/release() can wait for callbacks
-                    // on older vendor implementations, creating a lock inversion.
-                    val shouldNotify = !closed &&
-                        videoDecoder === activeCodec &&
-                        firstFrameGate.markRendered()
-                    if (shouldNotify) {
-                        notifiedFirstFrameForCurrentDecoder = true
-                        onFirstFrameRendered()
-                        // This listener only proves that the first frame reached the Surface.
-                        // Unregister it after that one event to avoid a callback/handler wake-up
-                        // for every subsequent frame on low-power legacy devices.
-                        renderCallbackHandler.post {
-                            runCatching { activeCodec.setOnFrameRenderedListener(null, null) }
+
+        // Keep Android's preferred decoder first, then try other AVC decoders when an
+        // OEM's default decoder rejects this stream/Surface combination. This matters
+        // on older devices whose default codec may advertise AVC but fail configure().
+        val decoderNames = buildList<String?> {
+            add(null)
+            runCatching {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                    .asSequence()
+                    .filter { info ->
+                        !info.isEncoder && info.supportedTypes.any {
+                            it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
                         }
                     }
-                },
-                renderCallbackHandler
-            )
-            activeCodec.configure(format, surface, null, 0)
-            activeCodec.start()
-            videoDecoder = activeCodec
-            sequenceTracker.awaitingIdr = true
-            // Report configuration only after MediaCodec has successfully started on
-            // a valid Surface. Merely receiving VIDEO_CONFIG is not proof of readiness.
-            onVideoConfigApplied()
-            UltraShareDiagnostics.event(
-                "SCREEN_MIRROR_DECODER",
-                "VIDEO_CONFIG_APPLIED",
-                mapOf("width" to width, "height" to height, "codec" to activeCodec.name)
-            )
-        } catch (err: Throwable) {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            throw err
+                    .map { it.name }
+                    .forEach { add(it) }
+            }
         }
+        val attemptedNames = mutableSetOf<String>()
+        var lastFailure: Throwable? = null
+
+        for (requestedName in decoderNames) {
+            var candidate: MediaCodec? = null
+            var candidateName = requestedName ?: "platform-default"
+            try {
+                candidate = if (requestedName == null) {
+                    MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                } else {
+                    MediaCodec.createByCodecName(requestedName)
+                }
+                val activeCodec = candidate
+                candidateName = activeCodec.name
+                if (!attemptedNames.add(candidateName)) {
+                    runCatching { activeCodec.release() }
+                    continue
+                }
+
+                // Available on API 23+ (minSdk = 23): confirms a frame actually reached Surface.
+                val firstFrameGate = OneShotFrameRenderGate()
+                activeCodec.setOnFrameRenderedListener(
+                    { _, _, _ ->
+                        // This callback runs on renderCallbackHandler. It must never wait
+                        // for the codec lock: codec.stop()/release() can wait for callbacks
+                        // on older vendor implementations, creating a lock inversion.
+                        val shouldNotify = !closed &&
+                            videoDecoder === activeCodec &&
+                            firstFrameGate.markRendered()
+                        if (shouldNotify) {
+                            notifiedFirstFrameForCurrentDecoder = true
+                            onFirstFrameRendered()
+                            // One callback is sufficient; avoid per-frame wakeups on legacy devices.
+                            renderCallbackHandler.post {
+                                runCatching { activeCodec.setOnFrameRenderedListener(null, null) }
+                            }
+                        }
+                    },
+                    renderCallbackHandler
+                )
+                activeCodec.configure(format, surface, null, 0)
+                activeCodec.start()
+                videoDecoder = activeCodec
+                sequenceTracker.awaitingIdr = true
+                onVideoConfigApplied()
+                UltraShareDiagnostics.event(
+                    "SCREEN_MIRROR_DECODER",
+                    "VIDEO_CONFIG_APPLIED",
+                    mapOf("width" to width, "height" to height, "codec" to candidateName)
+                )
+                if (attemptedNames.size > 1) {
+                    UltraShareDiagnostics.event(
+                        "SCREEN_MIRROR_DECODER",
+                        "DECODER_FALLBACK_SELECTED",
+                        mapOf("codec" to candidateName, "attempts" to attemptedNames.size)
+                    )
+                }
+                return
+            } catch (err: Throwable) {
+                lastFailure = err
+                runCatching { candidate?.setOnFrameRenderedListener(null, null) }
+                runCatching { candidate?.stop() }
+                runCatching { candidate?.release() }
+                UltraShareDiagnostics.failure(
+                    "SCREEN_MIRROR_DECODER_CANDIDATE",
+                    err,
+                    "codec=$candidateName; width=$width; height=$height"
+                )
+            }
+        }
+
+        throw lastFailure ?: IllegalStateException("لا يوجد مفكك AVC متوافق مع سطح العرض.")
     }
 
     private fun feedVideoBufferLocked(
