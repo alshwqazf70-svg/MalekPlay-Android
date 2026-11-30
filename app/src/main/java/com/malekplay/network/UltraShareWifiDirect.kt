@@ -2669,6 +2669,25 @@ object UltraShareWifiDirect {
             onError = {}
             onLocalAddress = {}
             onGroupInfo = { _, _, _, _ -> }
+            invitationMatch = null
+        }
+
+        /** Rebinds the active process-owned session to a newly created screen ViewModel. */
+        fun attachUiCallbacks(
+            peers: (List<Peer>) -> Unit,
+            connected: (host: String?, isGroupOwner: Boolean) -> Unit,
+            error: (String) -> Unit,
+            localAddress: (String?) -> Unit,
+            groupInfo: (ssid: String, passphrase: String, ownerAddress: String?, wifiSecurity: String) -> Unit
+        ) {
+            check(!closed && !shutdownInProgress && !shutdownFailed) {
+                "جلسة Wi-Fi Direct السابقة ما زالت قيد الإغلاق أو لم يؤكد Android إزالة مجموعتها."
+            }
+            onPeers = peers
+            onConnected = connected
+            onError = error
+            onLocalAddress = localAddress
+            onGroupInfo = groupInfo
         }
 
         @SuppressLint("MissingPermission")
@@ -2730,6 +2749,11 @@ object UltraShareWifiDirect {
         onLocalAddress: (String?) -> Unit = {},
         onGroupInfo: (ssid: String, passphrase: String, ownerAddress: String?, wifiSecurity: String) -> Unit = { _, _, _, _ -> }
     ): Session {
+        val existing = activeSession
+        if (existing != null && !existing.isClosed) {
+            existing.attachUiCallbacks(onPeers, onConnected, onError, onLocalAddress, onGroupInfo)
+            return existing
+        }
         val manager = context.applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
             ?: error("هذا الجهاز لا يدعم Wi-Fi Direct.")
         var session: Session? = null
