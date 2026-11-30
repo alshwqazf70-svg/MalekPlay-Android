@@ -92,6 +92,16 @@ class UltraShareScreenMirrorService : Service() {
                     requestedModeWire,
                     audioEnabledFallback = enableAudio
                 )
+                val qualityMode = runCatching {
+                    UltraShareScreenMirrorPolicy.MirrorQualityMode.valueOf(
+                        intent.getStringExtra(EXTRA_QUALITY_MODE) ?: "AUTO"
+                    )
+                }.getOrDefault(UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO)
+                val qualityPreset = runCatching {
+                    UltraShareScreenMirrorPolicy.MirrorQualityPreset.valueOf(
+                        intent.getStringExtra(EXTRA_QUALITY_PRESET) ?: "HIGH"
+                    )
+                }.getOrDefault(UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH)
                 if (resultCode != Activity.RESULT_OK || dataIntent == null) {
                     mutableHostState.value = MirrorHostState(
                         active = false,
@@ -112,7 +122,7 @@ class UltraShareScreenMirrorService : Service() {
                     mutableHostState.value = mutableHostState.value.copy(
                         statusMessage = "خدمة البث تعمل؛ جارٍ إنشاء جلسة التقاط الشاشة…"
                     )
-                    startMirroringSession(resultCode, dataIntent, requestedAudioMode)
+                    startMirroringSession(resultCode, dataIntent, requestedAudioMode, qualityMode, qualityPreset)
                 } catch (failure: Exception) {
                     UltraShareDiagnostics.failure("SCREEN_MIRROR_FOREGROUND_START", failure)
                     stopMirroringSessionInternal(notifyStop = false)
@@ -155,7 +165,9 @@ class UltraShareScreenMirrorService : Service() {
     private fun startMirroringSession(
         resultCode: Int,
         resultData: Intent,
-        requestedAudioMode: UltraShareScreenMirrorPolicy.MirrorAudioMode
+        requestedAudioMode: UltraShareScreenMirrorPolicy.MirrorAudioMode,
+        qualityMode: UltraShareScreenMirrorPolicy.MirrorQualityMode,
+        qualityPreset: UltraShareScreenMirrorPolicy.MirrorQualityPreset
     ) {
         // Do not remove the mediaProjection foreground promotion here. Android requires
         // this service to remain foreground while the projection session is created.
@@ -225,6 +237,8 @@ class UltraShareScreenMirrorService : Service() {
                 mediaProjection = projection,
                 hub = hub,
                 requestedAudioMode = requestedAudioMode,
+                qualityMode = qualityMode,
+                qualityPreset = qualityPreset,
                 initialViewerCapabilities = viewerCapabilities.values.toList(),
                 onConfigChanged = { cfg ->
                     activeConfig = cfg
@@ -456,6 +470,8 @@ class UltraShareScreenMirrorService : Service() {
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_ENABLE_AUDIO = "extra_enable_audio"
         const val EXTRA_AUDIO_MODE = "extra_audio_mode"
+        const val EXTRA_QUALITY_MODE = "extra_quality_mode"
+        const val EXTRA_QUALITY_PRESET = "extra_quality_preset"
 
         private const val CHANNEL_ID = "ultra_share_screen_mirror"
         private const val NOTIFICATION_ID = 4207
@@ -474,7 +490,11 @@ class UltraShareScreenMirrorService : Service() {
             enableAudio: Boolean,
             audioMode: UltraShareScreenMirrorPolicy.MirrorAudioMode =
                 if (enableAudio) UltraShareScreenMirrorPolicy.MirrorAudioMode.INTERNAL_AUDIO
-                else UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE
+                else UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE,
+            qualityMode: UltraShareScreenMirrorPolicy.MirrorQualityMode =
+                UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO,
+            qualityPreset: UltraShareScreenMirrorPolicy.MirrorQualityPreset =
+                UltraShareScreenMirrorPolicy.MirrorQualityPreset.HIGH
         ) {
             val intent = Intent(context, UltraShareScreenMirrorService::class.java).apply {
                 action = ACTION_START_MIRRORING
@@ -482,6 +502,8 @@ class UltraShareScreenMirrorService : Service() {
                 putExtra(EXTRA_RESULT_DATA, data)
                 putExtra(EXTRA_ENABLE_AUDIO, audioMode != UltraShareScreenMirrorPolicy.MirrorAudioMode.NONE)
                 putExtra(EXTRA_AUDIO_MODE, audioMode.wire)
+                putExtra(EXTRA_QUALITY_MODE, qualityMode.name)
+                putExtra(EXTRA_QUALITY_PRESET, qualityPreset.name)
             }
             mutableHostState.value = MirrorHostState(
                 active = false,
