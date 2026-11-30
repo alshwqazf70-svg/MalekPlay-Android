@@ -19,6 +19,83 @@ import java.util.concurrent.TimeUnit
 
 class UltraShareScreenMirrorProtocolAndPolicyTest {
     @Test
+    fun boundedDecodeQueueKeepsLatestIdrAfterCodecConfiguration() {
+        val queue = BoundedMirrorDecodeFrameQueue(maxFrames = 4, maxBytes = 1024)
+        val config = mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG, 0, 8)
+        val oldDelta = mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA, 1, 16)
+        val newerDelta = mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA, 2, 16)
+        val latestIdr = mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR, 3, 32)
+
+        assertTrue(queue.offer(config).accepted)
+        assertTrue(queue.offer(oldDelta).accepted)
+        assertTrue(queue.offer(newerDelta).accepted)
+        val idrResult = queue.offer(latestIdr)
+
+        assertTrue(idrResult.accepted)
+        assertTrue("Replacing stale dependent frames must be observable.", idrResult.droppedVideoFrame)
+        assertEquals(2, queue.size())
+        assertEquals(
+            UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG,
+            queue.poll()?.header?.frameType
+        )
+        assertEquals(
+            UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR,
+            queue.poll()?.header?.frameType
+        )
+        assertEquals(0, queue.bytes())
+    }
+
+    @Test
+    fun boundedDecodeQueueEnforcesByteLimitAndOwnsPayloadMemory() {
+        val queue = BoundedMirrorDecodeFrameQueue(maxFrames = 3, maxBytes = 8)
+        val sourcePayload = ByteArray(4) { 7 }
+        val source = UltraShareScreenMirrorProtocol.MediaFrame(
+            header = mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME, 1, 4).header,
+            payload = sourcePayload
+        )
+
+        assertTrue(queue.offer(source).accepted)
+        sourcePayload.fill(0)
+        assertEquals(7.toByte(), queue.poll()?.payload?.first())
+        assertFalse(queue.offer(mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME, 2, 9)).accepted)
+        assertEquals(0, queue.bytes())
+        assertEquals(0, queue.size())
+    }
+
+    @Test
+    fun boundedDecodeQueueRejectsDependentFramesWhenOnlyConfigAndIdrRemain() {
+        val queue = BoundedMirrorDecodeFrameQueue(maxFrames = 2, maxBytes = 128)
+        assertTrue(queue.offer(mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_CONFIG, 0, 8)).accepted)
+        assertTrue(queue.offer(mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR, 1, 16)).accepted)
+
+        val result = queue.offer(mirrorFrame(UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA, 2, 16))
+
+        assertFalse(result.accepted)
+        assertTrue(result.droppedVideoFrame)
+        assertEquals(2, queue.size())
+        assertEquals(24, queue.bytes())
+    }
+
+    private fun mirrorFrame(
+        type: UltraShareScreenMirrorProtocol.FrameType,
+        mediaSeq: Long,
+        payloadSize: Int
+    ) = UltraShareScreenMirrorProtocol.MediaFrame(
+        header = UltraShareScreenMirrorProtocol.MediaFrameHeader(
+            frameType = type,
+            flags = 0,
+            sessionId = "0123456789abcdef0123456789abcdef",
+            wireSeq = mediaSeq,
+            mediaSeq = mediaSeq,
+            timestampUs = mediaSeq * 33_333L,
+            width = 640,
+            height = 360,
+            rotation = 0
+        ),
+        payload = ByteArray(payloadSize) { (it and 0x7f).toByte() }
+    )
+
+    @Test
     fun codecResourcesAreReleasedOnlyAfterWorkerHasExited() {
         val allowWorkerExit = CountDownLatch(1)
         val workerExited = CountDownLatch(1)
