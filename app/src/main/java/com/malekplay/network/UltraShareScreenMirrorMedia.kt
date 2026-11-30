@@ -31,6 +31,35 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * Releases native codec resources only after their worker has stopped using them.
+ * The waiting happens on a daemon cleanup thread, never on the caller/UI thread.
+ */
+internal fun releaseResourcesAfterWorkerExit(
+    worker: Thread?,
+    releaseThreadName: String,
+    releaseResources: () -> Unit
+): Thread = Thread({
+    var interrupted = false
+    if (worker != null && worker !== Thread.currentThread()) {
+        while (worker.isAlive) {
+            try {
+                worker.join(100L)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+    }
+    try {
+        releaseResources()
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+}, releaseThreadName).apply {
+    isDaemon = true
+    start()
+}
+
+/**
  * Reports a conservative H.264 decode ceiling for the local viewer.
  * Uses actual decoder size/rate support, then applies memory/API guardrails.
  */
@@ -1403,24 +1432,10 @@ internal class AndroidScreenMirrorCapturer(
         // Do not release MediaCodec after a short timed join: a slow legacy vendor
         // driver may still be inside dequeueOutputBuffer. Cleanup waits off-thread
         // until the last codec user has exited, then releases resources exactly once.
-        Thread({
-            var interrupted = false
-            if (drainThread != null && drainThread !== Thread.currentThread()) {
-                while (drainThread.isAlive) {
-                    try {
-                        drainThread.join(100L)
-                    } catch (_: InterruptedException) {
-                        interrupted = true
-                    }
-                }
-            }
+        releaseResourcesAfterWorkerExit(drainThread, "MalekMirrorVideoRelease") {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { surface?.release() }
-            if (interrupted) Thread.currentThread().interrupt()
-        }, "MalekMirrorVideoRelease").apply {
-            isDaemon = true
-            start()
         }
     }
 
@@ -1437,24 +1452,10 @@ internal class AndroidScreenMirrorCapturer(
         // sole codec user until it exits; release both native resources afterward.
         runCatching { rec?.stop() }
         if (rec == null && enc == null) return
-        Thread({
-            var interrupted = false
-            if (pump != null && pump !== Thread.currentThread()) {
-                while (pump.isAlive) {
-                    try {
-                        pump.join(100L)
-                    } catch (_: InterruptedException) {
-                        interrupted = true
-                    }
-                }
-            }
+        releaseResourcesAfterWorkerExit(pump, "MalekMirrorAudioRelease") {
             runCatching { rec?.release() }
             runCatching { enc?.stop() }
             runCatching { enc?.release() }
-            if (interrupted) Thread.currentThread().interrupt()
-        }, "MalekMirrorAudioRelease").apply {
-            isDaemon = true
-            start()
         }
     }
 
