@@ -613,6 +613,29 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
     }
 
     @Test
+    fun protectedScreenPauseDoesNotTriggerFalseStallReconnect() {
+        val tracker = MirrorViewerPlaybackTracker()
+        tracker.onConnectedToSource(1_000L)
+        tracker.onFirstFrameRendered(2_000L)
+        tracker.onProtectedScreenStateChanged(active = true, nowMs = 3_000L)
+
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(30_000L)
+        )
+
+        tracker.onProtectedScreenStateChanged(active = false, nowMs = 31_000L)
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.NONE,
+            tracker.evaluateStreamStallWatchdog(34_499L)
+        )
+        assertEquals(
+            MirrorViewerPlaybackTracker.WatchdogAction.REQUEST_KEYFRAME,
+            tracker.evaluateStreamStallWatchdog(34_500L)
+        )
+    }
+
+    @Test
     fun streamStallWatchdogDoesNotTriggerBeforeFirstRenderedFrameOrAfterDecoderFailure() {
         val tracker = MirrorViewerPlaybackTracker()
         tracker.onConnectedToSource(1_000L)
