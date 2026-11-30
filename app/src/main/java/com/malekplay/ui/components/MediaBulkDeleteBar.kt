@@ -195,10 +195,13 @@ fun MediaBulkDeleteBar(
             text = {
                 Text(
                     "سيطلب Android الموافقة اللازمة لحذف $selectedCount ملف. " +
-                        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                            "في Android 10 قد تظهر موافقة منفصلة لكل ملف محمي، وإذا رفضت إحدى الموافقات سيتوقف باقي الحذف."
-                        } else {
-                            "في Android 11 فأحدث يرسل التطبيق طلب موافقة جماعياً واحداً."
+                        when {
+                            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q ->
+                                "في Android 10 قد تظهر موافقة منفصلة لكل ملف محمي، وإذا رفضت إحدى الموافقات سيتوقف باقي الحذف."
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                                "في Android 11 فأحدث يرسل التطبيق طلب موافقة جماعياً واحداً."
+                            else ->
+                                "في هذا الإصدار القديم تُستخدم صلاحية التخزين الممنوحة للتطبيق لحذف العناصر المحددة."
                         }
                 )
             },
@@ -215,7 +218,7 @@ fun MediaBulkDeleteBar(
                                 Toast.LENGTH_LONG
                             ).show()
                         } else {
-                            val uris = uniqueUriStrings.map(Uri::parse)
+                            val uris = uniqueUriStrings.map { Uri.parse(it) }
                             isDeleting = true
                             scope.launch {
                                 val deletedUris = LinkedHashSet<Uri>()
