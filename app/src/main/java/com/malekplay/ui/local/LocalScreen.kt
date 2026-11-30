@@ -427,7 +427,8 @@ fun LocalScreen(
             MediaBulkDeleteBar(
                 mediaItems = selectedMedia,
                 onDeleted = viewModel::refresh,
-                onClearSelection = { selectedUris.clear() }
+                onClearSelection = { selectedUris.clear() },
+                onRemoveDeleted = { deleted -> selectedUris.removeAll(deleted) }
             )
         }
 
