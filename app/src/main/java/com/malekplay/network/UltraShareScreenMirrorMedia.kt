@@ -288,8 +288,9 @@ internal object VideoDecoderBufferFeeder {
         }
 
         buf.put(bytes, 0, bytes.size)
-        val flags = if (isIdr) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-        adapter.queueInputBuffer(inIdx, 0, bytes.size, ptsUs, flags)
+        // KEY_FRAME is an output-buffer flag. The decoder identifies IDR from the
+        // encoded H.264 NAL units themselves; queue decoder input with no output flags.
+        adapter.queueInputBuffer(inIdx, 0, bytes.size, ptsUs, 0)
         adapter.drainOutputs(renderToSurface)
         return VideoInputFeedResult.FED
     }
