@@ -1029,7 +1029,9 @@ internal class AndroidScreenMirrorCapturer(
         if (rawW == prevSourceW && rawH == prevSourceH) return
 
         val baseProfile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
-            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO
+            mode = qualityMode,
+            preset = qualityPreset,
+            viewerCapabilities = negotiatedViewerCapabilities
         )
         val expected = UltraShareScreenMirrorPolicy.computeAlignedVideoSize(
             rawW, rawH, baseProfile.maxWidth, baseProfile.maxHeight
