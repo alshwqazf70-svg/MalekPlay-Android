@@ -49,7 +49,7 @@ private enum class DeleteAttempt {
 }
 
 internal fun distinctMediaStoreDeleteUriStrings(values: Iterable<String>): List<String> =
-    LinkedHashSet(values).toList()
+    values.toCollection(LinkedHashSet())
 
 internal fun isMediaStoreDeleteUriString(value: String): Boolean {
     val parsed = runCatching { java.net.URI(value) }.getOrNull() ?: return false
