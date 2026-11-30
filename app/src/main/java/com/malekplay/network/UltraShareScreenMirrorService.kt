@@ -545,7 +545,8 @@ class UltraShareScreenMirrorService : Service() {
                 UltraShareDiagnostics.event("SCREEN_MIRROR_CONTROL", "CAPABILITIES_REJECTED_UNAUTHORIZED")
                 return
             }
-            instance.viewerCapabilities[viewerPeerId] = capabilities
+            val previous = instance.viewerCapabilities.put(viewerPeerId, capabilities)
+            if (previous == capabilities) return
             instance.screenCapturer?.updateViewerCapabilities(instance.viewerCapabilities.values.toList())
             UltraShareDiagnostics.event(
                 "SCREEN_MIRROR_CONTROL",
