@@ -1397,9 +1397,65 @@ object UltraShareWifiDirect {
                 if (removed) close()
                 callbacks.forEach { callback -> runCatching { callback(removed) } }
             }
-            stopInvitationDiscoveryChecked {
-                stopInvitationAdvertisementChecked {
-                    removeGroup(finish)
+            stopInvitationDiscoveryChecked { discoveryStopped ->
+                stopInvitationAdvertisementChecked { advertisementStopped ->
+                    if (!discoveryStopped || !advertisementStopped) {
+                        UltraShareDiagnostics.event(
+                            "WIFI_DIRECT",
+                            "GROUP_REMOVAL_CONTINUES_AFTER_DISCOVERY_CLEANUP_FAILURE",
+                            mapOf(
+                                "discoveryStopped" to discoveryStopped,
+                                "advertisementStopped" to advertisementStopped
+                            )
+                        )
+                    }
+                    // Discovery/DNS-SD cleanup is best-effort; it must never prevent
+                    // removeGroup from being issued when the room is explicitly stopped.
+                    removeGroupWithRetry(attempt = 1, onComplete = finish)
+                }
+            }
+        }
+
+        /**
+         * Android/OEM P2P stacks can transiently reject removeGroup or omit its callback.
+         * Retry the exact same session cleanup serially; never report success unless Android
+         * confirms removal or requestConnectionInfo verifies that no group remains formed.
+         */
+        @SuppressLint("MissingPermission")
+        private fun removeGroupWithRetry(attempt: Int, onComplete: (Boolean) -> Unit) {
+            if (closed) {
+                onComplete(false)
+                return
+            }
+            removeGroup { removed ->
+                if (removed) {
+                    UltraShareDiagnostics.event(
+                        "WIFI_DIRECT",
+                        "GROUP_REMOVAL_CONFIRMED",
+                        mapOf("attempt" to attempt)
+                    )
+                    onComplete(true)
+                } else if (shouldRetryWifiDirectGroupRemoval(attempt)) {
+                    val delayMs = wifiDirectGroupRemovalRetryDelayMs(attempt)
+                    UltraShareDiagnostics.event(
+                        "WIFI_DIRECT",
+                        "GROUP_REMOVAL_RETRY_SCHEDULED",
+                        mapOf("attempt" to attempt, "nextAttempt" to attempt + 1, "delayMs" to delayMs)
+                    )
+                    mainHandler.postDelayed({
+                        if (closed) {
+                            onComplete(false)
+                        } else {
+                            removeGroupWithRetry(attempt + 1, onComplete)
+                        }
+                    }, delayMs)
+                } else {
+                    UltraShareDiagnostics.event(
+                        "WIFI_DIRECT",
+                        "GROUP_REMOVAL_RETRIES_EXHAUSTED",
+                        mapOf("attempts" to attempt)
+                    )
+                    onComplete(false)
                 }
             }
         }
@@ -2848,6 +2904,18 @@ internal fun shouldRetryWifiDirectConnectFailure(reason: Int, attempt: Int): Boo
 /** A silent connect() ActionListener is treated as a transient framework ERROR. */
 internal fun shouldRetryWifiDirectConnectCallbackTimeout(attempt: Int): Boolean =
     shouldRetryWifiDirectConnectFailure(WifiP2pManager.ERROR, attempt)
+
+/** A failed group removal gets two bounded retries after the initial attempt. */
+internal const val WIFI_DIRECT_GROUP_REMOVAL_MAX_ATTEMPTS = 3
+
+internal fun shouldRetryWifiDirectGroupRemoval(attempt: Int): Boolean =
+    attempt in 1 until WIFI_DIRECT_GROUP_REMOVAL_MAX_ATTEMPTS
+
+internal fun wifiDirectGroupRemovalRetryDelayMs(attempt: Int): Long = when (attempt) {
+    1 -> 350L
+    2 -> 900L
+    else -> 0L
+}
 
 
 /** Converts the Android P2P radio extra to a stable diagnostic label. */
