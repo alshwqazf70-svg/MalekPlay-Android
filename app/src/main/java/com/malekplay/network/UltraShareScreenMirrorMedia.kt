@@ -647,9 +647,11 @@ internal class AndroidScreenMirrorCapturer(
     ): List<H264EncoderCandidate> {
         val memMb = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
             ?.memoryClass ?: 256
-        val baseProfile = UltraShareScreenMirrorPolicy.selectCaptureProfile(
-            memoryClassMb = memMb,
-            activeViewers = hub.activeViewerCount().coerceAtLeast(1)
+        // AUTO is intentionally conservative until every connected viewer has
+        // reported verified decoder limits through the authenticated control channel.
+        // This protects legacy Android 6 viewers instead of assuming host RAM == viewer capacity.
+        val baseProfile = UltraShareScreenMirrorPolicy.resolveCaptureProfile(
+            mode = UltraShareScreenMirrorPolicy.MirrorQualityMode.AUTO
         )
         val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val descriptors = mutableListOf<H264CodecDescriptor>()
