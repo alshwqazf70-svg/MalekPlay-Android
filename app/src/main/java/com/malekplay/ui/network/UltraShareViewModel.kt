@@ -3584,7 +3584,29 @@ private fun forgetApprovedSenderTarget(host: String) {
         scanJob?.cancel()
         wifiDirectScanTimeout?.cancel()
         bluetoothScanTimeout?.cancel()
-        wifiDirectSession?.close()
+        val serviceState = UltraShareForegroundService.state.value
+        val mirrorState = UltraShareScreenMirrorService.hostState.value
+        val currentUiState = _state.value
+        val roomMustOutliveUi = serviceState.receiving ||
+            serviceState.sending ||
+            serviceState.activePeers.isNotEmpty() ||
+            serviceState.roomPeers.isNotEmpty() ||
+            serviceState.approvedSenderPeerHosts.isNotEmpty() ||
+            serviceState.meshRoomReady ||
+            mirrorState.active ||
+            mirrorState.starting ||
+            currentUiState.incomingMirrorOffer != null ||
+            currentUiState.watchingMirrorSession != null
+        val p2pSession = wifiDirectSession
+        if (p2pSession != null && roomMustOutliveUi) {
+            // The foreground service owns the live room after navigation leaves.
+            // Detach callbacks that capture this ViewModel, but keep the session
+            // registered process-wide so notification stop can still remove P2P.
+            p2pSession.detachUiCallbacks()
+            UltraShareDiagnostics.event("WIFI_DIRECT", "SESSION_RETAINED_FOR_BACKGROUND_ROOM")
+        } else {
+            p2pSession?.close()
+        }
         wifiDirectSession = null
         bluetoothSession?.close()
         bluetoothSession = null
