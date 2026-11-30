@@ -35,11 +35,11 @@ object UltraShareWifiDirect {
         context: Context,
         private val manager: WifiP2pManager,
         initialChannel: WifiP2pManager.Channel,
-        private val onPeers: (List<Peer>) -> Unit,
-        private val onConnected: (host: String?, isGroupOwner: Boolean) -> Unit,
-        private val onError: (String) -> Unit,
-        private val onLocalAddress: (String?) -> Unit,
-        private val onGroupInfo: (ssid: String, passphrase: String, ownerAddress: String?, wifiSecurity: String) -> Unit
+        @Volatile private var onPeers: (List<Peer>) -> Unit,
+        @Volatile private var onConnected: (host: String?, isGroupOwner: Boolean) -> Unit,
+        @Volatile private var onError: (String) -> Unit,
+        @Volatile private var onLocalAddress: (String?) -> Unit,
+        @Volatile private var onGroupInfo: (ssid: String, passphrase: String, ownerAddress: String?, wifiSecurity: String) -> Unit
     ) : Closeable {
         private val appContext = context.applicationContext
         @Volatile private var channel: WifiP2pManager.Channel = initialChannel
@@ -2656,6 +2656,19 @@ object UltraShareWifiDirect {
             } catch (failure: RuntimeException) {
                 reportError(failure.localizedMessage ?: "تعذرت إعادة تهيئة قناة Wi-Fi Direct.")
             }
+        }
+
+        /**
+         * Releases UI/ViewModel captures while retaining the process-owned P2P session.
+         * The foreground service can still stop the group through stopActiveSession(),
+         * even after the navigation owner has been cleared.
+         */
+        fun detachUiCallbacks() {
+            onPeers = {}
+            onConnected = { _, _ -> }
+            onError = {}
+            onLocalAddress = {}
+            onGroupInfo = { _, _, _, _ -> }
         }
 
         @SuppressLint("MissingPermission")
