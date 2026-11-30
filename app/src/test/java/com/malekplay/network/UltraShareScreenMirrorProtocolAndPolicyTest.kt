@@ -495,7 +495,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
         assertEquals(VideoInputFeedResult.FED, fed)
         assertEquals(4, queuedIndex)
         assertEquals(24, queuedSize)
-        // IDR is carried in the H.264 payload; KEY_FRAME is not a decoder input flag.
+        // IDR is carried in the H.264 payload; decoder input uses no KEY_FRAME flag.
         assertEquals(0, queuedFlags)
     }
 
