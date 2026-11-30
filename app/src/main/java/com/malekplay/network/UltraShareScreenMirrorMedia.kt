@@ -234,6 +234,16 @@ internal enum class VideoInputFeedResult {
 }
 
 /**
+ * The rendered-frame callback is only needed to confirm the first visible frame.
+ * Once delivered, later callbacks must not keep waking a handler on every frame.
+ */
+internal class OneShotFrameRenderGate {
+    private val delivered = AtomicBoolean(false)
+
+    fun markRendered(): Boolean = delivered.compareAndSet(false, true)
+}
+
+/**
  * Feeds complete encoded video frames into [VideoCodecBufferAdapter] without truncation
  * or unbounded buffering; drops whole frames and triggers IDR recovery on pressure.
  */
@@ -1519,11 +1529,14 @@ internal class AndroidScreenMirrorDecoder(
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             // Available on API 23+ (minSdk = 23): confirms a frame was actually rendered onto Surface.
             val activeCodec = codec
+            val firstFrameGate = OneShotFrameRenderGate()
             activeCodec.setOnFrameRenderedListener(
                 { _, _, _ ->
                     var shouldNotify = false
                     synchronized(lock) {
-                        if (!closed && videoDecoder === activeCodec && !notifiedFirstFrameForCurrentDecoder) {
+                        if (!closed && videoDecoder === activeCodec &&
+                            !notifiedFirstFrameForCurrentDecoder && firstFrameGate.markRendered()
+                        ) {
                             notifiedFirstFrameForCurrentDecoder = true
                             consecutiveVideoDecodeFailures = 0
                             shouldNotify = true
@@ -1531,6 +1544,12 @@ internal class AndroidScreenMirrorDecoder(
                     }
                     if (shouldNotify) {
                         onFirstFrameRendered()
+                        // This listener only proves that the first frame reached the Surface.
+                        // Unregister it after that one event to avoid a callback/handler wake-up
+                        // for every subsequent frame on low-power legacy devices.
+                        renderCallbackHandler.post {
+                            runCatching { activeCodec.setOnFrameRenderedListener(null, null) }
+                        }
                     }
                 },
                 renderCallbackHandler
