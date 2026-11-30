@@ -1373,7 +1373,9 @@ object UltraShareWifiDirect {
             if (shutdownInProgress) return
             shutdownInProgress = true
             shutdownFailed = false
+            val pendingConnect = connectionInProgress
             connectionInProgress = false
+            if (pendingConnect) runCatching { manager.cancelConnect(channel, null) }
             connectionAttemptToken++
             connectionInfoRequestToken++
             groupCredentialsRequestToken++
@@ -1410,7 +1412,9 @@ object UltraShareWifiDirect {
             }
             // Invalidate every callback and retry from the group being removed before
             // crossing the asynchronous Android framework boundary.
+            val pendingConnect = connectionInProgress
             connectionInProgress = false
+            if (pendingConnect) runCatching { manager.cancelConnect(channel, null) }
             connectionAttemptToken++
             connectionInfoRequestToken++
             groupCredentialsRequestToken++
