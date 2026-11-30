@@ -72,6 +72,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
 
         assertFalse(result.accepted)
         assertTrue(result.droppedVideoFrame)
+        assertTrue("A rejected IDR/delta must request a fresh keyframe.", result.shouldRequestKeyframe)
         assertEquals(2, queue.size())
         assertEquals(24, queue.bytes())
     }
