@@ -300,9 +300,11 @@ class ScreenMirrorViewerClient internal constructor(
                                     UltraShareScreenMirrorProtocol.FrameType.SCREEN_PROTECTED -> {
                                         val protectedActive = frame.payload.firstOrNull() == 1.toByte()
                                         synchronized(playbackLock) {
+                                            val nowMs = monotonicNowMs()
                                             val curRendered = playbackTracker.firstFrameRendered
+                                            playbackTracker.onProtectedScreenStateChanged(protectedActive, nowMs)
                                             if (!protectedActive && !curRendered) {
-                                                playbackTracker.onSurfaceOrDecoderReset(monotonicNowMs())
+                                                playbackTracker.onSurfaceOrDecoderReset(nowMs)
                                             }
                                             _status.value = _status.value.copy(
                                                 phase = when {
