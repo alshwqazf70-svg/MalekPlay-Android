@@ -3587,8 +3587,7 @@ private fun forgetApprovedSenderTarget(host: String) {
         val serviceState = UltraShareForegroundService.state.value
         val mirrorState = UltraShareScreenMirrorService.hostState.value
         val currentUiState = _state.value
-        val roomMustOutliveUi = serviceState.receiving ||
-            serviceState.sending ||
+        val roomMustOutliveUi = serviceState.sending ||
             serviceState.activePeers.isNotEmpty() ||
             serviceState.roomPeers.isNotEmpty() ||
             serviceState.approvedSenderPeerHosts.isNotEmpty() ||
