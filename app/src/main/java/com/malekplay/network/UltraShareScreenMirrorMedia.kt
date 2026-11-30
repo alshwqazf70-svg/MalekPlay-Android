@@ -1510,48 +1510,63 @@ internal class AndroidScreenMirrorDecoder(
     private var notifiedFirstFrameForCurrentDecoder = false
     private var closed = false
 
+    /**
+     * Surface lifecycle callbacks commonly originate on the UI thread. Never let them
+     * wait for a MediaCodec operation: enqueue lifecycle work on the decoder callback
+     * looper, where it is serialized with codec callbacks and teardown.
+     */
     fun attachSurface(surface: Surface?) {
-        synchronized(lock) {
-            if (closed) return
-            if (surface != null && outputSurface === surface && videoDecoder != null && surface.isValid) {
-                return
-            }
-            outputSurface = surface
-            if (surface == null) {
-                releaseVideoDecoderOnly()
-                sequenceTracker.reset(awaitIdr = true)
-                onSurfaceOrDecoderReset()
-            } else {
-                onSurfaceOrDecoderReset()
-                if (lastVideoConfig != null && configuredWidth > 0 && configuredHeight > 0) {
-                    runCatching {
-                        configureVideoDecoderLocked(lastVideoConfig!!, configuredWidth, configuredHeight)
-                    }.onFailure { err ->
-                        onDecoderError(err.localizedMessage ?: "تعذر تهيئة مفكك ترميز الفيديو.")
-                    }
-                    onRequestKeyframe()
+        if (closed) return
+        renderCallbackHandler.post {
+            synchronized(lock) {
+                if (closed) return@synchronized
+                if (surface != null && outputSurface === surface && videoDecoder != null && surface.isValid) {
+                    return@synchronized
+                }
+                outputSurface = surface
+                if (surface == null) {
+                    releaseVideoDecoderOnly()
+                    sequenceTracker.reset(awaitIdr = true)
+                    onSurfaceOrDecoderReset()
                 } else {
-                    onRequestKeyframe()
+                    if (!surface.isValid) {
+                        onDecoderError("سطح العرض (Surface) غير صالح.")
+                        return@synchronized
+                    }
+                    onSurfaceOrDecoderReset()
+                    if (lastVideoConfig != null && configuredWidth > 0 && configuredHeight > 0) {
+                        runCatching {
+                            configureVideoDecoderLocked(lastVideoConfig!!, configuredWidth, configuredHeight)
+                        }.onFailure { err ->
+                            onDecoderError(err.localizedMessage ?: "تعذر تهيئة مفكك ترميز الفيديو.")
+                        }
+                        onRequestKeyframe()
+                    } else {
+                        onRequestKeyframe()
+                    }
                 }
             }
         }
     }
 
     fun reinitializeForRetry() {
-        synchronized(lock) {
-            if (closed) return
-            consecutiveVideoDecodeFailures = 0
-            sequenceTracker.reset(awaitIdr = true)
-            onSurfaceOrDecoderReset()
-            val cfg = lastVideoConfig
-            if (outputSurface != null && cfg != null && configuredWidth > 0 && configuredHeight > 0) {
-                runCatching {
-                    configureVideoDecoderLocked(cfg, configuredWidth, configuredHeight)
-                }.onFailure { err ->
-                    onDecoderError(err.localizedMessage ?: "تعذر إعادة تهيئة مفكك ترميز الفيديو.")
+        if (closed) return
+        renderCallbackHandler.post {
+            synchronized(lock) {
+                if (closed) return@synchronized
+                consecutiveVideoDecodeFailures = 0
+                sequenceTracker.reset(awaitIdr = true)
+                onSurfaceOrDecoderReset()
+                val cfg = lastVideoConfig
+                if (outputSurface != null && cfg != null && configuredWidth > 0 && configuredHeight > 0) {
+                    runCatching {
+                        configureVideoDecoderLocked(cfg, configuredWidth, configuredHeight)
+                    }.onFailure { err ->
+                        onDecoderError(err.localizedMessage ?: "تعذر إعادة تهيئة مفكك ترميز الفيديو.")
+                    }
                 }
+                onRequestKeyframe()
             }
-            onRequestKeyframe()
         }
     }
 
@@ -1716,14 +1731,19 @@ internal class AndroidScreenMirrorDecoder(
                     codec.queueInputBuffer(index, offset, size, ptsUs, flags)
                 }
                 override fun drainOutputs(renderToSurface: Boolean) {
-                    while (true) {
+                    // Bound work per network-frame dispatch. A broken/slow vendor codec
+                    // must not monopolize the socket reader while it drains an endless queue.
+                    var drained = 0
+                    while (drained < 32) {
                         val outIdx = codec.dequeueOutputBuffer(info, 0L)
                         if (outIdx >= 0) {
-                            val shouldRender = renderToSurface && info.size > 0
+                            val outputSize = info.size
+                            val shouldRender = renderToSurface && outputSize > 0
                             codec.releaseOutputBuffer(outIdx, shouldRender)
+                            drained++
                             // This callback only advances the pre-first-frame diagnostic stage.
                             // Once the first Surface render is confirmed, avoid per-frame StateFlow work.
-                            if (info.size > 0 && !notifiedFirstFrameForCurrentDecoder) {
+                            if (outputSize > 0 && !notifiedFirstFrameForCurrentDecoder) {
                                 onFrameDecoded(shouldRender)
                             }
                         } else {
@@ -1885,12 +1905,16 @@ internal class AndroidScreenMirrorDecoder(
     }
 
     fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-            outputSurface = null
-            releaseVideoDecoderOnly()
-            releaseAudioOnly()
+        // Mark closed synchronously so incoming network frames stop immediately, but
+        // perform potentially blocking codec teardown away from the UI/caller thread.
+        if (closed) return
+        closed = true
+        renderCallbackHandler.post {
+            synchronized(lock) {
+                outputSurface = null
+                releaseVideoDecoderOnly()
+                releaseAudioOnly()
+            }
             runCatching { renderCallbackThread.quitSafely() }
         }
     }
