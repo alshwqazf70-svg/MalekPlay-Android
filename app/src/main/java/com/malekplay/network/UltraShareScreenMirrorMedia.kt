@@ -1886,9 +1886,13 @@ internal class AndroidScreenMirrorDecoder(
     }
 
     private fun releaseVideoDecoderOnly() {
-        runCatching { videoDecoder?.stop() }
-        runCatching { videoDecoder?.release() }
+        val codec = videoDecoder ?: return
+        // Detach the reference first so a late render callback cannot report a frame
+        // from a decoder that is already being retired.
         videoDecoder = null
+        runCatching { codec.setOnFrameRenderedListener(null, null) }
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
     }
 
     private fun releaseAudioOnly() {
