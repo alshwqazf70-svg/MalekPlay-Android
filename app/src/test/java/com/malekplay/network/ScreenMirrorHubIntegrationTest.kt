@@ -303,7 +303,13 @@ class ScreenMirrorHubIntegrationTest {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                         it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
                 }.map { it.header.mediaSeq }
-                assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), videoSeqs)
+                // The writer may have transmitted zero, one, or both old-configuration frames
+                // before the replacement VIDEO_CONFIG reached its queue. Once the new
+                // config is queued, only the fresh IDR and its dependent frames may follow.
+                assertTrue(videoSeqs.size >= 4)
+                assertEquals(listOf(3L, 4L, 5L, 6L), videoSeqs.takeLast(4))
+                assertTrue(videoSeqs.dropLast(4).all { it == 1L || it == 2L })
+                assertEquals(videoSeqs.dropLast(4).sorted(), videoSeqs.dropLast(4))
 
                 val audioSeqs = received.filter {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME

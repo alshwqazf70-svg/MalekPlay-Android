@@ -601,6 +601,7 @@ class UltraShareScreenMirrorProtocolAndPolicyTest {
             tracker.evaluateStreamStallWatchdog(5_500L)
         )
         tracker.onVideoFrameReceived(6_000L)
+        tracker.onVideoOutputProgress(6_000L)
 
         assertEquals(
             MirrorViewerPlaybackTracker.WatchdogAction.NONE,
