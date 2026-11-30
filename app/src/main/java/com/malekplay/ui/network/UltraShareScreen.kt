@@ -1225,6 +1225,11 @@ class LegacyUltraShareViewModel @Inject constructor(
             }
         }
     }
+    /** Explicit room-stop action used by the legacy room screen. */
+    fun stopRoom() {
+        stopReceiving()
+    }
+
     fun stopReceiving() {
         hotspotNetworkCallback?.let { callback ->
             val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
