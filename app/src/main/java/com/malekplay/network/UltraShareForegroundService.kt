@@ -358,7 +358,7 @@ class UltraShareForegroundService : Service() {
         java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     )
     private val terminatedMirrorSessionRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
+    @Volatile private var registeredMirrorLifecycleCallback: (() -> Unit)? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -382,6 +382,15 @@ class UltraShareForegroundService : Service() {
                 }
             }
         }
+        // Re-evaluate room lifetime after the independent projection service stops.
+        // This callback never changes pairing, peer authorization, or stream transport.
+        val mirrorLifecycleCallback: () -> Unit = {
+            serviceScope.launch(Dispatchers.Main.immediate) {
+                if (!isDestroyed) finishService()
+            }
+        }
+        registeredMirrorLifecycleCallback = mirrorLifecycleCallback
+        UltraShareScreenMirrorService.onRoomLifecycleChanged = mirrorLifecycleCallback
         // Refresh only stale speed values; no state emission occurs while rates are current.
         serviceScope.launch {
             while (true) {
@@ -1158,6 +1167,12 @@ class UltraShareForegroundService : Service() {
         idleDisconnectJob?.cancel()
         idleDisconnectJob = null
         UltraShareScreenMirrorService.stopMirroring(this)
+        registeredMirrorLifecycleCallback?.let { callback ->
+            if (UltraShareScreenMirrorService.onRoomLifecycleChanged === callback) {
+                UltraShareScreenMirrorService.onRoomLifecycleChanged = null
+            }
+        }
+        registeredMirrorLifecycleCallback = null
         UltraShareScreenMirrorService.authorizedViewersProvider = { emptySet() }
         UltraShareScreenMirrorService.onControlBroadcastRequired = null
         // Service destruction is a hard session boundary, regardless of whether this
