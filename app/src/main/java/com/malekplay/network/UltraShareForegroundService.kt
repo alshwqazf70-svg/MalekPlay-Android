@@ -359,6 +359,7 @@ class UltraShareForegroundService : Service() {
     )
     private val terminatedMirrorSessionRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var registeredMirrorLifecycleCallback: (() -> Unit)? = null
+    @Volatile private var serviceDestroyed: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -386,7 +387,7 @@ class UltraShareForegroundService : Service() {
         // This callback never changes pairing, peer authorization, or stream transport.
         val mirrorLifecycleCallback: () -> Unit = {
             serviceScope.launch(Dispatchers.Main.immediate) {
-                if (!isDestroyed) finishService()
+                if (!serviceDestroyed) finishService()
             }
         }
         registeredMirrorLifecycleCallback = mirrorLifecycleCallback
@@ -1164,6 +1165,7 @@ class UltraShareForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        serviceDestroyed = true
         idleDisconnectJob?.cancel()
         idleDisconnectJob = null
         UltraShareScreenMirrorService.stopMirroring(this)
