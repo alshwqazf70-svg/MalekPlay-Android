@@ -343,6 +343,7 @@ class UltraShareScreenMirrorService : Service() {
             starting = false,
             statusMessage = reason
         )
+        notifyRoomLifecycleChanged()
     }
 
     private fun stopMirroringSessionInternal(
@@ -412,6 +413,7 @@ class UltraShareScreenMirrorService : Service() {
                 lastState.statusMessage
             }
         )
+        notifyRoomLifecycleChanged()
         super.onDestroy()
     }
 
@@ -482,6 +484,11 @@ class UltraShareScreenMirrorService : Service() {
         @Volatile private var activeInstance: UltraShareScreenMirrorService? = null
         @Volatile var authorizedViewersProvider: () -> Set<String> = { emptySet() }
         @Volatile var onControlBroadcastRequired: ((ByteArray) -> Unit)? = null
+        @Volatile var onRoomLifecycleChanged: (() -> Unit)? = null
+
+        internal fun notifyRoomLifecycleChanged() {
+            runCatching { onRoomLifecycleChanged?.invoke() }
+        }
 
         fun startMirroring(
             context: Context,
