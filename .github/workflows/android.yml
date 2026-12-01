@@ -163,7 +163,8 @@ jobs:
           echo "## Release APK signature verification" >> "$GITHUB_STEP_SUMMARY"
           for apk in "${apks[@]}"; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
-            echo "Signed and verified: $apk" | tee -a "$GITHUB_STEP_SUMMARY"
+            bash .github/scripts/verify-release-artifact-signature.sh apk "$apk"
+            echo "Signed, verified, and matched to the release keystore: $apk" | tee -a "$GITHUB_STEP_SUMMARY"
             stat -c '%n %s bytes' "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Upload optimized Release APKs
@@ -219,9 +220,15 @@ jobs:
           printf '%s' "$MALEKPLAY_RELEASE_STORE_BASE64" | base64 --decode > "$MALEKPLAY_RELEASE_STORE_FILE"
           chmod 600 "$MALEKPLAY_RELEASE_STORE_FILE"
           test -s "$MALEKPLAY_RELEASE_STORE_FILE"
+          actual_sha256="$(sha256sum "$MALEKPLAY_RELEASE_STORE_FILE" | awk '{print $1}')"
+          expected_sha256="ec3b5a5a14f5b634b82cfb20d1956fdb77d594b166fd8a72b0079c4098989e73"
+          if [ "$actual_sha256" != "$expected_sha256" ]; then
+            echo "::error::Decoded signing file SHA-256 does not match the verified local PKCS12 backup."
+            exit 1
+          fi
           openssl pkcs12 -in "$MALEKPLAY_RELEASE_STORE_FILE" -info -noout \
             -passin env:MALEKPLAY_RELEASE_STORE_PASSWORD >/dev/null 2>&1
-          echo "Release signing keystore restored and validated."
+          echo "Release signing keystore restored, checksum matched, and password validated."
       - name: Assemble Google Play Android App Bundle
         run: |
           ./gradlew --stacktrace --max-workers=2 \
@@ -233,7 +240,8 @@ jobs:
           test -s "$aab"
           jarsigner -verify -verbose -certs "$aab" > /tmp/malekplayer-aab-signature.txt
           grep -q "jar verified." /tmp/malekplayer-aab-signature.txt
-          echo "Signed and verified: $aab" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/verify-release-artifact-signature.sh aab "$aab"
+          echo "Signed, verified, and matched to the release keystore: $aab" >> "$GITHUB_STEP_SUMMARY"
       - name: Measure Google Play App Bundle
         shell: bash
         run: |
