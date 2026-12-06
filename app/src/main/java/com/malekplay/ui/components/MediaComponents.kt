@@ -760,10 +760,27 @@ fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () 
     val approvalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                // Android 10 requires retrying the exact delete after consent.
                 deleteLegacyFile()
             } else {
-                Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
-                onDeleted()
+                // System consent is not proof of deletion on every OEM provider.
+                scope.launch {
+                    val stillExists = withContext(Dispatchers.IO) {
+                        resolver.query(
+                            media.uri,
+                            arrayOf(MediaStore.MediaColumns._ID),
+                            null,
+                            null,
+                            null
+                        )?.use { it.moveToFirst() } ?: true
+                    }
+                    if (stillExists) {
+                        Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في المكتبة", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
+                        onDeleted()
+                    }
+                }
             }
         }
     }
@@ -773,11 +790,24 @@ fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () 
     deleteLegacyFile = {
         scope.launch {
             try {
-                val deleted = withContext(Dispatchers.IO) { resolver.delete(media.uri, null, null) }
-                if (deleted > 0) {
+                withContext(Dispatchers.IO) { resolver.delete(media.uri, null, null) }
+                // Verify the row disappeared instead of trusting the provider's
+                // affected-row count (some device providers can report stale results).
+                val stillExists = withContext(Dispatchers.IO) {
+                    resolver.query(
+                        media.uri,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        null,
+                        null,
+                        null
+                    )?.use { it.moveToFirst() } ?: true
+                }
+                if (!stillExists) {
                     Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
                     onDeleted()
-                } else Toast.makeText(context, "تعذر حذف الملف أو أنه غير موجود", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في المكتبة", Toast.LENGTH_LONG).show()
+                }
             } catch (security: RecoverableSecurityException) {
                 if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) requestApproval(security.userAction.actionIntent.intentSender)
                 else Toast.makeText(context, "لا يملك التطبيق إذن حذف هذا الملف", Toast.LENGTH_LONG).show()
