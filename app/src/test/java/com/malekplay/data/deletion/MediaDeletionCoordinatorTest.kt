@@ -130,6 +130,29 @@ class MediaDeletionCoordinatorTest {
     }
 
     @Test
+    fun unreadableLiveMediaStoreRowIsNeverMistakenForPhysicalDeletion() {
+        val inaccessibleButStillIndexed = TargetVerificationState(
+            originalFileExistsOnDisk = false,
+            currentMediaStoreFileExistsOnDisk = false,
+            trashedSiblingExistsOnDisk = false,
+            mediaStoreRowExists = true,
+            isTrashedInMediaStore = false,
+            currentMediaStoreDataPath = "/storage/emulated/0/Download/Track.mp3",
+            streamStillOpenable = false
+        )
+
+        assertFalse(
+            "A live row with a denied stream must remain a failed deletion, not fake success",
+            inaccessibleButStillIndexed.isPermanentlyDeleted("/storage/emulated/0/Download/Track.mp3")
+        )
+        assertTrue(
+            "Only after the row and stream are both gone may the item be confirmed deleted",
+            inaccessibleButStillIndexed.copy(mediaStoreRowExists = false)
+                .isPermanentlyDeleted("/storage/emulated/0/Download/Track.mp3")
+        )
+    }
+
+    @Test
     fun volumeExtractionPassThroughNormalizationAndSafBoundariesAreExact() {
         assertEquals(
             "external_primary",
