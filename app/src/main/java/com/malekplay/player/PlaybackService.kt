@@ -141,6 +141,9 @@ class PlaybackService : MediaSessionService() {
     @Inject
     lateinit var audioEffectsController: AudioEffectsController
 
+    @Inject
+    lateinit var activePlaybackDeletionBridge: ActivePlaybackDeletionBridge
+
     // ExoPlayer is application-looper confined; read its state on Main and let
     // MediaRepository switch to IO for database/preferences work.
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -277,6 +280,7 @@ class PlaybackService : MediaSessionService() {
             .setCallback(videoEffectSessionCallback)
             .setSessionActivity(buildSessionActivityIntent())
             .build()
+        activePlaybackDeletionBridge.attach(castPlayer, player)
     }
 
     /** Tracks connected output types so the equalizer UI can explain route changes. */
@@ -343,6 +347,7 @@ class PlaybackService : MediaSessionService() {
         assHandler?.release()
         assHandler = null
         mediaSession?.run {
+            activePlaybackDeletionBridge.detach(player)
             player.removeListener(progressListener)
             player.removeListener(videoEffectRouteListener)
             localExoPlayer?.removeListener(localVideoEffectListener)
