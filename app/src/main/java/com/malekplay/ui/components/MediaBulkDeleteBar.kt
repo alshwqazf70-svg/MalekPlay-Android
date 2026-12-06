@@ -279,8 +279,10 @@ fun MediaBulkDeleteBar(
 
                                 val safTargets = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
                                     uris.mapNotNull { uri ->
-                                        readSafMediaDeleteTarget(resolver, uri)?.let { uri to it }
-                                    }.toMap()
+                                        runCatching {
+                                            readSafMediaDeleteTarget(resolver, uri)?.let { uri to it }
+                                        }.getOrNull()
+                                    }.filterNotNull().toMap()
                                 } else emptyMap()
 
                                 try {
