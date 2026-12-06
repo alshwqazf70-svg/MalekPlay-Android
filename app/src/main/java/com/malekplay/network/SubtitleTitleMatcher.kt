@@ -65,7 +65,8 @@ object SubtitleTitleMatcher {
         "العاشر" to 10, "عاشر" to 10
     )
 
-    private val canonicalAliasGroups: List<Set<String>> = listOf(
+    private val canonicalAliasGroups: List<Set<String>> by lazy {
+        listOf(
         setOf(
             "avatar the last airbender",
             "avatar the legend of aang",
@@ -103,7 +104,8 @@ object SubtitleTitleMatcher {
         setOf("the dark knight", "فارس الظلام"),
         setOf("the godfather", "العراب"),
         setOf("spirited away", "sen to chihiro no kamikakushi", "المخطوفه")
-    ).map { group -> group.mapTo(LinkedHashSet()) { normalizeTitle(it) } }
+        ).map { group -> group.mapTo(LinkedHashSet()) { normalizeTitle(it) } }
+    }
 
     private val trailingYearRegex = Regex("""^(.*\S)\s+\(?((?:19|20)\d{2})\)?$""")
     private val sequelMarkerRegex = Regex(

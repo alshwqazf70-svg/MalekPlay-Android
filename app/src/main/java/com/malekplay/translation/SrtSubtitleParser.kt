@@ -398,10 +398,10 @@ internal object SrtSubtitleParser {
             }
 
             val normalizedLines = rawBlock.lineSequence().map { line ->
-                if (line.contains("-->") && isTimingLine(line)) {
+                if (line.contains("-->") && isTimingLine(line) && !isWebVtt) {
                     canonicalizeTimingLine(line, "srt")
                 } else if (line.contains("-->")) {
-                    vttTimestampPattern.replace(line) { match ->
+                    vttTimestampPattern.replace(cleanTimingLine(line)) { match ->
                         val hms = match.groupValues[1]
                         val frac = match.groupValues[2].padEnd(3, '0').take(3)
                         "$hms,$frac"

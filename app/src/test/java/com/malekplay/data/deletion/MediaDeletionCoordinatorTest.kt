@@ -1,5 +1,7 @@
 package com.malekplay.data.deletion
 
+import android.Manifest
+import android.app.Application
 import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentUris
@@ -44,6 +46,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
@@ -69,6 +72,8 @@ class MediaDeletionCoordinatorTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        Shadows.shadowOf(context as Application)
+            .grantPermissions(Manifest.permission.MANAGE_DOCUMENTS)
         tempRoot = Files.createTempDirectory("malekplay-deletion-test").toFile()
 
         fakeMediaProvider = RealisticFakeMediaProvider()
@@ -89,6 +94,8 @@ class MediaDeletionCoordinatorTest {
                 authority = EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
+                readPermission = Manifest.permission.MANAGE_DOCUMENTS
+                writePermission = Manifest.permission.MANAGE_DOCUMENTS
             }
         )
         ShadowContentResolver.registerProviderInternal(
@@ -111,9 +118,13 @@ class MediaDeletionCoordinatorTest {
 
     @After
     fun tearDown() {
-        database.close()
-        restoreWritableRecursively(tempRoot)
-        tempRoot.deleteRecursively()
+        if (::database.isInitialized) {
+            database.close()
+        }
+        if (::tempRoot.isInitialized) {
+            restoreWritableRecursively(tempRoot)
+            tempRoot.deleteRecursively()
+        }
     }
 
     @Test
