@@ -77,7 +77,8 @@ private suspend fun deleteMediaStoreItemBeforeAndroid11(
         val deletedRows = withContext(Dispatchers.IO) {
             resolver.delete(uri, null, null)
         }
-        if (deletedRows > 0) return DeleteAttempt.DELETED
+        // A positive row count is not sufficient on OEM MediaStore providers:
+        // verify that the item is no longer addressable before reporting success.
         return if (mediaStoreItemExists(resolver, uri)) {
             DeleteAttempt.FAILED
         } else {
@@ -97,7 +98,8 @@ private suspend fun deleteMediaStoreItemBeforeAndroid11(
         val retriedRows = withContext(Dispatchers.IO) {
             resolver.delete(uri, null, null)
         }
-        if (retriedRows > 0) return DeleteAttempt.DELETED
+        // Re-query after the user's recoverable approval; RESULT_OK alone
+        // does not prove that the provider actually removed the media row.
         return if (mediaStoreItemExists(resolver, uri)) {
             DeleteAttempt.FAILED
         } else {
