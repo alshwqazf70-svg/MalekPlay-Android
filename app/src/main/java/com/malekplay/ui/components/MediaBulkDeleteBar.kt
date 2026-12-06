@@ -74,7 +74,7 @@ private suspend fun deleteMediaStoreItemBeforeAndroid11(
     requestApproval: suspend (IntentSender) -> Boolean
 ): DeleteAttempt {
     try {
-        val deletedRows = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             resolver.delete(uri, null, null)
         }
         // A positive row count is not sufficient on OEM MediaStore providers:
@@ -95,7 +95,7 @@ private suspend fun deleteMediaStoreItemBeforeAndroid11(
             return DeleteAttempt.APPROVAL_DENIED
         }
 
-        val retriedRows = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             resolver.delete(uri, null, null)
         }
         // Re-query after the user's recoverable approval; RESULT_OK alone
