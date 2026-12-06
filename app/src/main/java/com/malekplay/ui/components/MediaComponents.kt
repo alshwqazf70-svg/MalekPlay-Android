@@ -95,100 +95,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-package com.malekplay.ui.components
-
-import android.annotation.SuppressLint
-
-import kotlinx.coroutines.launch
-import androidx.core.content.ContextCompat
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.compose.rememberLauncherForActivityResult
-import android.widget.Toast
-import android.content.pm.PackageManager
-import android.app.RecoverableSecurityException
-import android.Manifest
-import android.graphics.Bitmap
-import android.net.Uri
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
-import android.os.Build
-import android.provider.MediaStore
-import android.util.Size
-import android.util.LruCache
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.Image
-import androidx.compose.material3.ProgressIndicatorDefaults
-import com.malekplay.core.ui.theme.contrastingOnColor
-import com.malekplay.core.ui.util.formatBytes
-import com.malekplay.core.ui.util.formatDuration
-import com.malekplay.domain.model.LibraryItem
-import com.malekplay.domain.model.MediaFolder
-import com.malekplay.domain.model.MediaItem
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
-
 // --------------------------------------------------------------- thumbnails
 
 // A small, byte-bounded cache prevents scrolling back through the library from
@@ -837,6 +743,131 @@ fun EmptyState(
             actions()
         }
     }
+}
+
+/**
+ * Requests platform approval before deleting a MediaStore item.
+ * Android 6-9 use WRITE_EXTERNAL_STORAGE; Android 10 uses recoverable consent;
+ * Android 11+ uses the system delete confirmation UI.
+ */
+@SuppressLint("NewApi") // RecoverableSecurityException is handled only for Android 10; older versions use the legacy permission path.
+@Composable
+fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () -> Unit) {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val scope = rememberCoroutineScope()
+    var showConfirm by remember { mutableStateOf(false) }
+    // Declare the retry callback before registering launchers that invoke it.
+    var deleteLegacyFile: () -> Unit = {}
+    var pendingSafTarget by remember { mutableStateOf<SafMediaDeleteTarget?>(null) }
+    val safTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val target = pendingSafTarget
+        pendingSafTarget = null
+        if (tree != null && target != null) {
+            scope.launch {
+                val deleted = deleteExactSafMediaTarget(resolver, tree, target)
+                if (deleted && !safTargetStillExists(target)) {
+                    Toast.makeText(context, "تم حذف الملف نهائيًا من التنزيلات", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                } else {
+                    Toast.makeText(context, "لم يتم تأكيد حذف الملف من المجلد المحدد؛ لم نعلن نجاح الحذف", Toast.LENGTH_LONG).show()
+                }
+            }
+        } else if (target != null) {
+            Toast.makeText(context, "لم يتم اختيار مجلد؛ بقي الملف دون حذف", Toast.LENGTH_LONG).show()
+        }
+    }
+    val approvalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                // Android 10 requires retrying the exact delete after consent.
+                deleteLegacyFile()
+            } else {
+                // System consent is not proof of deletion on every OEM provider.
+                scope.launch {
+                    val stillExists = withContext(Dispatchers.IO) {
+                        resolver.query(
+                            media.uri,
+                            arrayOf(MediaStore.MediaColumns._ID),
+                            null,
+                            null,
+                            null
+                        )?.use { it.moveToFirst() } ?: true
+                    }
+                    if (stillExists) {
+                        Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في المكتبة", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
+                        onDeleted()
+                    }
+                }
+            }
+        }
+    }
+    fun requestApproval(sender: android.content.IntentSender) {
+        approvalLauncher.launch(IntentSenderRequest.Builder(sender).build())
+    }
+    deleteLegacyFile = {
+        scope.launch {
+            try {
+                // Capture the true filename/path before MediaStore can remove its row.
+                val safTarget = readSafMediaDeleteTarget(resolver, media.uri)
+                withContext(Dispatchers.IO) { resolver.delete(media.uri, null, null) }
+                val stillExists = withContext(Dispatchers.IO) {
+                    resolver.query(
+                        media.uri,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        null,
+                        null,
+                        null
+                    )?.use { it.moveToFirst() } ?: true
+                }
+                val backingFileExists = safTarget?.let(::safTargetStillExists) ?: stillExists
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && safTarget != null && backingFileExists) {
+                    pendingSafTarget = safTarget
+                    safTreeLauncher.launch(null)
+                } else if (!stillExists && !backingFileExists) {
+                    Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                } else {
+                    Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في التخزين", Toast.LENGTH_LONG).show()
+                }
+            } catch (security: RecoverableSecurityException) {
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) requestApproval(security.userAction.actionIntent.intentSender)
+                else Toast.makeText(context, "لا يملك التطبيق إذن حذف هذا الملف", Toast.LENGTH_LONG).show()
+            } catch (error: Exception) {
+                Toast.makeText(context, error.localizedMessage ?: "تعذر حذف الملف", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) deleteLegacyFile()
+        else Toast.makeText(context, "يلزم السماح بإدارة الملفات لحذفها", Toast.LENGTH_LONG).show()
+    }
+    IconButton(onClick = { showConfirm = true }) {
+        Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف ${media.displayTitle}",
+            tint = if (compact) Color.White else MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(if (compact) 18.dp else 22.dp))
+    }
+    if (showConfirm) AlertDialog(
+        onDismissRequest = { showConfirm = false },
+        title = { Text("تأكيد حذف الملف") },
+        text = { Text("هل تريد حذف «${media.displayTitle}» من الهاتف نهائيًا؟ سيطلب Android موافقتك قبل تنفيذ الحذف.") },
+        confirmButton = {
+            TextButton(onClick = {
+                showConfirm = false
+                if (media.uri.scheme != "content" || media.uri.authority != "media") {
+                    Toast.makeText(context, "الحذف المباشر متاح لملفات مكتبة الهاتف فقط", Toast.LENGTH_LONG).show()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try { requestApproval(MediaStore.createDeleteRequest(resolver, listOf(media.uri)).intentSender) }
+                    catch (error: Exception) { Toast.makeText(context, error.localizedMessage ?: "تعذر طلب إذن الحذف", Toast.LENGTH_LONG).show() }
+                } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) deleteLegacyFile()
+                else if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) deleteLegacyFile()
+                else permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("إلغاء") } }
+    )
 }
 
 /**
