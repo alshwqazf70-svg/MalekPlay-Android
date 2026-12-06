@@ -315,6 +315,59 @@ class MediaDeletionCoordinatorTest {
     }
 
     @Test
+    fun cancellingLaterBulkBatchDoesNotTriggerWriteOrSafFallbackDialogs() = runBlocking {
+        withTimeout(15_000L) {
+            val primaryDir = File(tempRoot, "cancel_primary").apply { mkdirs() }
+            val sdDir = File(tempRoot, "cancel_sd").apply { mkdirs() }
+            val firstFile = File(primaryDir, "Accepted.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val secondFile = File(sdDir, "Declined.mp4").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            primaryDir.setWritable(false)
+            sdDir.setWritable(false)
+
+            val first = seedMediaItem(501L, false, firstFile.name, firstFile, "external_primary", "Music/")
+            val second = seedMediaItem(502L, true, secondFile.name, secondFile, "34a1-9b02", "Movies/")
+            fakeMediaProvider.deleteBehavior = FakeDeleteBehavior.STANDARD_UNLINK_AND_DELETE_ROW
+
+            val harness = TestRequestHarness(context, fakeMediaProvider)
+            var requestCount = 0
+            var safPromptCount = 0
+            val bridge = object : MediaDeletionDialogBridge {
+                override suspend fun launchIntentSender(intentSender: IntentSender): Boolean {
+                    requestCount++
+                    if (requestCount == 1) {
+                        harness.approveIntentSender(intentSender)
+                        return true
+                    }
+                    return false // User declines the second volume/type batch.
+                }
+                override suspend fun requestWriteStoragePermission(): Boolean = true
+                override suspend fun requestSafDocumentTree(initialUri: Uri?): Uri? {
+                    safPromptCount++
+                    return null
+                }
+                override fun hasWriteStoragePermission(): Boolean = true
+                override suspend fun notifySafFallbackPrompt() = Unit
+            }
+            val coordinator = MediaDeletionCoordinator(
+                appContext = context,
+                mediaRepository = mediaRepository,
+                activePlaybackBridge = playbackBridge,
+                requestFactory = harness.requestFactory,
+                dialogBridgeOverride = bridge
+            )
+
+            val result = coordinator.deleteMedia(listOf(first, second))
+
+            assertEquals(2, requestCount)
+            assertEquals("No extra SAF prompt after explicit cancellation", 0, safPromptCount)
+            assertEquals(1, result.deletedCount)
+            assertEquals(1, result.failedCount)
+            assertFalse(firstFile.exists())
+            assertTrue("The declined item must remain untouched", secondFile.exists())
+        }
+    }
+
+    @Test
     fun bulkDeleteOemRecycleBinIsTrashedEscalatesViaCreateWriteRequestAndUnlinksAllFiles() = runBlocking {
         withTimeout(15_000L) {
         // Reproduces the exact OEM bulk-delete bug:
@@ -1090,13 +1143,17 @@ private class TestRequestHarness(
         }
     }
 
+    fun approveIntentSender(intentSender: IntentSender) {
+        pendingActions.remove(intentSender)?.invoke()
+    }
+
     fun buildDialogBridge(
         approveIntentSenders: Boolean,
         safTreeToGrant: Uri?
     ): MediaDeletionDialogBridge = object : MediaDeletionDialogBridge {
         override suspend fun launchIntentSender(intentSender: IntentSender): Boolean {
             if (!approveIntentSenders) return false
-            pendingActions.remove(intentSender)?.invoke()
+            approveIntentSender(intentSender)
             return true
         }
 
