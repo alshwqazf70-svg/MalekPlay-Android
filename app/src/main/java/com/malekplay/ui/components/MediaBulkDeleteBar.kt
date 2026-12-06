@@ -282,7 +282,7 @@ fun MediaBulkDeleteBar(
                                         runCatching {
                                             readSafMediaDeleteTarget(resolver, uri)?.let { uri to it }
                                         }.getOrNull()
-                                    }.filterNotNull().toMap()
+                                    }.toMap()
                                 } else emptyMap()
 
                                 try {
