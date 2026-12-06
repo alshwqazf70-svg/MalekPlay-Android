@@ -69,11 +69,14 @@ internal data class TargetVerificationState(
     fun isPermanentlyDeleted(knownDataPath: String?): Boolean {
         if (anyPhysicalFileExists) return false
         if (isTrashedInMediaStore) return false
-        return if (knownDataPath != null) {
-            !mediaStoreRowExists || !streamStillOpenable
-        } else {
-            !mediaStoreRowExists && !streamStillOpenable
-        }
+        // A failed stream-open is NOT proof of deletion: it can also mean that scoped
+        // storage or a provider denied read access while the MediaStore row still exists.
+        // Require both the physical-path probes to be clear (above) AND the row/URI to be
+        // gone. If a stale row remains after unlink, the coordinator must purge/resolve it
+        // through the granted MediaStore request rather than reporting success prematurely.
+        @Suppress("UNUSED_VARIABLE")
+        val hasKnownPath = knownDataPath != null
+        return !mediaStoreRowExists && !streamStillOpenable
     }
 }
 
