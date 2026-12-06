@@ -139,7 +139,7 @@ class MediaDeletionCoordinator internal constructor(
         dialogBridgeOverride = null
     )
 
-    private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val deletionMutex = Mutex()
 
     private val _isDeleting = MutableStateFlow(false)
@@ -336,11 +336,13 @@ class MediaDeletionCoordinator internal constructor(
         val snapshot = items.toList()
         coordinatorScope.launch {
             val result = deleteMedia(snapshot)
-            result.userMessageAr?.let { message ->
-                val duration = if (result.failedCount > 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-                Toast.makeText(appContext, message, duration).show()
+            withContext(Dispatchers.Main.immediate) {
+                result.userMessageAr?.let { message ->
+                    val duration = if (result.failedCount > 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    Toast.makeText(appContext, message, duration).show()
+                }
+                onCompleted(result)
             }
-            onCompleted(result)
         }
     }
 

@@ -43,6 +43,7 @@ class ActivePlaybackDeletionBridge @Inject constructor() {
         targetMediaIds: Set<String>
     ) {
         if (targetUris.isEmpty() && targetMediaIds.isEmpty()) return
+        if (sessionPlayerRef?.get() == null && localPlayerRef?.get() == null) return
         val uriStrings = targetUris.mapTo(HashSet()) { it.toString() }
         val mediaStoreKeys = buildSet {
             targetUris.forEach { uri -> extractCanonicalMediaStoreKey(uri)?.let(::add) }

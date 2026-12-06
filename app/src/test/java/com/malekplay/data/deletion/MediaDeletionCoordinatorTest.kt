@@ -37,6 +37,7 @@ import com.malekplay.domain.model.MediaItem
 import com.malekplay.player.ActivePlaybackDeletionBridge
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -200,6 +201,7 @@ class MediaDeletionCoordinatorTest {
 
     @Test
     fun singleDeleteRefusesFalseSuccessWhenMediaProviderDropsRowWithoutDeletingDiskFile() = runBlocking {
+        withTimeout(15_000L) {
         // Reproduces the exact single-delete bug: MediaProvider deletes the SQLite row (`qb.delete`)
         // while `deleteIfAllowed` fails to unlink the physical file on storage, and user declines SAF.
         val lockedDir = File(tempRoot, "sd_movies").apply { mkdirs() }
@@ -237,10 +239,12 @@ class MediaDeletionCoordinatorTest {
         assertFalse(result.allDeleted)
         assertNotNull(result.userMessageAr)
         assertTrue(result.userMessageAr!!.contains("تعذّر"))
+        }
     }
 
     @Test
     fun stubbornSdCardGhostFileIsPermanentlyUnlinkedViaSafFallbackAndPurgedFromRoom() = runBlocking {
+        withTimeout(15_000L) {
         val sdMoviesDir = File(tempRoot, "sd_34A1_Movies").apply { mkdirs() }
         val movieFile = File(sdMoviesDir, "PermanentDelete.mp4").apply {
             writeBytes(ByteArray(4096) { 0x2A })
@@ -283,10 +287,12 @@ class MediaDeletionCoordinatorTest {
         assertTrue(database.mediaDao().getMediaList(listOf(item.id)).isEmpty())
         assertFalse(database.userDataDao().observeFavouriteIds().first().contains(item.id))
         assertTrue(database.playlistDao().getPlaylistMediaIds("pl-1").isEmpty())
+        }
     }
 
     @Test
     fun bulkDeleteOemRecycleBinIsTrashedEscalatesViaCreateWriteRequestAndUnlinksAllFiles() = runBlocking {
+        withTimeout(15_000L) {
         // Reproduces the exact OEM bulk-delete bug:
         // 1. `createDeleteRequest` sets `IS_TRASHED = 1` and renames files to `.trashed-<ts>-<name>`.
         // 2. Single-ID URI queries (`AUDIO_MEDIA_ID`) have `matchTrashed = MATCH_INCLUDE`, so old
@@ -334,10 +340,12 @@ class MediaDeletionCoordinatorTest {
         val remainingFiles = musicDir.listFiles().orEmpty().toList()
         assertTrue("Directory must be completely empty, found: $remainingFiles", remainingFiles.isEmpty())
         assertEquals("تم حذف 3 ملفات نهائياً من الجهاز", result.userMessageAr)
+        }
     }
 
     @Test
     fun bulkDeleteHandlesCrossVolumeMixedAudioVideoAndStaleUriWithoutAbortingBatch() = runBlocking {
+        withTimeout(15_000L) {
         // Verifies:
         // 1. SD-card items receive volume-accurate `content://media/34a1-9b02/...` URIs so
         //    `MediaProvider.checkAccess` (`resolveVolumeName == extractVolumeName`) succeeds!
@@ -406,10 +414,12 @@ class MediaDeletionCoordinatorTest {
         assertFalse(primaryVideoFile.exists())
         assertFalse(primaryAudioFile.exists())
         assertFalse(sdVideoFile.exists())
+        }
     }
 
     @Test
     fun activePlaybackDeletionBridgeStopsSingleItemAndPrunesMatchingQueueItems() = runBlocking {
+        withTimeout(15_000L) {
         val bridge = ActivePlaybackDeletionBridge()
 
         // Case 1: Single playing item with synthetic `external` URI while deletion uses volume URI.
@@ -460,11 +470,13 @@ class MediaDeletionCoordinatorTest {
             ),
             multiQueue.map { it.mediaId }
         )
+        }
     }
 
     @Test
     @Config(sdk = [Build.VERSION_CODES.P])
     fun api28LegacyDeletionRequestsWriteStoragePermissionAndVerifiesPhysicalUnlink() = runBlocking {
+        withTimeout(15_000L) {
         val dir = File(tempRoot, "api28_videos").apply { mkdirs() }
         val videoFile = File(dir, "LegacyClip.mp4").apply { writeBytes(byteArrayOf(9, 8, 7, 6)) }
         val item = seedMediaItem(401L, true, "LegacyClip.mp4", videoFile, "external_primary", "Movies/")
@@ -497,6 +509,7 @@ class MediaDeletionCoordinatorTest {
         assertTrue(permissionRequested)
         assertEquals(1, result.deletedCount)
         assertFalse(videoFile.exists())
+        }
     }
 
     private suspend fun seedMediaItem(
