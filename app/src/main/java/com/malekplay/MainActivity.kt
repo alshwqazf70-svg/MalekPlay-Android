@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,6 +24,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import com.malekplay.core.ui.theme.MalekPlayTheme
 import com.malekplay.core.ui.util.MediaPermissions
+import com.malekplay.data.deletion.LocalMediaDeletionCoordinator
+import com.malekplay.data.deletion.MediaDeletionCoordinator
 import com.malekplay.navigation.MalekPlayNavHost
 import com.malekplay.player.PipController
 import com.malekplay.ui.settings.SettingsViewModel
@@ -42,11 +45,15 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var mediaRepository: MediaRepository
 
+    @Inject
+    lateinit var mediaDeletionCoordinator: MediaDeletionCoordinator
+
     /** Media handed over by another app, or null for a normal launch. */
     private var externalUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        mediaDeletionCoordinator.attachActivity(this)
         enableEdgeToEdge()
         externalUri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data
 
@@ -55,13 +62,17 @@ class MainActivity : ComponentActivity() {
             val settingsViewModel: SettingsViewModel = hiltViewModel()
             val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
 
-            MalekPlayTheme(
-                mode = settings.themeMode,
-                accent = settings.accent,
-                dynamicColor = settings.dynamicColor,
-                textColorMode = settings.textColorMode
+            CompositionLocalProvider(
+                LocalMediaDeletionCoordinator provides mediaDeletionCoordinator
             ) {
-                MalekPlayNavHost(externalUri = externalUri)
+                MalekPlayTheme(
+                    mode = settings.themeMode,
+                    accent = settings.accent,
+                    dynamicColor = settings.dynamicColor,
+                    textColorMode = settings.textColorMode
+                ) {
+                    MalekPlayNavHost(externalUri = externalUri)
+                }
             }
         }
         showFirstLaunchPermissionMessage()
@@ -197,6 +208,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mediaDeletionCoordinator.detachActivity(this)
         pipController.unbind()
         super.onDestroy()
     }
