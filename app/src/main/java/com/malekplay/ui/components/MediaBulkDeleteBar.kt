@@ -131,6 +131,42 @@ fun MediaBulkDeleteBar(
     var isDeleting by remember { mutableStateOf(false) }
     var pendingApproval by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var pendingPermission by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingSafTargets by remember { mutableStateOf<List<Pair<Uri, SafMediaDeleteTarget>>>(emptyList()) }
+
+    val safTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { tree ->
+        val targets = pendingSafTargets
+        pendingSafTargets = emptyList()
+        if (tree != null && targets.isNotEmpty()) {
+            scope.launch {
+                val deleted = LinkedHashSet<Uri>()
+                for ((uri, target) in targets) {
+                    if (deleteExactSafMediaTarget(resolver, tree, target) &&
+                        !safTargetStillExists(target)
+                    ) deleted.add(uri)
+                }
+                if (deleted.isNotEmpty()) {
+                    onRemoveDeleted(deleted)
+                    onDeleted()
+                    Toast.makeText(
+                        context,
+                        "تم حذف ${deleted.size} ملف فعليًا من المجلد المحدد",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (deleted.size == targets.size) onClearSelection()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "لم يؤكد مدير الملفات حذف أي ملف؛ بقيت العناصر دون اعتبارها محذوفة",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else if (targets.isNotEmpty()) {
+            Toast.makeText(context, "لم يتم اختيار مجلد؛ بقيت الملفات المحددة", Toast.LENGTH_LONG).show()
+        }
+    }
 
     val approvalLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -241,6 +277,12 @@ fun MediaBulkDeleteBar(
                                     }
                                 }
 
+                                val safTargets = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                                    uris.mapNotNull { uri ->
+                                        readSafMediaDeleteTarget(resolver, uri)?.let { uri to it }
+                                    }.toMap()
+                                } else emptyMap()
+
                                 try {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                         val request = withContext(Dispatchers.IO) {
@@ -347,6 +389,32 @@ fun MediaBulkDeleteBar(
                                     pendingApproval = null
                                     pendingPermission = null
                                     isDeleting = false
+                                }
+
+                                // Android 10 can remove a MediaStore row while leaving its
+                                // backing Download file on disk. Reconcile using the captured
+                                // original filename/path before declaring those items deleted.
+                                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                                    val orphaned = deletedUris.filter { uri ->
+                                        safTargets[uri]?.let(::safTargetStillExists) == true
+                                    }
+                                    orphaned.forEach { uri ->
+                                        deletedUris.remove(uri)
+                                        failedUris.add(uri)
+                                    }
+                                    val fallbackTargets = failedUris.mapNotNull { uri ->
+                                        safTargets[uri]?.takeIf(::safTargetStillExists)?.let { uri to it }
+                                    }
+                                    if (fallbackTargets.isNotEmpty()) {
+                                        pendingSafTargets = fallbackTargets
+                                        Toast.makeText(
+                                            context,
+                                            "اختر مجلد Download لإكمال حذف ${fallbackTargets.size} ملف متبقٍ عبر مدير ملفات Android",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        safTreeLauncher.launch(null)
+                                        return@launch
+                                    }
                                 }
 
                                 if (deletedUris.isNotEmpty()) {
