@@ -1,0 +1,40 @@
+name: Build lightweight media-delete diagnostic APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic-apk:
+    name: Build small Android 10+ deletion test app
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build diagnostic APK only
+        run: |
+          ./gradlew --no-daemon --max-workers=2 :delete-diagnostic:assembleDebug
+          test -s delete-diagnostic/build/outputs/apk/debug/delete-diagnostic-debug.apk
+      - name: Upload lightweight diagnostic APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MalekPlay-delete-diagnostic-Android10
+          path: delete-diagnostic/build/outputs/apk/debug/delete-diagnostic-debug.apk
+          if-no-files-found: error
+          retention-days: 14
