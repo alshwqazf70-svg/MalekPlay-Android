@@ -38,7 +38,9 @@ internal suspend fun readSafMediaDeleteTarget(
             val name = cursor.getString(nameIndex)?.trim().orEmpty()
             val absolute = cursor.getString(dataIndex)?.trim().orEmpty()
             val relative = if (pathIndex >= 0) cursor.getString(pathIndex).orEmpty() else ""
-            if (name.isBlank() || absolute.isBlank()) null
+            // Without RELATIVE_PATH we cannot safely distinguish same-named files
+            // in different folders, so do not offer a filename-only fallback.
+            if (name.isBlank() || absolute.isBlank() || relative.isBlank()) null
             else SafMediaDeleteTarget(name, relative, absolute)
         }
     }
