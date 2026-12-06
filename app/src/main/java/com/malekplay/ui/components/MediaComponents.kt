@@ -21,6 +21,7 @@ import android.content.pm.PackageManager
 import android.app.RecoverableSecurityException
 import android.Manifest
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
@@ -757,6 +758,24 @@ fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () 
     var showConfirm by remember { mutableStateOf(false) }
     // Declare the retry callback before registering launchers that invoke it.
     var deleteLegacyFile: () -> Unit = {}
+    var pendingSafTarget by remember { mutableStateOf<SafMediaDeleteTarget?>(null) }
+    val safTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val target = pendingSafTarget
+        pendingSafTarget = null
+        if (tree != null && target != null) {
+            scope.launch {
+                val deleted = deleteExactSafMediaTarget(resolver, tree, target)
+                if (deleted && !safTargetStillExists(target)) {
+                    Toast.makeText(context, "تم حذف الملف نهائيًا من التنزيلات", Toast.LENGTH_SHORT).show()
+                    onDeleted()
+                } else {
+                    Toast.makeText(context, "لم يتم تأكيد حذف الملف من المجلد المحدد؛ لم نعلن نجاح الحذف", Toast.LENGTH_LONG).show()
+                }
+            }
+        } else if (target != null) {
+            Toast.makeText(context, "لم يتم اختيار مجلد؛ بقي الملف دون حذف", Toast.LENGTH_LONG).show()
+        }
+    }
     val approvalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
@@ -790,9 +809,9 @@ fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () 
     deleteLegacyFile = {
         scope.launch {
             try {
+                // Capture the true filename/path before MediaStore can remove its row.
+                val safTarget = readSafMediaDeleteTarget(resolver, media.uri)
                 withContext(Dispatchers.IO) { resolver.delete(media.uri, null, null) }
-                // Verify the row disappeared instead of trusting the provider's
-                // affected-row count (some device providers can report stale results).
                 val stillExists = withContext(Dispatchers.IO) {
                     resolver.query(
                         media.uri,
@@ -802,11 +821,15 @@ fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () 
                         null
                     )?.use { it.moveToFirst() } ?: true
                 }
-                if (!stillExists) {
+                val backingFileExists = safTarget?.let(::safTargetStillExists) ?: stillExists
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && safTarget != null && backingFileExists) {
+                    pendingSafTarget = safTarget
+                    safTreeLauncher.launch(null)
+                } else if (!stillExists && !backingFileExists) {
                     Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
                     onDeleted()
                 } else {
-                    Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في المكتبة", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "لم يؤكد النظام حذف الملف؛ ما زال موجودًا في التخزين", Toast.LENGTH_LONG).show()
                 }
             } catch (security: RecoverableSecurityException) {
                 if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) requestApproval(security.userAction.actionIntent.intentSender)
