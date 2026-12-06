@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MalekPlayer"
-include(":app", ":ass-media-local")
+include(":app", ":ass-media-local", ":delete-diagnostic")
