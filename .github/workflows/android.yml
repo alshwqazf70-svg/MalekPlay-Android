@@ -9,7 +9,6 @@ on:
       - feature/zapya-engineering-analysis
       - arena/8b8ac1eb-malekplay-android
       - arena/8f44c921-malekplay-android
-      - arena/media-delete-port-20261206
   workflow_dispatch:
 
 concurrency:
