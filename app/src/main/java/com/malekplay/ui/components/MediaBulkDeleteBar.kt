@@ -408,6 +408,11 @@ fun MediaBulkDeleteBar(
                                         safTargets[uri]?.takeIf(::safTargetStillExists)?.let { uri to it }
                                     }
                                     if (fallbackTargets.isNotEmpty()) {
+                                        if (deletedUris.isNotEmpty()) {
+                                            onRemoveDeleted(deletedUris)
+                                            onDeleted()
+                                            deletedUris.clear()
+                                        }
                                         pendingSafTargets = fallbackTargets
                                         Toast.makeText(
                                             context,
