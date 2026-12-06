@@ -313,7 +313,7 @@ internal object MediaStoreDeletionSupport {
                 }
                 val extras = Bundle().apply {
                     putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
-                    putBoolean(MediaStore.QUERY_ARG_ALLOW_MOVEMENT, true)
+                    putBoolean("android:query-arg-allow-movement", true)
                 }
                 resolver.update(target.actionUri, values, extras)
             }

@@ -78,11 +78,6 @@ class MainActivity : ComponentActivity() {
         showFirstLaunchPermissionMessage()
     }
 
-    override fun onDestroy() {
-        mediaDeletionCoordinator.detachActivity(this)
-        super.onDestroy()
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Keep Activity.intent in sync: recreate()/onCreate must see the new URI.
@@ -213,6 +208,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mediaDeletionCoordinator.detachActivity(this)
         pipController.unbind()
         super.onDestroy()
     }
