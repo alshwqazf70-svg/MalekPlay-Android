@@ -1,6 +1,14 @@
 name: Build lightweight media-delete diagnostic APK
 
 on:
+  push:
+    branches:
+      - arena/8f44c921-malekplay-android
+    paths:
+      - "delete-diagnostic/**"
+      - ".github/workflows/media-delete-diagnostic.yml"
+      - "settings.gradle.kts"
+      - "gradle/libs.versions.toml"
   workflow_dispatch:
 
 permissions:
