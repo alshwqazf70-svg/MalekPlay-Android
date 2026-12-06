@@ -624,7 +624,9 @@ class MediaDeletionCoordinator internal constructor(
 
             val approved = bridge.launchIntentSender(intentSender)
             if (!approved) {
-                return !userApprovedAtLeastOneBatch
+                // A declined batch is an explicit user cancellation even if earlier batches
+                // were approved. Do not continue into write-grant or SAF fallback dialogs.
+                return true
             }
             userApprovedAtLeastOneBatch = true
 
@@ -671,7 +673,7 @@ class MediaDeletionCoordinator internal constructor(
                 } ?: continue
 
                 val writeApproved = bridge.launchIntentSender(writeSender)
-                if (!writeApproved) break
+                if (!writeApproved) return true
 
                 withContext(Dispatchers.IO) {
                     for (target in activeWriteBatch) {
@@ -719,7 +721,7 @@ class MediaDeletionCoordinator internal constructor(
                 notified = true
             }
             val initialUri = MediaStoreDeletionSupport.buildInitialSafFolderUri(stillNeedingTree.first())
-            val grantedTree = bridge.requestSafDocumentTree(initialUri) ?: break
+            val grantedTree = bridge.requestSafDocumentTree(initialUri) ?: return true
 
             withContext(Dispatchers.IO) {
                 // Apply the newly granted tree across ALL remaining targets (e.g. if user picked SD root).
