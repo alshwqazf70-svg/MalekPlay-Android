@@ -512,6 +512,50 @@ class MediaDeletionCoordinatorTest {
         }
     }
 
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun api29Android10AudioDeletionUsesVolumeAwareUriAndVerifiesPhysicalUnlink() = runBlocking {
+        withTimeout(15_000L) {
+            val dir = File(tempRoot, "api29_downloads").apply { mkdirs() }
+            val audioFile = File(dir, "Android10Track.mp3").apply {
+                writeBytes(byteArrayOf(1, 3, 5, 7, 9))
+            }
+            val item = seedMediaItem(
+                id = 402L,
+                isVideo = false,
+                title = "Android10Track.mp3",
+                file = audioFile,
+                volumeName = "external_primary",
+                relativePath = "Download/"
+            )
+            fakeMediaProvider.rows[402L]?.writeGrantedToCaller = true
+            fakeMediaProvider.enforceStrictVolumeCheck = true
+
+            val harness = TestRequestHarness(context, fakeMediaProvider)
+            val bridge = object : MediaDeletionDialogBridge {
+                override suspend fun launchIntentSender(intentSender: IntentSender): Boolean = false
+                override suspend fun requestWriteStoragePermission(): Boolean = false
+                override suspend fun requestSafDocumentTree(initialUri: Uri?): Uri? = null
+                override fun hasWriteStoragePermission(): Boolean = true
+                override suspend fun notifySafFallbackPrompt() = Unit
+            }
+            val coordinator = MediaDeletionCoordinator(
+                appContext = context,
+                mediaRepository = mediaRepository,
+                activePlaybackBridge = playbackBridge,
+                requestFactory = harness.requestFactory,
+                dialogBridgeOverride = bridge
+            )
+
+            val result = coordinator.deleteMedia(listOf(item))
+
+            assertEquals("Android 10 must confirm the physical audio file was unlinked", 1, result.deletedCount)
+            assertFalse("The MP3 must no longer exist on disk", audioFile.exists())
+            assertFalse("The MediaStore row must be gone", fakeMediaProvider.rows.containsKey(402L))
+        }
+    }
+
     private suspend fun seedMediaItem(
         id: Long,
         isVideo: Boolean,
