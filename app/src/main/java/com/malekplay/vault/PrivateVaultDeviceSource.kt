@@ -48,6 +48,7 @@ internal class PrivateVaultDeviceSource(context: Context) {
 
     private val appContext = context.applicationContext
     private val resolver: ContentResolver = appContext.contentResolver
+    private val snapshottedBackingFiles = java.util.concurrent.ConcurrentHashMap<String, File>()
 
     fun hasMediaPermissions(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -161,9 +162,23 @@ internal class PrivateVaultDeviceSource(context: Context) {
      * with follow-up checks that the item and backing file actually disappeared.
      */
     fun deleteMediaStoreUriAndVerify(uri: Uri): MediaStoreDeleteOutcome {
-        val legacyFile = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) resolveLegacyMediaFile(uri) else null
+        val backingFile = resolveLegacyMediaFile(uri)?.also { file ->
+            snapshottedBackingFiles[uri.toString()] = file
+        } ?: snapshottedBackingFiles[uri.toString()]
+        val actionUri = resolveVolumeSpecificUri(uri, backingFile)
         try {
-            resolver.delete(uri, null, null)
+            com.malekplay.data.deletion.MediaStoreDeletionSupport.deleteMediaStoreUriIncludeTrashed(
+                resolver,
+                actionUri
+            )
+            if (actionUri != uri) {
+                runCatching {
+                    com.malekplay.data.deletion.MediaStoreDeletionSupport.deleteMediaStoreUriIncludeTrashed(
+                        resolver,
+                        uri
+                    )
+                }
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (sec: SecurityException) {
@@ -181,14 +196,20 @@ internal class PrivateVaultDeviceSource(context: Context) {
             return MediaStoreDeleteOutcome.FailedKeptSource
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && legacyFile != null && legacyFile.exists()) {
-            runCatching { legacyFile.delete() }
-            if (!legacyFile.exists()) {
-                runCatching { resolver.delete(uri, null, null) }
+        if (backingFile != null && backingFile.exists()) {
+            runCatching { backingFile.delete() }
+            if (!backingFile.exists()) {
+                runCatching {
+                    com.malekplay.data.deletion.MediaStoreDeletionSupport.deleteMediaStoreUriIncludeTrashed(
+                        resolver,
+                        actionUri
+                    )
+                }
             }
         }
 
-        if (verifyDeleted(uri, legacyFile)) {
+        if (verifyDeleted(uri, backingFile)) {
+            snapshottedBackingFiles.remove(uri.toString())
             return MediaStoreDeleteOutcome.DeletedVerified
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -203,8 +224,18 @@ internal class PrivateVaultDeviceSource(context: Context) {
      * [RecoverableSecurityException] consent, then verifies the source disappeared.
      */
     fun executeAuthorizedAndroid10Delete(uri: Uri): Boolean {
-        runCatching { resolver.delete(uri, null, null) }
-        return verifyDeleted(uri)
+        val backingFile = resolveLegacyMediaFile(uri) ?: snapshottedBackingFiles[uri.toString()]
+        val actionUri = resolveVolumeSpecificUri(uri, backingFile)
+        runCatching { resolver.delete(actionUri, null, null) }
+        if (actionUri != uri) {
+            runCatching { resolver.delete(uri, null, null) }
+        }
+        if (backingFile != null && backingFile.exists()) {
+            runCatching { backingFile.delete() }
+        }
+        val deleted = verifyDeleted(uri, backingFile)
+        if (deleted) snapshottedBackingFiles.remove(uri.toString())
+        return deleted
     }
 
     fun mediaStoreUriExists(uri: Uri): Boolean = try {
@@ -224,16 +255,60 @@ internal class PrivateVaultDeviceSource(context: Context) {
     }
 
     fun verifyDeleted(uri: Uri, legacyFile: File? = null): Boolean {
+        val effectiveFile = legacyFile ?: snapshottedBackingFiles[uri.toString()]
         if (mediaStoreUriExists(uri)) return false
-        if (legacyFile != null && legacyFile.exists()) return false
+        if (effectiveFile != null && effectiveFile.exists()) {
+            runCatching { effectiveFile.delete() }
+            if (effectiveFile.exists()) return false
+        }
+        snapshottedBackingFiles.remove(uri.toString())
         return true
     }
 
     fun createBatchDeleteIntentSender(uris: Collection<Uri>): IntentSender? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || uris.isEmpty()) return null
+        val resolvedUris = uris.map { uri ->
+            val backing = resolveLegacyMediaFile(uri)?.also { file ->
+                snapshottedBackingFiles[uri.toString()] = file
+            } ?: snapshottedBackingFiles[uri.toString()]
+            resolveVolumeSpecificUri(uri, backing)
+        }.distinct()
         return runCatching {
-            MediaStore.createDeleteRequest(resolver, uris).intentSender
+            MediaStore.createDeleteRequest(resolver, resolvedUris).intentSender
+        }.recoverCatching {
+            MediaStore.createDeleteRequest(resolver, uris.distinct()).intentSender
         }.getOrNull()
+    }
+
+    private fun resolveVolumeSpecificUri(uri: Uri, backingFile: File?): Uri {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return uri
+        if (!uri.scheme.equals("content", ignoreCase = true) ||
+            !uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true)
+        ) {
+            return uri
+        }
+        val id = com.malekplay.data.deletion.MediaStoreDeletionSupport.parseMediaStoreId(uri)
+            ?: return uri
+        val queriedVol = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.VOLUME_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                    if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+        val volumeName = com.malekplay.data.deletion.MediaStoreDeletionSupport.resolveEffectiveVolumeName(
+            queriedVolume = queriedVol,
+            dataPath = backingFile?.absolutePath,
+            uri = uri
+        )
+        val isVideo = uri.pathSegments.getOrNull(1).equals("video", ignoreCase = true)
+        return com.malekplay.data.deletion.MediaStoreDeletionSupport.buildVolumeAwareMediaStoreUri(
+            originalUri = uri,
+            volumeName = volumeName,
+            mediaId = id,
+            isVideo = isVideo
+        )
     }
 
     /**

@@ -2,29 +2,22 @@
 
 package com.malekplay.ui.components
 
-import android.annotation.SuppressLint
-
-import kotlinx.coroutines.launch
-import androidx.core.content.ContextCompat
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
-import android.content.pm.PackageManager
-import android.app.RecoverableSecurityException
-import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.provider.MediaStore
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.malekplay.data.deletion.LocalMediaDeletionCoordinator
+import com.malekplay.data.deletion.resolveMediaDeletionCoordinator
 import android.util.Size
 import android.util.LruCache
 import androidx.compose.foundation.background
@@ -744,74 +737,72 @@ fun EmptyState(
 }
 
 /**
- * Requests platform approval before deleting a MediaStore item.
- * Android 6-9 use WRITE_EXTERNAL_STORAGE; Android 10 uses recoverable consent;
- * Android 11+ uses the system delete confirmation UI.
+ * Requests platform approval and disk-verified removal of a local media item.
+ * Delegates to the Activity-bound [com.malekplay.data.deletion.MediaDeletionCoordinator]
+ * so system confirmation results survive row recycling, recomposition, and rotation,
+ * and never report success unless the physical file is confirmed gone from storage.
  */
-@SuppressLint("NewApi") // RecoverableSecurityException is handled only for Android 10; older versions use the legacy permission path.
 @Composable
 fun MediaDeleteButton(media: MediaItem, compact: Boolean = false, onDeleted: () -> Unit) {
     val context = LocalContext.current
-    val resolver = context.contentResolver
-    val scope = rememberCoroutineScope()
-    var showConfirm by remember { mutableStateOf(false) }
-    // Declare the retry callback before registering launchers that invoke it.
-    var deleteLegacyFile: () -> Unit = {}
-    val approvalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                deleteLegacyFile()
-            } else {
-                Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
-                onDeleted()
-            }
-        }
-    }
-    fun requestApproval(sender: android.content.IntentSender) {
-        approvalLauncher.launch(IntentSenderRequest.Builder(sender).build())
-    }
-    deleteLegacyFile = {
-        scope.launch {
-            try {
-                val deleted = withContext(Dispatchers.IO) { resolver.delete(media.uri, null, null) }
-                if (deleted > 0) {
-                    Toast.makeText(context, "تم حذف الملف", Toast.LENGTH_SHORT).show()
-                    onDeleted()
-                } else Toast.makeText(context, "تعذر حذف الملف أو أنه غير موجود", Toast.LENGTH_LONG).show()
-            } catch (security: RecoverableSecurityException) {
-                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) requestApproval(security.userAction.actionIntent.intentSender)
-                else Toast.makeText(context, "لا يملك التطبيق إذن حذف هذا الملف", Toast.LENGTH_LONG).show()
-            } catch (error: Exception) {
-                Toast.makeText(context, error.localizedMessage ?: "تعذر حذف الملف", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) deleteLegacyFile()
-        else Toast.makeText(context, "يلزم السماح بإدارة الملفات لحذفها", Toast.LENGTH_LONG).show()
-    }
-    IconButton(onClick = { showConfirm = true }) {
-        Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف ${media.displayTitle}",
+    val coordinator = LocalMediaDeletionCoordinator.current
+        ?: remember(context) { resolveMediaDeletionCoordinator(context) }
+    val isDeleting by coordinator.isDeleting.collectAsStateWithLifecycle()
+    val latestOnDeleted by rememberUpdatedState(onDeleted)
+    var showConfirm by remember(media.id) { mutableStateOf(false) }
+
+    IconButton(
+        onClick = { if (!isDeleting) showConfirm = true },
+        enabled = !isDeleting
+    ) {
+        Icon(
+            Icons.Filled.DeleteOutline,
+            contentDescription = "حذف ${media.displayTitle}",
             tint = if (compact) Color.White else MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(if (compact) 18.dp else 22.dp))
+            modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+        )
     }
-    if (showConfirm) AlertDialog(
-        onDismissRequest = { showConfirm = false },
-        title = { Text("تأكيد حذف الملف") },
-        text = { Text("هل تريد حذف «${media.displayTitle}» من الهاتف نهائيًا؟ سيطلب Android موافقتك قبل تنفيذ الحذف.") },
-        confirmButton = {
-            TextButton(onClick = {
-                showConfirm = false
-                if (media.uri.scheme != "content" || media.uri.authority != "media") {
-                    Toast.makeText(context, "الحذف المباشر متاح لملفات مكتبة الهاتف فقط", Toast.LENGTH_LONG).show()
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    try { requestApproval(MediaStore.createDeleteRequest(resolver, listOf(media.uri)).intentSender) }
-                    catch (error: Exception) { Toast.makeText(context, error.localizedMessage ?: "تعذر طلب إذن الحذف", Toast.LENGTH_LONG).show() }
-                } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) deleteLegacyFile()
-                else if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) deleteLegacyFile()
-                else permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("إلغاء") } }
-    )
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text("تأكيد حذف الملف") },
+            text = {
+                Text(
+                    "هل تريد حذف «${media.displayTitle}» من الجهاز نهائيًا؟ " +
+                        "سيتم التحقق من إزالة الملف فعليًا من وحدة التخزين."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        showConfirm = false
+                        val isLocalDeletable =
+                            (media.uri.scheme.equals("content", ignoreCase = true) &&
+                                media.uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true)) ||
+                                media.uri.scheme.equals("file", ignoreCase = true)
+                        if (!isLocalDeletable) {
+                            Toast.makeText(
+                                context,
+                                "الحذف المباشر متاح لملفات مكتبة الهاتف فقط",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            coordinator.launchDeleteWithFeedback(listOf(media)) { result ->
+                                if (result.deletedCount > 0) {
+                                    latestOnDeleted()
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("حذف", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("إلغاء") }
+            }
+        )
+    }
 }

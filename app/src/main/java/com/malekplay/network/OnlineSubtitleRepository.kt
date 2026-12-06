@@ -65,7 +65,11 @@ data class OnlineSubtitle(
     val providerSeasonNumber: Int? = null,
     val providerEpisodeNumber: Int? = null,
     val providerEpisodeEnd: Int? = null,
-    val fullSeasonPack: Boolean = false
+    val fullSeasonPack: Boolean = false,
+    val matchedTitle: String? = null,
+    val matchedYear: Int? = null,
+    val matchConfidence: SubtitleMatchConfidence? = null,
+    val matchReasonCode: String? = null
 )
 
 /** Collision-resistant, filesystem-safe cache token for untrusted provider identifiers. */

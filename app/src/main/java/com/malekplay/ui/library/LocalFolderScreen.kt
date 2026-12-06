@@ -239,7 +239,8 @@ fun LocalFolderScreen(
                 MediaBulkDeleteBar(
                     mediaItems = items.filter { it.media.uri in selectedUris }.map { it.media },
                     onDeleted = viewModel::refresh,
-                    onClearSelection = { selectedUris.clear() }
+                    onClearSelection = { selectedUris.clear() },
+                    onDeletedUris = { deleted -> selectedUris.removeAll(deleted) }
                 )
             }
 

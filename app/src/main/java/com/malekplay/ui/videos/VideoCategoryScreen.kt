@@ -451,9 +451,10 @@ fun VideoCategoryScreen(
                             }
                         )
                         MediaBulkDeleteBar(
-                            mediaItems = categoryBase.map { it.first }.filter { it.media.uri in selectedMedia }.map { it.media },
+                            mediaItems = videos.filter { it.media.uri in selectedMedia }.map { it.media },
                             onDeleted = viewModel::refresh,
-                            onClearSelection = { selectedMedia.clear() }
+                            onClearSelection = { selectedMedia.clear() },
+                            onDeletedUris = { deleted -> selectedMedia.removeAll(deleted) }
                         )
                     }
 
@@ -634,13 +635,14 @@ fun VideoCategoryScreen(
                             },
                             onClear = { selectedMedia.clear() },
                             onSend = {
-                                onSendMedia(orderedFiltered.filter { it.media.uri in selectedMedia }.map { it.media })
+                                onSendMedia(videos.filter { it.media.uri in selectedMedia }.map { it.media })
                             }
                         )
                         MediaBulkDeleteBar(
-                            mediaItems = orderedFiltered.filter { it.media.uri in selectedMedia }.map { it.media },
+                            mediaItems = videos.filter { it.media.uri in selectedMedia }.map { it.media },
                             onDeleted = viewModel::refresh,
-                            onClearSelection = { selectedMedia.clear() }
+                            onClearSelection = { selectedMedia.clear() },
+                            onDeletedUris = { deleted -> selectedMedia.removeAll(deleted) }
                         )
                     }
 

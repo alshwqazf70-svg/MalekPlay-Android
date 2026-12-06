@@ -182,7 +182,7 @@ class SubtitleTranslationEngine @Inject constructor(
                     val restoredText = SrtSubtitleParser.restoreMarkup(batchResult[index], cue.markup)
                     val srtReadyText = if (extension == "ass" || extension == "ssa") {
                         restoredText
-                            .replace(Regex("""\{\\[^}]*}"""), "")
+                            .replace(Regex("""\{\\[^}]*\}"""), "")
                             .replace(Regex("""\\[Nn]"""), "\n")
                             .replace(Regex("""\\[Hh]"""), " ")
                             .lines()

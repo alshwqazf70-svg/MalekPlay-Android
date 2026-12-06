@@ -433,10 +433,18 @@ fun LibraryScreen(
             ) { mode ->
                 Column(Modifier.fillMaxSize()) {
                 if (selectionMode) {
+                    val selectedSet = selectedUris.toSet()
+                    val selectedMediaItems = remember(videos, visibleItems, selectedSet) {
+                        (videos + visibleItems)
+                            .map { it.media }
+                            .distinctBy { it.uri }
+                            .filter { it.uri in selectedSet }
+                    }
                     MediaBulkDeleteBar(
-                        mediaItems = visibleItems.filter { it.media.uri in selectedUris }.map { it.media },
+                        mediaItems = selectedMediaItems,
                         onDeleted = viewModel::refresh,
-                        onClearSelection = { selectedUris.clear() }
+                        onClearSelection = { selectedUris.clear() },
+                        onDeletedUris = { deleted -> selectedUris.removeAll(deleted) }
                     )
                 }
                 if (visibleItems.isEmpty()) {

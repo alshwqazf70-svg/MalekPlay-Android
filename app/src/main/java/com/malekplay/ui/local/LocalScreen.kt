@@ -413,21 +413,29 @@ fun LocalScreen(
                     Text("${selectedUris.size} ملف محدد", modifier = Modifier.weight(1f), color = colors.onPrimaryContainer, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { selectedUris.clear() }) { Text("إلغاء") }
                     TextButton(onClick = {
-                        val selected = (searchResults + sortedVideos + sortedAudio).distinctBy { it.media.uri }.filter { it.media.uri in selectedUris }.map { it.media }
+                        val selectedSet = selectedUris.toSet()
+                        val selected = (videos + audio + searchResults)
+                            .distinctBy { it.media.uri }
+                            .filter { it.media.uri in selectedSet }
+                            .map { it.media }
                         onSendMedia(selected)
                     }) { Text("إرسال المحدد") }
                 }
             }
         }
         if (selectionMode) {
-            val selectedMedia = (searchResults + sortedVideos + sortedAudio)
-                .distinctBy { it.media.uri }
-                .filter { it.media.uri in selectedUris }
-                .map { it.media }
+            val selectedSet = selectedUris.toSet()
+            val selectedMedia = remember(videos, audio, searchResults, selectedSet) {
+                (videos + audio + searchResults)
+                    .distinctBy { it.media.uri }
+                    .filter { it.media.uri in selectedSet }
+                    .map { it.media }
+            }
             MediaBulkDeleteBar(
                 mediaItems = selectedMedia,
                 onDeleted = viewModel::refresh,
-                onClearSelection = { selectedUris.clear() }
+                onClearSelection = { selectedUris.clear() },
+                onDeletedUris = { deleted -> selectedUris.removeAll(deleted) }
             )
         }
 

@@ -807,7 +807,7 @@ class CastMediaHttpServer internal constructor(
                             val start = formatAssTimeToVtt(parts[1].trim())
                             val end = formatAssTimeToVtt(parts[2].trim())
                             val text = parts[9]
-                                .replace(Regex("\\{[^}]*}"), "")
+                                .replace(Regex("\\{[^}]*\\}"), "")
                                 .replace("\\N", "\n")
                                 .replace("\\n", "\n")
                                 .replace("\\h", " ")
