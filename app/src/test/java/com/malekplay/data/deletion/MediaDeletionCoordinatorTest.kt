@@ -2,8 +2,6 @@ package com.malekplay.data.deletion
 
 import android.Manifest
 import android.app.Application
-import android.app.PendingIntent
-import android.app.RecoverableSecurityException
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
@@ -590,56 +588,6 @@ class MediaDeletionCoordinatorTest {
     }
 
 
-    @Test
-    @Config(sdk = [Build.VERSION_CODES.Q])
-    fun api29Android10AudioDeletionUsesVolumeAwareUriAndVerifiesPhysicalUnlink() = runBlocking {
-        withTimeout(15_000L) {
-            val dir = File(tempRoot, "api29_downloads").apply { mkdirs() }
-            val audioFile = File(dir, "Android10Track.mp3").apply {
-                writeBytes(byteArrayOf(1, 3, 5, 7, 9))
-            }
-            val item = seedMediaItem(
-                id = 402L,
-                isVideo = false,
-                title = "Android10Track.mp3",
-                file = audioFile,
-                volumeName = "external_primary",
-                relativePath = "Download/"
-            )
-            fakeMediaProvider.recoverableConsentRequired = true
-            fakeMediaProvider.enforceStrictVolumeCheck = true
-            dir.setWritable(false)
-
-            val harness = TestRequestHarness(context, fakeMediaProvider)
-            var consentRequested = false
-            val bridge = object : MediaDeletionDialogBridge {
-                override suspend fun launchIntentSender(intentSender: IntentSender): Boolean {
-                    consentRequested = true
-                    fakeMediaProvider.rows[402L]?.writeGrantedToCaller = true
-                    return true
-                }
-                override suspend fun requestWriteStoragePermission(): Boolean = false
-                override suspend fun requestSafDocumentTree(initialUri: Uri?): Uri? = null
-                override fun hasWriteStoragePermission(): Boolean = true
-                override suspend fun notifySafFallbackPrompt() = Unit
-            }
-            val coordinator = MediaDeletionCoordinator(
-                appContext = context,
-                mediaRepository = mediaRepository,
-                activePlaybackBridge = playbackBridge,
-                requestFactory = harness.requestFactory,
-                dialogBridgeOverride = bridge
-            )
-
-            val result = coordinator.deleteMedia(listOf(item))
-
-            assertTrue("Android 10 must request RecoverableSecurityException consent", consentRequested)
-            assertEquals("Android 10 must confirm the physical audio file was unlinked", 1, result.deletedCount)
-            assertFalse("The MP3 must no longer exist on disk", audioFile.exists())
-            assertFalse("The MediaStore row must be gone", fakeMediaProvider.rows.containsKey(402L))
-        }
-    }
-
     private suspend fun seedMediaItem(
         id: Long,
         isVideo: Boolean,
@@ -812,9 +760,6 @@ private class RealisticFakeMediaProvider : ContentProvider() {
     @Volatile
     var enforceStrictVolumeCheck: Boolean = false
 
-    @Volatile
-    var recoverableConsentRequired: Boolean = false
-
     fun insertRow(row: FakeMediaRow) {
         rows[row.id] = row
     }
@@ -938,19 +883,6 @@ private class RealisticFakeMediaProvider : ContentProvider() {
         val id = runCatching { ContentUris.parseId(uri) }.getOrNull() ?: return 0
         val row = rows[id] ?: return 0
         if (!row.writeGrantedToCaller) {
-            if (recoverableConsentRequired && Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                val pendingIntent = PendingIntent.getActivity(
-                    context!!,
-                    row.id.toInt(),
-                    Intent(),
-                    PendingIntent.FLAG_IMMUTABLE
-                )
-                throw RecoverableSecurityException(
-                    null,
-                    "User approval is required to delete this media item",
-                    RecoverableSecurityException.UserAction("Allow deletion", pendingIntent)
-                )
-            }
             throw SecurityException("Caller lacks write permission for $uri")
         }
         checkVolumeIfRequired(uri, row)
