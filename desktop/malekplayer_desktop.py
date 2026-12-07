@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 import segno
 
-from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, PROBE_V2, discovery_responder
+from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, discovery_responder
 from ultra_share_v2 import (
     DEFAULT_V2_PORT,
     connect_control_session,
@@ -94,6 +94,8 @@ class MalekPlayerDesktop:
         receive.pack(fill="x", padx=22, pady=10, ipady=8)
         tk.Label(receive, text="افتح Ultra Share في الهاتف واختر مسح QR، ثم وجّه الكاميرا إلى الرمز أدناه.",
                  bg="#17151f", fg="#f5f3ff", font=("Segoe UI", 10)).pack(anchor="e", padx=16, pady=(8, 3))
+        tk.Label(receive, text="رمز الاقتران الاحتياطي (إذا تعذر مسح QR):",
+                 bg="#17151f", fg="#c4b5fd", font=("Segoe UI", 9)).pack(anchor="center")
         self.pin_label = tk.Label(receive, text=self.receive_pin, bg="#17151f",
                                   fg="#ffffff", font=("Consolas", 25, "bold"))
         self.pin_label.pack(anchor="center", pady=5)
