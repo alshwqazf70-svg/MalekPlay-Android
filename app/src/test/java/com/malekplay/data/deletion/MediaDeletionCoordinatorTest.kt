@@ -2,6 +2,7 @@ package com.malekplay.data.deletion
 
 import android.Manifest
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
