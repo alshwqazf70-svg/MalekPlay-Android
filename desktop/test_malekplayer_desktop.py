@@ -1,5 +1,6 @@
 import unittest
 from malekplayer_desktop import create_receiver_qr_payload, local_ipv4_addresses, has_newer_desktop_build
+from ultra_share_pc import decode_v2_discovery_offer
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -8,6 +9,18 @@ class DesktopGuiSmokeTests(unittest.TestCase):
         self.assertFalse(has_newer_desktop_build("development", "abc123"))
         self.assertFalse(has_newer_desktop_build("abc123", "abc123"))
         self.assertTrue(has_newer_desktop_build("abc123", "def456"))
+
+    def test_v2_phone_discovery_offer_uses_validated_source_and_wlan_route(self):
+        payload = (
+            "MPULTRA_OFFER|2|phone-id|MalekPlayer+Android|2|"
+            "WIFI_DIRECT,192.168.49.1,38742,1,1,10|"
+            "WLAN,192.168.1.25,38742,1,1,5"
+        )
+        self.assertEqual(
+            ("192.168.1.25", 38742, "MalekPlayer Android"),
+            decode_v2_discovery_offer(payload, "192.168.1.25"),
+        )
+        self.assertIsNone(decode_v2_discovery_offer(payload, "8.8.8.8"))
 
     def test_local_address_detection_returns_only_private_ipv4_values(self):
         for address in local_ipv4_addresses():

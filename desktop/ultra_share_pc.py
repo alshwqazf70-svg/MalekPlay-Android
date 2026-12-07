@@ -23,7 +23,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote_plus
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -571,6 +571,41 @@ def discovery_responder(port: int, transfer_port: int, device_name: str,
                 ), address)
 
 
+def decode_v2_discovery_offer(payload: bytes | str, source_host: str) -> tuple[str, int, str] | None:
+    """Decode an Android V2 offer, using the datagram source as the peer host."""
+    if not is_lan_ipv4(source_host):
+        return None
+    try:
+        message = payload.decode("utf-8") if isinstance(payload, bytes) else payload
+        fields = message.split("|")
+        if len(fields) < 5 or fields[0] != "MPULTRA_OFFER" or fields[1] != "2":
+            return None
+        peer_id = unquote_plus(fields[2])
+        name = unquote_plus(fields[3]).strip()[:64]
+        count = int(fields[4])
+        if not peer_id or len(peer_id) > 96 or not name or not 0 <= count <= 8 or len(fields) != 5 + count:
+            return None
+        routes = []
+        for encoded in fields[5:]:
+            parts = encoded.split(",")
+            if len(parts) != 6 or parts[3] not in {"0", "1"} or parts[4] not in {"0", "1"}:
+                continue
+            transport, advertised_host, port_text, connected, reachable, priority_text = parts
+            host = unquote_plus(advertised_host)
+            number = int(port_text)
+            priority = int(priority_text)
+            if host != source_host or not 1 <= number <= 65535:
+                continue
+            if connected != "1" or reachable != "1":
+                continue
+            rank = {"WLAN": 0, "HOTSPOT": 1, "WIFI_DIRECT": 2}.get(transport, 9)
+            routes.append((rank, -priority, number))
+        selected_port = sorted(routes)[0][2] if routes else 38742
+        return source_host, selected_port, name
+    except (UnicodeDecodeError, ValueError, IndexError):
+        return None
+
+
 def discover_devices(timeout: float, port: int) -> list[tuple[str, int, str]]:
     found: dict[str, tuple[str, int, str]] = {}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -592,7 +627,9 @@ def discover_devices(timeout: float, port: int) -> list[tuple[str, int, str]]:
         except ImportError:
             pass
         for target in targets:
-            try: sock.sendto(PROBE, (target, port))
+            try:
+                sock.sendto(PROBE_V2, (target, port))
+                sock.sendto(PROBE, (target, port))
             except OSError: continue
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -601,6 +638,10 @@ def discover_devices(timeout: float, port: int) -> list[tuple[str, int, str]]:
             except socket.timeout:
                 continue
             if not is_lan_ipv4(address[0]):
+                continue
+            v2_offer = decode_v2_discovery_offer(data, address[0])
+            if v2_offer is not None:
+                found[address[0]] = v2_offer
                 continue
             try:
                 prefix, version, remote_port, name = data.decode("utf-8").split("|", 3)
