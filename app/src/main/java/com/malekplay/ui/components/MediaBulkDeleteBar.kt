@@ -41,12 +41,19 @@ import com.malekplay.domain.model.MediaItem
 /** Accept only canonical audio/video MediaStore item URIs with a numeric row ID. */
 internal fun isMediaStoreDeleteUriString(value: String): Boolean {
     if (value.isBlank() || value.any { it.isWhitespace() }) return false
-    val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
-    if (!uri.scheme.equals("content", ignoreCase = true) ||
-        !uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
-        uri.query != null || uri.fragment != null
+
+    // java.net.URI is deliberately used here instead of android.net.Uri: this policy is
+    // exercised by plain JVM unit tests where Android framework Uri methods are stubbed.
+    val parsed = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("content", ignoreCase = true) ||
+        !parsed.rawAuthority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+        parsed.rawQuery != null || parsed.rawFragment != null
     ) return false
-    val segments = uri.pathSegments
+
+    val segments = parsed.rawPath
+        ?.split('/')
+        ?.filter { it.isNotEmpty() }
+        ?: return false
     if (segments.size != 4) return false
     if (!segments[0].equals("external", ignoreCase = true) &&
         !segments[0].equals("external_primary", ignoreCase = true) &&
