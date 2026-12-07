@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 import segno
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, discovery_responder
+from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, discovery_responder, discover_devices
 from ultra_share_v2 import (
     DEFAULT_V2_PORT,
     connect_control_session,
@@ -116,7 +116,7 @@ class MalekPlayerDesktop:
         self.host_var = tk.StringVar()
         self.phone_pin_var = tk.StringVar()
         self.files: list[Path] = []
-        self._field(send, "عنوان IP للهاتف (يظهر في شاشة الاستقبال):", self.host_var)
+        self._field(send, "عنوان IP للهاتف (يمكن البحث عنه تلقائياً):", self.host_var)
         self._field(send, "رمز الاقتران الظاهر في الهاتف (9 أرقام):", self.phone_pin_var, show="•")
         actions = tk.Frame(send, bg="#17151f")
         actions.pack(fill="x", padx=14, pady=8)
@@ -128,6 +128,10 @@ class MalekPlayerDesktop:
                                      command=self.send_selected, bg="#8b35c9", fg="white",
                                      activebackground="#a855f7", relief="flat", padx=18, pady=8)
         self.send_button.pack(side="right", padx=4)
+        self.discover_button = tk.Button(actions, text="البحث عن الهاتف تلقائياً",
+                                         command=self.discover_phone, bg="#292333", fg="white",
+                                         activebackground="#40334f", relief="flat", padx=12, pady=8)
+        self.discover_button.pack(side="right", padx=4)
         self.files_label = tk.Label(send, text="لم تختر ملفات بعد", bg="#17151f",
                                     fg="#a1a1aa", font=("Segoe UI", 9))
         self.files_label.pack(anchor="e", padx=16, pady=(0, 3))
@@ -202,7 +206,13 @@ class MalekPlayerDesktop:
     def _receive_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
-                results = receive_batch_v2(DEFAULT_V2_PORT, self.receive_pin, self.output_dir)
+                def report_progress(done: int, total: int, name: str, index: int, count: int) -> None:
+                    percent = int(done * 100 / total) if total else 100
+                    self.events.put(("progress", percent, done, total, name, index, count, "استقبال"))
+                results = receive_batch_v2(
+                    DEFAULT_V2_PORT, self.receive_pin, self.output_dir,
+                    on_progress=report_progress
+                )
                 completed = sum(item.get("status") == 2 for item in results)
                 names = [str(item.get("name", "ملف")) for item in results if item.get("status") == 2]
                 self.events.put(("received", completed, len(results), names))
@@ -257,6 +267,19 @@ class MalekPlayerDesktop:
                     response["approved"] = approved
                     decision.set()
                     self._log(("تمت الموافقة على " if approved else "تم رفض ") + f"اتصال {name} ({host})")
+                elif event[0] == "discovered":
+                    _, devices = event
+                    self.discover_button.configure(state="normal")
+                    if not devices:
+                        self.status.configure(text="لم يتم العثور على هاتف MalekPlayer. تأكد من الشبكة نفسها وأن شاشة الاستقبال مفتوحة.")
+                        self._log("لم يتم العثور على هاتف؛ يمكنك إدخال عنوان IP يدوياً.")
+                    else:
+                        host, port, name = devices[0]
+                        self.host_var.set(host)
+                        self.status.configure(text=f"تم العثور على الهاتف: {name} ({host}). أدخل رمز الاقتران الظاهر في الهاتف.")
+                        self._log("الأجهزة المكتشفة: " + "، ".join(f"{name} ({host})" for host, port, name in devices))
+                        if len(devices) > 1:
+                            self._log("تم اختيار أول جهاز تلقائياً؛ غيّر عنوان IP يدوياً إذا أردت جهازاً آخر.")
                 elif event[0] == "progress":
                     _, percent, transferred, total, name, index, count, direction = event
                     self.progress.configure(value=percent)
@@ -283,6 +306,19 @@ class MalekPlayerDesktop:
             pass
         if not self.stop_event.is_set():
             self.root.after(150, self._poll_events)
+
+    def discover_phone(self) -> None:
+        self.discover_button.configure(state="disabled")
+        self.status.configure(text="جارٍ البحث عن هواتف MalekPlayer على الشبكة المحلية...")
+        threading.Thread(target=self._discover_worker, daemon=True, name="mp-phone-discovery").start()
+
+    def _discover_worker(self) -> None:
+        try:
+            devices = discover_devices(timeout=3.0, port=DISCOVERY_PORT)
+            self.events.put(("discovered", devices))
+        except Exception as exc:
+            self.events.put(("log", f"تعذر البحث عن الهاتف: {exc}"))
+            self.events.put(("discovered", []))
 
     def _set_files(self, paths: list[str | Path]) -> None:
         accepted: list[Path] = []
