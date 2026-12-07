@@ -555,6 +555,17 @@ fun UltraShareExperienceScreen(
         if (state.hotspotActive || state.hotspotStarting) viewModel.stopHotspot()
     }
 
+    fun copyDesktopDownloadLink() {
+        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe"
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard == null) {
+            Toast.makeText(context, "تعذر الوصول إلى الحافظة. استخدم خيار مشاركة الرابط.", Toast.LENGTH_LONG).show()
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("MalekPlayer Desktop Download", downloadUrl))
+        Toast.makeText(context, "تم نسخ رابط تحميل MalekPlayer. أرسله إلى الكمبيوتر وافتحه في المتصفح.", Toast.LENGTH_LONG).show()
+    }
+
     fun shareDesktopDownloadLink() {
         val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe"
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -564,7 +575,7 @@ fun UltraShareExperienceScreen(
         runCatching {
             context.startActivity(Intent.createChooser(shareIntent, "أرسل رابط MalekPlayer إلى الكمبيوتر"))
         }.onFailure {
-            Toast.makeText(context, "تعذر مشاركة رابط التحميل. حاول نسخ الرابط لاحقاً.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "تعذر مشاركة رابط التحميل.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1225,18 +1236,18 @@ fun UltraShareExperienceScreen(
                             Text("ابدأ باستخدام MalekPlayer على الكمبيوتر", color = guideColors.onSurface, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             Text("لا تحتاج إلى تثبيت تقليدي. نزّل البرنامج مرة واحدة وافتحه مثل أي برنامج عادي.", color = guideColors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             Button(
-                                onClick = ::shareDesktopDownloadLink,
+                                onClick = ::copyDesktopDownloadLink,
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ultraShareButtonColors()
                             ) {
                                 Icon(Icons.Filled.Download, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("مشاركة رابط تحميل MalekPlayer مع الكمبيوتر", fontWeight = FontWeight.Bold)
+                                Text("نسخ رابط تحميل MalekPlayer للكمبيوتر", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط «مشاركة رابط التحميل» وأرسل الرابط إلى نفسك عبر WhatsApp أو البريد أو أي وسيلة تستخدمها على الكمبيوتر. بعد ذلك افتح الرابط من الكمبيوتر ونزّل ملف MalekPlayer-Desktop-X86.exe. لا تنزّل ملف EXE على الهاتف.")
+                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط «نسخ رابط التحميل»، ثم أرسل الرابط إلى الكمبيوتر بأي طريقة تناسبك أو اكتبه في متصفح الكمبيوتر. ستظهر صفحة تحميل MalekPlayer؛ نزّل ملف MalekPlayer-Desktop-X86.exe. لا تنزّل ملف EXE على الهاتف.")
                     InfoPanel("الخطوة 2 — تشغيل البرنامج", "على الكمبيوتر افتح مجلد التنزيلات، ثم اضغط مرتين على ملف EXE. لا يحتاج إلى تثبيت أو إعدادات معقدة. اترك نافذة MalekPlayer مفتوحة أثناء النقل.")
                     InfoPanel("الخطوة 3 — توصيل الجهازين", "لا يلزم وجود إنترنت أثناء النقل. يكفي أن يكون الهاتف والكمبيوتر على شبكة Wi-Fi نفسها، أو أن يكون الكمبيوتر متصلاً بنقطة اتصال الهاتف.")
                     InfoPanel("الخطوة 4 — إرسال الملفات من الهاتف إلى الكمبيوتر", "في الكمبيوتر سيظهر رمز QR. في الهاتف اضغط «انضمام بمسح QR» وامسح الرمز، ثم اختر الملفات. وافق على طلب الاتصال في الكمبيوتر.")
