@@ -566,7 +566,7 @@ def _unique_v2_destination(directory: Path, filename: str) -> Path:
 
 def receive_batch_v2(port: int, secret: str, directory: Path,
                      peer_identity: str | None = None,
-                     on_listening=None) -> list[dict]:
+                     on_listening=None, on_progress=None) -> list[dict]:
     """Accept one Android V2 batch. Call repeatedly from a receiver loop.
 
     The Android control channel must already have approved the peer before it
@@ -750,6 +750,8 @@ def receive_batch_v2(port: int, secret: str, directory: Path,
         send_sequence += 1
 
         outcomes: list[dict] = []
+        total_bytes = manifest.total_bytes
+        completed_before = 0
         for index, entry in enumerate(manifest.entries):
             partial = partials[entry.file_id]
             transferred = offsets[entry.file_id]
@@ -777,6 +779,9 @@ def receive_batch_v2(port: int, secret: str, directory: Path,
                                 raise ValueError("Invalid V2 chunk bounds or file index.")
                             output.write(chunk)
                             transferred += length
+                            if on_progress is not None:
+                                on_progress(completed_before + transferred, total_bytes, entry.name,
+                                            index + 1, len(manifest.entries))
                     finally:
                         output.flush()
                         os.fsync(output.fileno())
@@ -818,6 +823,9 @@ def receive_batch_v2(port: int, secret: str, directory: Path,
                 except OSError:
                     receipt.unlink(missing_ok=True)
                     raise
+            completed_before += entry.size_bytes
+            if on_progress is not None:
+                on_progress(completed_before, total_bytes, entry.name, index + 1, len(manifest.entries))
             outcomes.append({
                 "file_id": entry.file_id, "status": STATUS_COMPLETED,
                 "transferred": entry.size_bytes, "error": None,
@@ -869,7 +877,7 @@ def _build_local_manifest(paths: list[Path]) -> tuple[Manifest, list[Path]]:
     return manifest, resolved
 
 
-def send_batch_v2(host: str, port: int, secret: str, paths: list[Path]) -> list[dict]:
+def send_batch_v2(host: str, port: int, secret: str, paths: list[Path], on_progress=None) -> list[dict]:
     """Send a batch to a V2 receiver.
 
     Android receivers additionally require their separately approved control
@@ -908,6 +916,8 @@ def send_batch_v2(host: str, port: int, secret: str, paths: list[Path]) -> list[
         total_remaining = sum(entry.size_bytes - offsets[entry.file_id] for entry in manifest.entries)
         connection.settimeout(max(SESSION_TIMEOUT_SECONDS, min(900.0, total_remaining / (256 * 1024))))
 
+        total_bytes = manifest.total_bytes
+        completed_before = 0
         for index, (entry, source) in enumerate(zip(manifest.entries, sources)):
             offset = offsets[entry.file_id]
             transferred = offset
@@ -921,6 +931,9 @@ def send_batch_v2(host: str, port: int, secret: str, paths: list[Path]) -> list[
                     v2_write_frame(connection, send_key, nonce_prefix, send_sequence, frame, send_cipher)
                     send_sequence += 1
                     transferred += len(chunk)
+                    if on_progress is not None:
+                        on_progress(completed_before + transferred, total_bytes, entry.name,
+                                    index + 1, len(manifest.entries))
                 if stream.read(1):
                     raise OSError(f"Source file grew while sending: {source.name}")
             v2_write_frame(
@@ -928,6 +941,9 @@ def send_batch_v2(host: str, port: int, secret: str, paths: list[Path]) -> list[
                 bytes((TYPE_FILE_END,)) + struct.pack(">H", index), send_cipher,
             )
             send_sequence += 1
+            completed_before += entry.size_bytes
+            if on_progress is not None:
+                on_progress(completed_before, total_bytes, entry.name, index + 1, len(manifest.entries))
 
         v2_write_frame(
             connection, send_key, nonce_prefix, send_sequence,

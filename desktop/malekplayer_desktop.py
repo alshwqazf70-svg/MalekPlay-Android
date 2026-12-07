@@ -15,6 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlencode
 
 import segno
+from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, discovery_responder
 from ultra_share_v2 import (
@@ -129,7 +130,17 @@ class MalekPlayerDesktop:
         self.send_button.pack(side="right", padx=4)
         self.files_label = tk.Label(send, text="لم تختر ملفات بعد", bg="#17151f",
                                     fg="#a1a1aa", font=("Segoe UI", 9))
-        self.files_label.pack(anchor="e", padx=16, pady=(0, 6))
+        self.files_label.pack(anchor="e", padx=16, pady=(0, 3))
+        tk.Label(send, text="يمكنك أيضاً سحب الملفات وإفلاتها هنا أو في نافذة البرنامج.",
+                 bg="#17151f", fg="#c4b5fd", font=("Segoe UI", 9)).pack(anchor="e", padx=16, pady=(0, 8))
+        self.progress = ttk.Progressbar(send, mode="determinate", maximum=100, length=500)
+        self.progress.pack(fill="x", padx=16, pady=(0, 8))
+        self.progress_label = tk.Label(send, text="جاهز للنقل", bg="#17151f",
+                                       fg="#a1a1aa", font=("Segoe UI", 9))
+        self.progress_label.pack(anchor="e", padx=16, pady=(0, 5))
+        for target in (self.root, send, self.files_label):
+            target.drop_target_register(DND_FILES)
+            target.dnd_bind("<<Drop>>", self.drop_files)
 
         bottom = tk.Frame(self.root, bg="#0d0d12")
         bottom.pack(fill="x", padx=22, pady=(6, 4))
@@ -246,9 +257,17 @@ class MalekPlayerDesktop:
                     response["approved"] = approved
                     decision.set()
                     self._log(("تمت الموافقة على " if approved else "تم رفض ") + f"اتصال {name} ({host})")
+                elif event[0] == "progress":
+                    _, percent, transferred, total, name, index, count, direction = event
+                    self.progress.configure(value=percent)
+                    self.progress_label.configure(
+                        text=f"{direction}: {percent}% • {index}/{count} • {name} • {transferred:,}/{total:,} بايت"
+                    )
                 elif event[0] == "send_done":
                     _, complete, failed = event
                     self.send_button.configure(state="normal")
+                    self.progress.configure(value=100 if failed == 0 else self.progress["value"])
+                    self.progress_label.configure(text="اكتمل النقل" if failed == 0 else "انتهى النقل مع ملفات غير مكتملة")
                     self.status.configure(text=f"انتهى الإرسال: {complete} ناجح، {failed} غير مكتمل.")
                     self._log(f"نتيجة الإرسال: {complete} ناجح، {failed} غير مكتمل.")
                     if failed == 0:
@@ -265,6 +284,29 @@ class MalekPlayerDesktop:
         if not self.stop_event.is_set():
             self.root.after(150, self._poll_events)
 
+    def _set_files(self, paths: list[str | Path]) -> None:
+        accepted: list[Path] = []
+        for item in paths:
+            path = Path(item).expanduser()
+            if path.is_file() and path not in accepted:
+                accepted.append(path)
+        if accepted:
+            self.files = accepted
+            total = sum(path.stat().st_size for path in self.files)
+            self.files_label.configure(text=f"تم اختيار {len(self.files)} ملف — {total:,} بايت")
+            self.progress.configure(value=0)
+            self.progress_label.configure(text="الملفات جاهزة للإرسال")
+
+    def drop_files(self, event) -> str:
+        try:
+            dropped = [item for item in self.root.tk.splitlist(event.data) if item]
+            self._set_files(dropped)
+            if not dropped:
+                self._log("لم يتم العثور على ملفات صالحة في العناصر المسحوبة.")
+        except (OSError, tk.TclError, ValueError) as exc:
+            self._log(f"تعذر إضافة الملفات المسحوبة: {exc}")
+        return "break"
+
     def choose_files(self) -> None:
         selected = filedialog.askopenfilenames(
             title="اختر ملفات الوسائط",
@@ -274,8 +316,7 @@ class MalekPlayerDesktop:
             ],
         )
         if selected:
-            self.files = [Path(item) for item in selected]
-            self.files_label.configure(text=f"تم اختيار {len(self.files)} ملف")
+            self._set_files(list(selected))
 
     def send_selected(self) -> None:
         host = self.host_var.get().strip()
@@ -292,6 +333,8 @@ class MalekPlayerDesktop:
             messagebox.showwarning("لم تختر ملفات", "اختر ملفًا واحدًا على الأقل أولًا.")
             return
         self.send_button.configure(state="disabled")
+        self.progress.configure(value=0)
+        self.progress_label.configure(text="جارٍ بدء الاتصال الآمن...")
         threading.Thread(target=self._send_worker, args=(host, secret, list(self.files)),
                          daemon=True, name="mp-v2-sender").start()
 
@@ -299,7 +342,10 @@ class MalekPlayerDesktop:
         try:
             self.events.put(("log", f"طلب اتصال بالهاتف {host}... وافق على الطلب من شاشة الهاتف."))
             with connect_control_session(host, CONTROL_PORT, secret, "MalekPlayer Desktop") as control:
-                results = send_batch_v2(host, DEFAULT_V2_PORT, secret, paths)
+                def report_progress(done: int, total: int, name: str, index: int, count: int) -> None:
+                    percent = int(done * 100 / total) if total else 100
+                    self.events.put(("progress", percent, done, total, name, index, count, "إرسال"))
+                results = send_batch_v2(host, DEFAULT_V2_PORT, secret, paths, on_progress=report_progress)
                 if control.error:
                     raise ConnectionError(f"انقطع اتصال التحكم: {control.error}")
             complete = sum(item.get("status") == 2 for item in results)
@@ -328,7 +374,7 @@ class MalekPlayerDesktop:
 
 
 def main() -> None:
-    root = tk.Tk()
+    root = TkinterDnD.Tk()
     MalekPlayerDesktop(root)
     root.mainloop()
 
