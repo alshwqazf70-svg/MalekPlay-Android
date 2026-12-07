@@ -52,7 +52,8 @@ internal data class TargetVerificationState(
     val mediaStoreRowExists: Boolean,
     val isTrashedInMediaStore: Boolean,
     val currentMediaStoreDataPath: String?,
-    val streamStillOpenable: Boolean
+    val streamStillOpenable: Boolean,
+    val mediaStoreQuerySucceeded: Boolean = true
 ) {
     val anyPhysicalFileExists: Boolean
         get() = originalFileExistsOnDisk || currentMediaStoreFileExistsOnDisk || trashedSiblingExistsOnDisk
@@ -76,7 +77,7 @@ internal data class TargetVerificationState(
         // through the granted MediaStore request rather than reporting success prematurely.
         @Suppress("UNUSED_VARIABLE")
         val hasKnownPath = knownDataPath != null
-        return !mediaStoreRowExists && !streamStillOpenable
+        return mediaStoreQuerySucceeded && !mediaStoreRowExists && !streamStillOpenable
     }
 }
 
@@ -211,6 +212,7 @@ internal object MediaStoreDeletionSupport {
         var rowExists = false
         var isTrashed = false
         var currentDataPath: String? = null
+        var allQueriesSucceeded = true
 
         val candidateUris = if (target.actionUri != target.originalUri) {
             listOf(target.actionUri, target.originalUri)
@@ -219,7 +221,7 @@ internal object MediaStoreDeletionSupport {
         }
 
         for (candidate in candidateUris) {
-            querySingleRowIncludeTrashed(resolver, candidate, projection) { cursor ->
+            val querySucceeded = querySingleRowIncludeTrashed(resolver, candidate, projection) { cursor ->
                 rowExists = true
                 currentDataPath = normalizeStoragePath(
                     cursor.stringOrNull(MediaStore.MediaColumns.DATA)
@@ -228,6 +230,7 @@ internal object MediaStoreDeletionSupport {
                     isTrashed = (cursor.intOrNull(MediaStore.MediaColumns.IS_TRASHED) ?: 0) == 1
                 }
             }
+            if (!querySucceeded) allQueriesSucceeded = false
             if (rowExists) break
         }
 
@@ -248,7 +251,8 @@ internal object MediaStoreDeletionSupport {
             mediaStoreRowExists = rowExists,
             isTrashedInMediaStore = isTrashed,
             currentMediaStoreDataPath = currentDataPath,
-            streamStillOpenable = streamOpenable
+            streamStillOpenable = streamOpenable,
+            mediaStoreQuerySucceeded = allQueriesSucceeded
         )
     }
 
@@ -692,7 +696,7 @@ internal object MediaStoreDeletionSupport {
         uri: Uri,
         projection: Array<String>,
         block: (Cursor) -> Unit
-    ) {
+    ): Boolean {
         val cursor: Cursor? = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val args = Bundle().apply {
@@ -715,13 +719,14 @@ internal object MediaStoreDeletionSupport {
             null
         } catch (_: Throwable) {
             null
-        }
+        } ?: return false
 
-        cursor?.use { c ->
+        cursor.use { c ->
             if (c.moveToFirst()) {
                 block(c)
             }
         }
+        return true
     }
 
     private fun Cursor.stringOrNull(column: String): String? {
