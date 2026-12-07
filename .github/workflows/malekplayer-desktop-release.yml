@@ -52,7 +52,7 @@ jobs:
 
       - name: Build standalone EXE
         working-directory: desktop
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --optimize 2 --exclude-module unittest --exclude-module pytest --exclude-module pydoc --exclude-module doctest --exclude-module idlelib --exclude-module tkinter.test --exclude-module test --exclude-module ensurepip --exclude-module venv --exclude-module turtle --exclude-module lib2to3 --exclude-module distutils --exclude-module setuptools --exclude-module pip --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
 
       - name: Verify EXE
         shell: pwsh
@@ -61,8 +61,13 @@ jobs:
           if (!(Test-Path $exe)) { throw "Windows x86 EXE was not generated." }
           $item = Get-Item $exe
           if ($item.Length -lt 1000000) { throw "Desktop EXE is unexpectedly small." }
+          $previousSize = 15029417
+          if ($item.Length -ge $previousSize) { throw "Safe size optimization did not beat the previous 15,029,417-byte build; keeping the existing official release." }
+          $saved = $previousSize - $item.Length
+          $percent = [math]::Round(($saved / $previousSize) * 100, 2)
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
           "EXE size: $($item.Length) bytes"
+          "Saved: $saved bytes ($percent%)"
           "SHA256: $hash"
           "Windows 32-bit desktop executable verified." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
 

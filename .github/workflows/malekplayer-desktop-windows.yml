@@ -44,7 +44,7 @@ jobs:
 
       - name: Build standalone EXE
         working-directory: desktop
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --optimize 2 --exclude-module unittest --exclude-module pytest --exclude-module pydoc --exclude-module doctest --exclude-module idlelib --exclude-module tkinter.test --exclude-module test --exclude-module ensurepip --exclude-module venv --exclude-module turtle --exclude-module lib2to3 --exclude-module distutils --exclude-module setuptools --exclude-module pip --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
 
       - name: Verify output
         shell: pwsh
