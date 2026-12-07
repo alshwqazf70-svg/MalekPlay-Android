@@ -115,7 +115,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
-private enum class UltraSharePage { HOME, SEND, RECEIVE, JOIN, NEARBY, TRANSFERS, HISTORY }
+private enum class UltraSharePage { HOME, COMPUTER_GUIDE, SEND, RECEIVE, JOIN, NEARBY, TRANSFERS, HISTORY }
 
 @Composable
 fun UltraShareExperienceScreen(
@@ -555,6 +555,14 @@ fun UltraShareExperienceScreen(
         if (state.hotspotActive || state.hotspotStarting) viewModel.stopHotspot()
     }
 
+    fun openDesktopReleasePage() {
+        val releasePage = Uri.parse("https://github.com/alshwqazf70-svg/MalekPlay-Android/releases")
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, releasePage)) }
+            .onFailure {
+                Toast.makeText(context, "تعذر فتح صفحة تنزيل MalekPlayer للكمبيوتر. تحقق من وجود متصفح.", Toast.LENGTH_LONG).show()
+            }
+    }
+
     BackHandler(enabled = page != UltraSharePage.HOME) {
         page = UltraSharePage.HOME
     }
@@ -770,6 +778,7 @@ fun UltraShareExperienceScreen(
         ) {
             listOf(
                 UltraSharePage.HOME to "الرئيسية",
+                UltraSharePage.COMPUTER_GUIDE to "الكمبيوتر",
                 UltraSharePage.RECEIVE to "استقبال (QR)",
                 UltraSharePage.SEND to if (selectedUris.isNotEmpty()) "إرسال (${selectedUris.size})" else "إرسال",
                 UltraSharePage.TRANSFERS to if (connectedDevicesCount > 0) "غرفة النقل ($connectedDevicesCount)" else "غرفة النقل",
@@ -1047,6 +1056,16 @@ fun UltraShareExperienceScreen(
             }
 
             OutlinedButton(
+                onClick = { page = UltraSharePage.COMPUTER_GUIDE },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("الاتصال ببرنامج MalekPlayer للكمبيوتر", fontWeight = FontWeight.SemiBold)
+            }
+
+            OutlinedButton(
                 onClick = {
                     if (selectedUris.isNotEmpty()) {
                         val items = selectedUris.mapIndexed { idx, uri ->
@@ -1157,6 +1176,7 @@ fun UltraShareExperienceScreen(
         } else {
             PageHeader(
                 title = when (page) {
+                    UltraSharePage.COMPUTER_GUIDE -> "الاتصال بالكمبيوتر"
                     UltraSharePage.SEND -> "إرسال الملفات"
                     UltraSharePage.RECEIVE -> "استقبال الملفات"
                     UltraSharePage.JOIN -> "الانضمام إلى مجموعة"
@@ -1166,6 +1186,7 @@ fun UltraShareExperienceScreen(
                     else -> "مشاركة الملفات"
                 },
                 subtitle = when (page) {
+                    UltraSharePage.COMPUTER_GUIDE -> "حمّل البرنامج على الكمبيوتر مرة واحدة، ثم اتبع خطوات الربط البسيطة"
                     UltraSharePage.SEND -> "اختر الملفات ثم اتصل بالجهاز المستقبل"
                     UltraSharePage.RECEIVE -> "اعرض رمز الاتصال للهاتف الآخر"
                     UltraSharePage.JOIN -> "امسح رمز QR الذي يظهر على هاتف الاستقبال"
@@ -1178,6 +1199,62 @@ fun UltraShareExperienceScreen(
             )
 
             when (page) {
+                UltraSharePage.COMPUTER_GUIDE -> {
+                    val guideColors = MaterialTheme.colorScheme
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth().border(1.dp, guideColors.primary.copy(alpha = 0.28f), RoundedCornerShape(22.dp)),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = guideColors.surfaceContainerHigh)
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                Modifier.size(76.dp).background(guideColors.primaryContainer, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.Computer, contentDescription = null, tint = guideColors.primary, modifier = Modifier.size(40.dp))
+                            }
+                            Text("ابدأ باستخدام MalekPlayer على الكمبيوتر", color = guideColors.onSurface, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Text("لا تحتاج إلى تثبيت تقليدي. نزّل البرنامج مرة واحدة وافتحه مثل أي برنامج عادي.", color = guideColors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Button(
+                                onClick = ::openDesktopReleasePage,
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ultraShareButtonColors()
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("تحميل برنامج MalekPlayer للكمبيوتر", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط زر التحميل، وافتح صفحة الإصدارات الرسمية. نزّل ملف MalekPlayer-Desktop-X86.exe إلى الكمبيوتر.")
+                    InfoPanel("الخطوة 2 — تشغيل البرنامج", "على الكمبيوتر افتح مجلد التنزيلات، ثم اضغط مرتين على ملف EXE. لا يحتاج إلى تثبيت أو إعدادات معقدة. اترك نافذة MalekPlayer مفتوحة أثناء النقل.")
+                    InfoPanel("الخطوة 3 — توصيل الجهازين", "اتصل بالإنترنت؟ لا يلزم. يكفي أن يكون الهاتف والكمبيوتر على شبكة Wi-Fi نفسها، أو أن يكون الكمبيوتر متصلاً بنقطة اتصال الهاتف.")
+                    InfoPanel("الخطوة 4 — إرسال الملفات من الهاتف إلى الكمبيوتر", "في الكمبيوتر سيظهر رمز QR. في الهاتف اضغط «انضمام بمسح QR» وامسح الرمز، ثم اختر الملفات. وافق على طلب الاتصال في الكمبيوتر.")
+                    InfoPanel("الخطوة 5 — إرسال الملفات من الكمبيوتر إلى الهاتف", "في الهاتف افتح «استقبال الملفات» واترك شاشة الاستقبال مفتوحة. أدخل عنوان IP ورمز الاقتران الظاهرين في الهاتف داخل برنامج الكمبيوتر، ثم اختر الملفات ووافق على الاستقبال في الهاتف.")
+                    InfoPanel("أين أجد الملفات المستلمة؟", "يحفظ الكمبيوتر الملفات داخل Videos\\MalekPlayer Received. ويمكنك فتح المجلد من زر «فتح مجلد الملفات المستلمة» في برنامج الكمبيوتر.")
+                    InfoPanel("تنبيه Windows", "قد يعرض Windows تحذير SmartScreen لأن نسخة الكمبيوتر غير موقعة حالياً بشهادة ناشر موثوق. لا تشغّل إلا النسخة التي نزّلتها من صفحة MalekPlayer الرسمية.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { page = UltraSharePage.JOIN; scanQr() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ultraShareButtonColors()
+                        ) { Text("إرسال إلى الكمبيوتر", fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = { startReceivingGroup(); page = UltraSharePage.RECEIVE },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(13.dp)
+                        ) { Text("استقبال من الكمبيوتر", fontWeight = FontWeight.Bold) }
+                    }
+                    TextButton(onClick = ::openDesktopReleasePage, modifier = Modifier.fillMaxWidth()) {
+                        Text("فتح صفحة التنزيل الرسمية مرة أخرى")
+                    }
+                }
                 UltraSharePage.SEND -> {
                     SendFileScreen(
                         state = state,
