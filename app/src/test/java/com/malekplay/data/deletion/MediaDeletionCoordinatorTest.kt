@@ -237,7 +237,8 @@ class MediaDeletionCoordinatorTest {
         // while `deleteIfAllowed` fails to unlink the physical file on storage, and user declines SAF.
         val lockedDir = File(tempRoot, "sd_movies").apply { mkdirs() }
         val movieFile = File(lockedDir, "GhostMovie.mp4").apply { writeBytes(ByteArray(2048) { 7 }) }
-        lockedDir.setWritable(false) // Simulates FUSE/SD-card unlink block from app UID
+        // Do not rely on POSIX directory permissions: CI may run as root and bypass them.
+        fakeMediaProvider.simulateUnlinkFailure = true
 
         val item = seedMediaItem(
             id = 101L,
@@ -769,6 +770,13 @@ private class RealisticFakeMediaProvider : ContentProvider() {
     @Volatile
     var enforceStrictVolumeCheck: Boolean = false
 
+    /**
+     * Deterministically simulates MediaProvider/FUSE refusing the physical unlink.
+     * File permission bits are not a reliable test mechanism when CI runs as root.
+     */
+    @Volatile
+    var simulateUnlinkFailure: Boolean = false
+
     fun insertRow(row: FakeMediaRow) {
         rows[row.id] = row
     }
@@ -975,6 +983,7 @@ private class RealisticFakeMediaProvider : ContentProvider() {
     }
 
     private fun unlinkPrivileged(file: File) {
+        if (simulateUnlinkFailure) return
         val parent = file.parentFile
         val wasWritable = parent?.canWrite() ?: true
         parent?.setWritable(true)
