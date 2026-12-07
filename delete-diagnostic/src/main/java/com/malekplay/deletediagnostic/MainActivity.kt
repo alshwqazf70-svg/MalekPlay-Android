@@ -159,20 +159,30 @@ class MainActivity : Activity() {
             status.text = "حدد ملف اختبار واحدًا على الأقل. لم يتم حذف أي ملف."
             return
         }
+        val attempted = selected.toList().mapNotNull { entries[it] }
         val results = mutableListOf<String>()
-        selected.toList().forEach { key ->
-            val entry = entries[key] ?: return@forEach
+        attempted.forEach { entry ->
             try {
                 val deleted = DocumentsContract.deleteDocument(contentResolver, entry.uri)
-                results += if (deleted) "${entry.name}: مدير ملفات Android أكد تنفيذ الحذف."
+                results += if (deleted) "${entry.name}: طلب الحذف نُفّذ؛ جارٍ التحقق من اختفاء الملف."
                     else "${entry.name}: مدير الملفات لم يؤكد الحذف (أعاد false)."
             } catch (error: Exception) {
                 results += "${entry.name}: فشل الحذف عبر SAF — ${error.javaClass.simpleName}: ${error.message}"
             }
         }
         selected.clear()
-        loadTestFiles(selectedTree!!)
-        status.text = results.joinToString("\n") + "\n\n" + status.text
+        val tree = selectedTree
+        if (tree == null) {
+            status.text = results.joinToString("\n") + "\nتعذر التحقق: لم يعد مجلد Download محددًا."
+            return
+        }
+        loadTestFiles(tree)
+        val remainingNames = entries.values.map { it.name }.toSet()
+        val verification = attempted.map { entry ->
+            if (entry.name in remainingNames) "${entry.name}: **تحذير — ما زال ظاهرًا في مجلد Download بعد محاولة الحذف.**"
+            else "${entry.name}: اختفى من قائمة مجلد Download بعد إعادة الفحص."
+        }
+        status.text = (results + verification).joinToString("\n") + "\n\n" + status.text
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
