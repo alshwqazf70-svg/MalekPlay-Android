@@ -820,7 +820,9 @@ class MediaDeletionCoordinator internal constructor(
             cancelledByUser: Boolean
         ): String? {
             if (requestedCount <= 0) return null
-            if (deletedCount == 0 && cancelledByUser) return null
+            // A cancelled permission/SAF flow can still leave a real failed item on disk.
+            // Keep silent only for a pure cancellation with no deletion attempt failure to report.
+            if (deletedCount == 0 && cancelledByUser && failedCount == 0) return null
 
             if (requestedCount == 1) {
                 return if (deletedCount == 1) {
