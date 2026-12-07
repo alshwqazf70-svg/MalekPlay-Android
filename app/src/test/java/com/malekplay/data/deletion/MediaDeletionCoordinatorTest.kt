@@ -148,6 +148,14 @@ class MediaDeletionCoordinatorTest {
             inaccessibleButStillIndexed.copy(mediaStoreRowExists = false)
                 .isPermanentlyDeleted("/storage/emulated/0/Download/Track.mp3")
         )
+
+        assertFalse(
+            "A failed MediaStore query is unknown, not evidence that the row was deleted",
+            inaccessibleButStillIndexed.copy(
+                mediaStoreRowExists = false,
+                mediaStoreQuerySucceeded = false
+            ).isPermanentlyDeleted("/storage/emulated/0/Download/Track.mp3")
+        )
     }
 
     @Test
