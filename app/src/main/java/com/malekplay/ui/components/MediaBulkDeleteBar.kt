@@ -38,6 +38,31 @@ import com.malekplay.data.deletion.LocalMediaDeletionCoordinator
 import com.malekplay.data.deletion.resolveMediaDeletionCoordinator
 import com.malekplay.domain.model.MediaItem
 
+/** Accept only canonical audio/video MediaStore item URIs with a numeric row ID. */
+internal fun isMediaStoreDeleteUriString(value: String): Boolean {
+    if (value.isBlank() || value.any { it.isWhitespace() }) return false
+    val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("content", ignoreCase = true) ||
+        !uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+        uri.query != null || uri.fragment != null
+    ) return false
+    val segments = uri.pathSegments
+    if (segments.size != 4) return false
+    if (!segments[0].equals("external", ignoreCase = true) &&
+        !segments[0].equals("external_primary", ignoreCase = true) &&
+        !segments[0].matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}"))
+    ) return false
+    if (!(segments[1].equals("video", ignoreCase = true) ||
+          segments[1].equals("audio", ignoreCase = true))) return false
+    return segments[2].equals("media", ignoreCase = true) &&
+        segments[3].toLongOrNull()?.let { it > 0L } == true
+}
+
+/** Preserve the original selection order while removing duplicates and invalid URI strings. */
+internal fun distinctMediaStoreDeleteUriStrings(values: List<String>): List<String> =
+    values.filter(::isMediaStoreDeleteUriString).distinct()
+
+
 /**
  * Multi-file deletion bar for selection mode across Videos, Music, Library, and Local Folders.
  *
