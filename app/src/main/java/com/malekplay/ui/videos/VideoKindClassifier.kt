@@ -31,6 +31,9 @@ internal object VideoKindClassifier {
     private val seasonPattern = Regex("""(?i)\bseason\s*(\d{1,2})\b|الموسم\s*(\d{1,2})""")
     private val trailingEpisodePattern = Regex("""(?i)^(.+?)[ ._-]+(?:episode|ep|e)?\s*([0-9]{1,2})$""")
     private val leadingEpisodePattern = Regex("""^([0-9]{1,2})[ ._-]+(.+)$""")
+    // Supports downloader filenames such as "Taxi Driver03" with no separator.
+    // The suffix is only accepted as an episode after sibling grouping confirms the series.
+    private val compactTrailingEpisodePattern = Regex("""^(.+?)([0-9]{1,2})$""")
     private val numericEpisodePattern = Regex("""^([0-9]{1,2})$""")
     private val genericFolders = setOf("download", "downloads", "movies", "videos", "video", "dcim", "camera", "مسلسلات", "أفلام", "افلام", "فيديو", "الفيديوهات")
 
@@ -113,10 +116,12 @@ internal object VideoKindClassifier {
             if (kind == VideoKind.MOVIE || (kind == VideoKind.SERIES && result[file.id]?.episode != null)) return@mapNotNull null
             val title = normalizedKey(file.title)
             val trailing = trailingEpisodePattern.matchEntire(title)
+            val compactTrailing = compactTrailingEpisodePattern.matchEntire(title)
             val leading = leadingEpisodePattern.matchEntire(title)
             val numeric = numericEpisodePattern.matchEntire(title)
             val number = when {
                 trailing != null -> trailing.groupValues[2].toIntOrNull()
+                compactTrailing != null -> compactTrailing.groupValues[2].toIntOrNull()
                 leading != null -> leading.groupValues[1].toIntOrNull()
                 numeric != null -> numeric.groupValues[1].toIntOrNull()
                 else -> null
@@ -131,6 +136,7 @@ internal object VideoKindClassifier {
                 ?: file.folderPath.split('/').asReversed().firstOrNull { normalizedKey(it) !in genericFolders }
             val prefix = when {
                 trailing != null -> normalizedKey(trailing.groupValues[1])
+                compactTrailing != null -> normalizedKey(compactTrailing.groupValues[1])
                 !namedFolder.isNullOrBlank() -> normalizedKey(namedFolder)
                 else -> "حلقات مرقمة"
             }
@@ -166,6 +172,7 @@ internal object VideoKindClassifier {
                     val title = normalizedKey(file.title)
                     val prefix = (
                         trailingEpisodePattern.matchEntire(title)?.groupValues?.get(1)
+                            ?: compactTrailingEpisodePattern.matchEntire(title)?.groupValues?.get(1)
                             ?: file.folderName.takeIf { normalizedKey(it) !in genericFolders }
                             ?: file.folderPath.split('/').asReversed().firstOrNull { normalizedKey(it) !in genericFolders }
                         ).orEmpty().ifBlank { "حلقات مرقمة" }

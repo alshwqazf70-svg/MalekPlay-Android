@@ -216,4 +216,42 @@ class VideoKindClassifierTest {
     }
 
 
+
+    @Test fun recognizesCompactSeriesEpisodeNamesWithoutSeparators() {
+        val files = (1..4).map { number ->
+            VideoFileDescriptor(
+                "taxi-$number",
+                "Taxi Driver%02d.mp4".format(number),
+                "Download",
+                "/storage/emulated/0/Download"
+            )
+        }
+        val classified = VideoKindClassifier.classifyAll(files)
+
+        files.forEach { file ->
+            assertEquals(VideoKind.SERIES, classified.getValue(file.id).kind)
+            assertEquals("taxi driver", classified.getValue(file.id).episode?.seriesKey)
+        }
+        (1..4).forEach { number ->
+            assertEquals(number, classified.getValue("taxi-$number").episode?.episode)
+            assertEquals(1, classified.getValue("taxi-$number").episode?.season)
+        }
+    }
+
+    @Test fun compactEpisodeSuffixRequiresMatchingSiblingFiles() {
+        val single = listOf(
+            VideoFileDescriptor("single", "Taxi Driver01.mp4", "Download", "Download/")
+        )
+        val unrelated = listOf(
+            VideoFileDescriptor("a", "Vacation2024.mp4", "Download", "Download/"),
+            VideoFileDescriptor("b", "Clip2025.mp4", "Download", "Download/")
+        )
+
+        assertEquals(
+            VideoKind.UNCLASSIFIED,
+            VideoKindClassifier.classifyAll(single).getValue("single").kind
+        )
+        assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(unrelated).getValue("a").kind)
+        assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(unrelated).getValue("b").kind)
+    }
 }
