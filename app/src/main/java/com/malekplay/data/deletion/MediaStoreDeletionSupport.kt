@@ -290,7 +290,13 @@ internal object MediaStoreDeletionSupport {
             }
         }
 
-        unlinkTargetPaths(target, extraPath = null)
+        // Do not unlink a MediaStore-backed filesystem path here. A successful
+        // resolver.delete() may remove the database row even when MediaProvider/FUSE
+        // failed to unlink the actual file. Direct File.delete() at this point can bypass
+        // Android's scoped-storage authorization boundary and can also hide a surviving
+        // file from verification. Physical unlink is allowed only for file:// targets,
+        // an explicit createWriteRequest grant (untrashAndDeleteWithWriteGrant), or SAF.
+        // The coordinator verifies disk state and escalates to SAF when the file survives.
 
         if (rethrowSecurityException && capturedSecurity != null) {
             val postState = verifyTargetState(resolver, target)
