@@ -246,6 +246,10 @@ class VideoKindClassifierTest {
             VideoFileDescriptor("a", "Vacation2024.mp4", "Download", "Download/"),
             VideoFileDescriptor("b", "Clip2025.mp4", "Download", "Download/")
         )
+        val yearNamedMovies = listOf(
+            VideoFileDescriptor("movie-2023", "Movie2023.mp4", "Download", "Download/"),
+            VideoFileDescriptor("movie-2024", "Movie2024.mp4", "Download", "Download/")
+        )
 
         assertEquals(
             VideoKind.UNCLASSIFIED,
@@ -253,5 +257,7 @@ class VideoKindClassifierTest {
         )
         assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(unrelated).getValue("a").kind)
         assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(unrelated).getValue("b").kind)
+        assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(yearNamedMovies).getValue("movie-2023").kind)
+        assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(yearNamedMovies).getValue("movie-2024").kind)
     }
 }

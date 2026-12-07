@@ -33,7 +33,7 @@ internal object VideoKindClassifier {
     private val leadingEpisodePattern = Regex("""^([0-9]{1,2})[ ._-]+(.+)$""")
     // Supports downloader filenames such as "Taxi Driver03" with no separator.
     // The suffix is only accepted as an episode after sibling grouping confirms the series.
-    private val compactTrailingEpisodePattern = Regex("""^(.+?)([0-9]{1,2})$""")
+    private val compactTrailingEpisodePattern = Regex("""^(.+?)(?<!\\d)([0-9]{1,2})$""")
     private val numericEpisodePattern = Regex("""^([0-9]{1,2})$""")
     private val genericFolders = setOf("download", "downloads", "movies", "videos", "video", "dcim", "camera", "مسلسلات", "أفلام", "افلام", "فيديو", "الفيديوهات")
 
