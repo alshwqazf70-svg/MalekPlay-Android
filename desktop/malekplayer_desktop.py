@@ -2,6 +2,8 @@
 """Arabic one-window Windows companion for MalekPlayer Ultra Share V2."""
 from __future__ import annotations
 
+import base64
+import io
 import queue
 import secrets
 import socket
@@ -10,6 +12,9 @@ import time
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from urllib.parse import urlencode
+
+import segno
 
 from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, PROBE_V2, discovery_responder
 from ultra_share_v2 import (
@@ -21,6 +26,17 @@ from ultra_share_v2 import (
 )
 
 CONTROL_PORT = 38744
+
+
+def create_receiver_qr_payload(hosts: list[str], pairing_secret: str) -> str:
+    secret = get_secret(pairing_secret)
+    safe_hosts = list(dict.fromkeys(host for host in hosts if is_lan_ipv4(host)))[:8]
+    if not safe_hosts:
+        raise ValueError("لا يوجد عنوان شبكة محلي صالح لإنشاء رمز QR.")
+    params = [("v", "2")]
+    params.extend(("host", host) for host in safe_hosts)
+    params.extend((("port", str(CONTROL_PORT)), ("secret", secret)))
+    return "malekplay://ultra-share?" + urlencode(params)
 
 
 def local_ipv4_addresses() -> list[str]:
@@ -76,16 +92,19 @@ class MalekPlayerDesktop:
                                 bg="#17151f", fg="#d8b4fe", font=("Segoe UI", 11, "bold"),
                                 bd=1, relief="solid", labelanchor="ne")
         receive.pack(fill="x", padx=22, pady=10, ipady=8)
-        tk.Label(receive, text="افتح MalekPlayer في الهاتف واختر Ultra Share ثم إرسال.",
+        tk.Label(receive, text="افتح Ultra Share في الهاتف واختر مسح QR، ثم وجّه الكاميرا إلى الرمز أدناه.",
                  bg="#17151f", fg="#f5f3ff", font=("Segoe UI", 10)).pack(anchor="e", padx=16, pady=(8, 3))
-        tk.Label(receive, text="عندما يطلب الهاتف رمز الكمبيوتر، أدخل هذا الرمز:",
-                 bg="#17151f", fg="#c4b5fd", font=("Segoe UI", 10)).pack(anchor="e", padx=16)
         self.pin_label = tk.Label(receive, text=self.receive_pin, bg="#17151f",
                                   fg="#ffffff", font=("Consolas", 25, "bold"))
         self.pin_label.pack(anchor="center", pady=5)
-        ips = "   •   ".join(local_ipv4_addresses()) or "اتصل بشبكة Wi-Fi أو بنقطة اتصال الهاتف"
-        tk.Label(receive, text=f"عنوان الكمبيوتر: {ips}",
-                 bg="#17151f", fg="#a1a1aa", font=("Segoe UI", 9)).pack(anchor="e", padx=16, pady=(0, 7))
+        self.qr_label = tk.Label(receive, bg="#ffffff", bd=8, relief="flat")
+        self.qr_label.pack(anchor="center", pady=5)
+        tk.Button(receive, text="تحديث رمز الاتصال", command=self.refresh_qr,
+                  bg="#332047", fg="white", relief="flat", padx=12, pady=5).pack(anchor="center", pady=(0, 5))
+        self.ip_label = tk.Label(receive, text="", bg="#17151f", fg="#a1a1aa",
+                                 font=("Segoe UI", 9))
+        self.ip_label.pack(anchor="e", padx=16, pady=(0, 7))
+        self.refresh_qr()
 
         send = tk.LabelFrame(self.root, text=" إرسال الملفات إلى الهاتف ",
                              bg="#17151f", fg="#d8b4fe", font=("Segoe UI", 11, "bold"),
@@ -125,6 +144,26 @@ class MalekPlayerDesktop:
                            insertbackground="white", relief="flat", wrap="word",
                            font=("Segoe UI", 9), state="disabled")
         self.log.pack(fill="both", expand=True, padx=22, pady=(4, 16))
+
+    def refresh_qr(self) -> None:
+        hosts = local_ipv4_addresses()
+        if not hosts:
+            self.qr_label.configure(image="", text="اتصل بشبكة Wi-Fi أو بنقطة اتصال الهاتف",
+                                    fg="#27212f", font=("Segoe UI", 10), width=32, height=5)
+            self.qr_photo = None
+            self.ip_label.configure(text="لم يتم العثور على عنوان شبكة محلي.")
+            return
+        try:
+            payload = create_receiver_qr_payload(hosts, self.receive_pin)
+            buffer = io.BytesIO()
+            segno.make(payload, error="m").save(buffer, kind="png", scale=4, border=4)
+            self.qr_photo = tk.PhotoImage(data=base64.b64encode(buffer.getvalue()).decode("ascii"))
+            self.qr_label.configure(image=self.qr_photo, text="", width=0, height=0)
+            self.ip_label.configure(text="عنوان الكمبيوتر: " + "  •  ".join(hosts))
+        except Exception as exc:
+            self.qr_label.configure(image="", text="تعذر إنشاء رمز QR", fg="#b91c1c")
+            self.qr_photo = None
+            self.ip_label.configure(text=str(exc))
 
     def _field(self, parent: tk.Widget, label: str, variable: tk.StringVar,
                show: str | None = None) -> None:
