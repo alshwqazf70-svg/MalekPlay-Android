@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Arabic one-window Windows companion for MalekPlayer Ultra Share V2."""
+from __future__ import annotations
+
+import queue
+import secrets
+import socket
+import threading
+import time
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, PROBE_V2, discovery_responder
+from ultra_share_v2 import (
+    DEFAULT_V2_PORT,
+    connect_control_session,
+    receive_batch_v2,
+    send_batch_v2,
+    serve_control_once,
+)
+
+CONTROL_PORT = 38744
+
+
+def local_ipv4_addresses() -> list[str]:
+    found: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 80))
+            candidate = probe.getsockname()[0]
+            if is_lan_ipv4(candidate):
+                found.append(candidate)
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidate = info[4][0]
+            if is_lan_ipv4(candidate) and candidate not in found:
+                found.append(candidate)
+    except OSError:
+        pass
+    return found
+
+
+class MalekPlayerDesktop:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("MalekPlayer | الاتصال بالكمبيوتر")
+        self.root.geometry("760x650")
+        self.root.minsize(680, 590)
+        self.root.configure(bg="#0d0d12")
+        self.events: queue.Queue[tuple] = queue.Queue()
+        self.stop_event = threading.Event()
+        self.receive_pin = f"{secrets.randbelow(1_000_000_000):09d}"
+        self.output_dir = Path.home() / "Videos" / "MalekPlayer Received"
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._build_ui()
+        self._start_services()
+        self.root.after(150, self._poll_events)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _build_ui(self) -> None:
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TCombobox", fieldbackground="#181821", background="#292333",
+                        foreground="#ffffff", arrowcolor="#ffffff")
+        header = tk.Frame(self.root, bg="#0d0d12")
+        header.pack(fill="x", padx=24, pady=(20, 8))
+        tk.Label(header, text="MalekPlayer", fg="#c084fc", bg="#0d0d12",
+                 font=("Segoe UI", 22, "bold")).pack(anchor="e")
+        tk.Label(header, text="مركز الاتصال بين الهاتف والكمبيوتر",
+                 fg="#e9d5ff", bg="#0d0d12", font=("Segoe UI", 12)).pack(anchor="e")
+
+        receive = tk.LabelFrame(self.root, text=" استقبال الملفات من الهاتف ",
+                                bg="#17151f", fg="#d8b4fe", font=("Segoe UI", 11, "bold"),
+                                bd=1, relief="solid", labelanchor="ne")
+        receive.pack(fill="x", padx=22, pady=10, ipady=8)
+        tk.Label(receive, text="افتح MalekPlayer في الهاتف واختر Ultra Share ثم إرسال.",
+                 bg="#17151f", fg="#f5f3ff", font=("Segoe UI", 10)).pack(anchor="e", padx=16, pady=(8, 3))
+        tk.Label(receive, text="عندما يطلب الهاتف رمز الكمبيوتر، أدخل هذا الرمز:",
+                 bg="#17151f", fg="#c4b5fd", font=("Segoe UI", 10)).pack(anchor="e", padx=16)
+        self.pin_label = tk.Label(receive, text=self.receive_pin, bg="#17151f",
+                                  fg="#ffffff", font=("Consolas", 25, "bold"))
+        self.pin_label.pack(anchor="center", pady=5)
+        ips = "   •   ".join(local_ipv4_addresses()) or "اتصل بشبكة Wi-Fi أو بنقطة اتصال الهاتف"
+        tk.Label(receive, text=f"عنوان الكمبيوتر: {ips}",
+                 bg="#17151f", fg="#a1a1aa", font=("Segoe UI", 9)).pack(anchor="e", padx=16, pady=(0, 7))
+
+        send = tk.LabelFrame(self.root, text=" إرسال الملفات إلى الهاتف ",
+                             bg="#17151f", fg="#d8b4fe", font=("Segoe UI", 11, "bold"),
+                             bd=1, relief="solid", labelanchor="ne")
+        send.pack(fill="x", padx=22, pady=10, ipady=8)
+        self.host_var = tk.StringVar()
+        self.phone_pin_var = tk.StringVar()
+        self.files: list[Path] = []
+        self._field(send, "عنوان IP للهاتف (يظهر في شاشة الاستقبال):", self.host_var)
+        self._field(send, "رمز الاقتران الظاهر في الهاتف (9 أرقام):", self.phone_pin_var, show="•")
+        actions = tk.Frame(send, bg="#17151f")
+        actions.pack(fill="x", padx=14, pady=8)
+        self.choose_button = tk.Button(actions, text="اختيار فيديوهات أو صور أو صوتيات",
+                                       command=self.choose_files, bg="#332047", fg="white",
+                                       activebackground="#4c2b68", relief="flat", padx=12, pady=8)
+        self.choose_button.pack(side="right", padx=4)
+        self.send_button = tk.Button(actions, text="إرسال إلى الهاتف",
+                                     command=self.send_selected, bg="#8b35c9", fg="white",
+                                     activebackground="#a855f7", relief="flat", padx=18, pady=8)
+        self.send_button.pack(side="right", padx=4)
+        self.files_label = tk.Label(send, text="لم تختر ملفات بعد", bg="#17151f",
+                                    fg="#a1a1aa", font=("Segoe UI", 9))
+        self.files_label.pack(anchor="e", padx=16, pady=(0, 6))
+
+        bottom = tk.Frame(self.root, bg="#0d0d12")
+        bottom.pack(fill="x", padx=22, pady=(6, 4))
+        tk.Button(bottom, text="فتح مجلد الملفات المستلمة", command=self.open_received,
+                  bg="#292333", fg="white", relief="flat", padx=12, pady=7).pack(side="right")
+        tk.Label(bottom, text=str(self.output_dir), bg="#0d0d12", fg="#a1a1aa",
+                 font=("Segoe UI", 8)).pack(side="left")
+
+        self.status = tk.Label(self.root, text="جارٍ تشغيل خدمة الاتصال الآمن...",
+                               bg="#0d0d12", fg="#c4b5fd", anchor="e",
+                               font=("Segoe UI", 10))
+        self.status.pack(fill="x", padx=24, pady=(6, 2))
+        self.log = tk.Text(self.root, height=6, bg="#111018", fg="#e4e4e7",
+                           insertbackground="white", relief="flat", wrap="word",
+                           font=("Segoe UI", 9), state="disabled")
+        self.log.pack(fill="both", expand=True, padx=22, pady=(4, 16))
+
+    def _field(self, parent: tk.Widget, label: str, variable: tk.StringVar,
+               show: str | None = None) -> None:
+        tk.Label(parent, text=label, bg="#17151f", fg="#e4e4e7",
+                 font=("Segoe UI", 9)).pack(anchor="e", padx=16, pady=(5, 2))
+        entry = tk.Entry(parent, textvariable=variable, justify="right", show=show,
+                         bg="#24212d", fg="white", insertbackground="white",
+                         relief="flat", font=("Segoe UI", 11))
+        entry.pack(fill="x", padx=14, ipady=7)
+
+    def _log(self, message: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", message + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _start_services(self) -> None:
+        threading.Thread(target=self._receive_loop, daemon=True, name="mp-v2-receiver").start()
+        threading.Thread(target=self._control_loop, daemon=True, name="mp-mpc2-control").start()
+        threading.Thread(target=self._discovery_loop, daemon=True, name="mp-discovery").start()
+        self.status.configure(text="الكمبيوتر جاهز لاستقبال الملفات. أبقِ هذه النافذة مفتوحة.")
+
+    def _receive_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                results = receive_batch_v2(DEFAULT_V2_PORT, self.receive_pin, self.output_dir)
+                completed = sum(item.get("status") == 2 for item in results)
+                names = [str(item.get("name", "ملف")) for item in results if item.get("status") == 2]
+                self.events.put(("received", completed, len(results), names))
+            except (OSError, ValueError, PermissionError, ConnectionError) as exc:
+                if not self.stop_event.is_set():
+                    self.events.put(("log", f"تعذر استقبال دفعة: {exc}"))
+                    time.sleep(0.5)
+
+    def _control_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                def approve(peer_name: str, peer_host: str) -> bool:
+                    decision = threading.Event()
+                    response = {"approved": False}
+                    self.events.put(("approval", peer_name, peer_host, decision, response))
+                    if not decision.wait(95):
+                        return False
+                    return bool(response["approved"])
+                serve_control_once(CONTROL_PORT, self.receive_pin, "MalekPlayer Desktop", approve)
+            except (OSError, ValueError, PermissionError, ConnectionError) as exc:
+                if not self.stop_event.is_set():
+                    self.events.put(("log", f"طلب اقتران غير مكتمل: {exc}"))
+                    time.sleep(0.5)
+
+    def _discovery_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                discovery_responder(DISCOVERY_PORT, DEFAULT_V2_PORT,
+                                    "MalekPlayer Desktop", DEFAULT_V2_PORT)
+            except OSError as exc:
+                if not self.stop_event.is_set():
+                    self.events.put(("log", f"تعذر تشغيل اكتشاف الأجهزة: {exc}"))
+                    time.sleep(1)
+
+    def _poll_events(self) -> None:
+        try:
+            while True:
+                event = self.events.get_nowait()
+                if event[0] == "log":
+                    self._log(event[1])
+                elif event[0] == "received":
+                    _, count, total, names = event
+                    self.status.configure(text=f"اكتمل استقبال {count} من {total} ملف.")
+                    self._log("وصلت الملفات: " + (", ".join(names) if names else "تم التحقق من الدفعة"))
+                    messagebox.showinfo("MalekPlayer", f"تم استقبال {count} ملف بنجاح.")
+                elif event[0] == "approval":
+                    _, name, host, decision, response = event
+                    approved = messagebox.askyesno(
+                        "طلب اتصال جديد",
+                        f"الجهاز {name}\nالعنوان: {host}\n\nهل تسمح له بالاتصال بهذا الكمبيوتر؟"
+                    )
+                    response["approved"] = approved
+                    decision.set()
+                    self._log(("تمت الموافقة على " if approved else "تم رفض ") + f"اتصال {name} ({host})")
+        except queue.Empty:
+            pass
+        if not self.stop_event.is_set():
+            self.root.after(150, self._poll_events)
+
+    def choose_files(self) -> None:
+        selected = filedialog.askopenfilenames(
+            title="اختر ملفات الوسائط",
+            filetypes=[
+                ("ملفات الوسائط", "*.mp4 *.mkv *.mov *.webm *.avi *.mp3 *.m4a *.aac *.wav *.flac *.ogg *.jpg *.jpeg *.png *.gif *.webp"),
+                ("كل الملفات", "*.*"),
+            ],
+        )
+        if selected:
+            self.files = [Path(item) for item in selected]
+            self.files_label.configure(text=f"تم اختيار {len(self.files)} ملف")
+
+    def send_selected(self) -> None:
+        host = self.host_var.get().strip()
+        pin = self.phone_pin_var.get().strip()
+        if not is_lan_ipv4(host):
+            messagebox.showwarning("بيانات غير صحيحة", "أدخل عنوان IP محليًا للهاتف، مثل 192.168.1.25.")
+            return
+        try:
+            secret = get_secret(pin)
+        except ValueError:
+            messagebox.showwarning("رمز غير صحيح", "أدخل رمز الاقتران المكوّن من 9 أرقام كما يظهر في الهاتف.")
+            return
+        if not self.files:
+            messagebox.showwarning("لم تختر ملفات", "اختر ملفًا واحدًا على الأقل أولًا.")
+            return
+        self.send_button.configure(state="disabled")
+        threading.Thread(target=self._send_worker, args=(host, secret, list(self.files)),
+                         daemon=True, name="mp-v2-sender").start()
+
+    def _send_worker(self, host: str, secret: str, paths: list[Path]) -> None:
+        try:
+            self.events.put(("log", f"طلب اتصال بالهاتف {host}... وافق على الطلب من شاشة الهاتف."))
+            with connect_control_session(host, CONTROL_PORT, secret, "MalekPlayer Desktop") as control:
+                results = send_batch_v2(host, DEFAULT_V2_PORT, secret, paths)
+                if control.error:
+                    raise ConnectionError(f"انقطع اتصال التحكم: {control.error}")
+            complete = sum(item.get("status") == 2 for item in results)
+            failed = len(results) - complete
+            self.events.put(("send_done", complete, failed))
+        except Exception as exc:
+            self.events.put(("send_error", str(exc)))
+
+    def open_received(self) -> None:
+        import os
+        import subprocess
+        import sys
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(self.output_dir))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(self.output_dir)])
+            else:
+                subprocess.Popen(["xdg-open", str(self.output_dir)])
+        except OSError as exc:
+            messagebox.showerror("تعذر فتح المجلد", str(exc))
+
+    def close(self) -> None:
+        self.stop_event.set()
+        self.root.destroy()
+
+
+def main() -> None:
+    root = tk.Tk()
+    app = MalekPlayerDesktop(root)
+    original_poll = app._poll_events
+
+    def poll_with_send_events() -> None:
+        try:
+            while True:
+                event = app.events.get_nowait()
+                if event[0] == "send_done":
+                    _, complete, failed = event
+                    app.send_button.configure(state="normal")
+                    app.status.configure(text=f"انتهى الإرسال: {complete} ناجح، {failed} غير مكتمل.")
+                    app._log(f"نتيجة الإرسال: {complete} ناجح، {failed} غير مكتمل.")
+                    messagebox.showinfo("MalekPlayer", f"اكتمل إرسال {complete} ملف.")
+                elif event[0] == "send_error":
+                    app.send_button.configure(state="normal")
+                    app.status.configure(text="لم يكتمل الإرسال.")
+                    app._log("فشل الإرسال: " + event[1])
+                    messagebox.showerror("تعذر الإرسال", event[1])
+                else:
+                    app.events.put(event)
+                    break
+        except queue.Empty:
+            pass
+        original_poll()
+    app._poll_events = poll_with_send_events
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
