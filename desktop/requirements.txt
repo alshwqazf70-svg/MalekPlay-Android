@@ -1,1 +1,2 @@
 cryptography>=42.0.0,<47.0.0
+segno==1.6.6
