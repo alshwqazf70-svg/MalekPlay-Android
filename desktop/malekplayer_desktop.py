@@ -205,6 +205,20 @@ class MalekPlayerDesktop:
                     response["approved"] = approved
                     decision.set()
                     self._log(("تمت الموافقة على " if approved else "تم رفض ") + f"اتصال {name} ({host})")
+                elif event[0] == "send_done":
+                    _, complete, failed = event
+                    self.send_button.configure(state="normal")
+                    self.status.configure(text=f"انتهى الإرسال: {complete} ناجح، {failed} غير مكتمل.")
+                    self._log(f"نتيجة الإرسال: {complete} ناجح، {failed} غير مكتمل.")
+                    if failed == 0:
+                        messagebox.showinfo("MalekPlayer", f"تم إرسال {complete} ملف بنجاح.")
+                    else:
+                        messagebox.showwarning("نتيجة الإرسال", f"نجح {complete} ملف، ولم يكتمل {failed}.")
+                elif event[0] == "send_error":
+                    self.send_button.configure(state="normal")
+                    self.status.configure(text="لم يكتمل الإرسال.")
+                    self._log("فشل الإرسال: " + event[1])
+                    messagebox.showerror("تعذر الإرسال", event[1])
         except queue.Empty:
             pass
         if not self.stop_event.is_set():
@@ -274,31 +288,7 @@ class MalekPlayerDesktop:
 
 def main() -> None:
     root = tk.Tk()
-    app = MalekPlayerDesktop(root)
-    original_poll = app._poll_events
-
-    def poll_with_send_events() -> None:
-        try:
-            while True:
-                event = app.events.get_nowait()
-                if event[0] == "send_done":
-                    _, complete, failed = event
-                    app.send_button.configure(state="normal")
-                    app.status.configure(text=f"انتهى الإرسال: {complete} ناجح، {failed} غير مكتمل.")
-                    app._log(f"نتيجة الإرسال: {complete} ناجح، {failed} غير مكتمل.")
-                    messagebox.showinfo("MalekPlayer", f"اكتمل إرسال {complete} ملف.")
-                elif event[0] == "send_error":
-                    app.send_button.configure(state="normal")
-                    app.status.configure(text="لم يكتمل الإرسال.")
-                    app._log("فشل الإرسال: " + event[1])
-                    messagebox.showerror("تعذر الإرسال", event[1])
-                else:
-                    app.events.put(event)
-                    break
-        except queue.Empty:
-            pass
-        original_poll()
-    app._poll_events = poll_with_send_events
+    MalekPlayerDesktop(root)
     root.mainloop()
 
 
