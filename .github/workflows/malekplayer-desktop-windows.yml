@@ -1,0 +1,57 @@
+name: MalekPlayer Windows 32-bit Desktop
+
+on:
+  push:
+    branches:
+      - arena/8f44c921-malekplay-android
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x86:
+    name: Build and test Windows 32-bit desktop companion
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up 32-bit Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          architecture: "x86"
+
+      - name: Verify 32-bit runtime
+        shell: pwsh
+        run: |
+          python -c "import struct,sys; print(sys.version); print('Architecture:', struct.calcsize('P') * 8, 'bit'); assert struct.calcsize('P') == 4"
+
+      - name: Install pinned Windows x86 dependencies
+        run: python -m pip install -r desktop/requirements-windows-x86.txt
+
+      - name: Compile desktop code and run all desktop tests
+        working-directory: desktop
+        run: |
+          python -m py_compile ultra_share_v2.py ultra_share_pc.py ultra_share_web.py malekplayer_desktop.py
+          python -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Build standalone EXE
+        working-directory: desktop
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
+
+      - name: Verify output
+        shell: pwsh
+        run: |
+          $exe = "desktop/dist/MalekPlayer-Desktop-X86.exe"
+          if (!(Test-Path $exe)) { throw "Windows x86 EXE was not generated." }
+          Get-Item $exe | Select-Object Name,Length
+
+      - name: Upload Windows 32-bit EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: MalekPlayer-Desktop-Windows-32bit
+          path: desktop/dist/MalekPlayer-Desktop-X86.exe
+          if-no-files-found: error
+          retention-days: 14
