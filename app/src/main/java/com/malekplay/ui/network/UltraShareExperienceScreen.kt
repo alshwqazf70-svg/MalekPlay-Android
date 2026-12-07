@@ -555,12 +555,17 @@ fun UltraShareExperienceScreen(
         if (state.hotspotActive || state.hotspotStarting) viewModel.stopHotspot()
     }
 
-    fun openDesktopReleasePage() {
-        val releasePage = Uri.parse("https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe")
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, releasePage)) }
-            .onFailure {
-                Toast.makeText(context, "تعذر فتح صفحة تنزيل MalekPlayer للكمبيوتر. تحقق من وجود متصفح.", Toast.LENGTH_LONG).show()
-            }
+    fun shareDesktopDownloadLink() {
+        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe"
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, downloadUrl)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "أرسل رابط MalekPlayer إلى الكمبيوتر"))
+        }.onFailure {
+            Toast.makeText(context, "تعذر مشاركة رابط التحميل. حاول نسخ الرابط لاحقاً.", Toast.LENGTH_LONG).show()
+        }
     }
 
     BackHandler(enabled = page != UltraSharePage.HOME) {
@@ -1220,18 +1225,18 @@ fun UltraShareExperienceScreen(
                             Text("ابدأ باستخدام MalekPlayer على الكمبيوتر", color = guideColors.onSurface, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             Text("لا تحتاج إلى تثبيت تقليدي. نزّل البرنامج مرة واحدة وافتحه مثل أي برنامج عادي.", color = guideColors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             Button(
-                                onClick = ::openDesktopReleasePage,
+                                onClick = ::shareDesktopDownloadLink,
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ultraShareButtonColors()
                             ) {
                                 Icon(Icons.Filled.Download, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("تحميل برنامج MalekPlayer للكمبيوتر (Windows 32-bit)", fontWeight = FontWeight.Bold)
+                                Text("مشاركة رابط تحميل MalekPlayer مع الكمبيوتر", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط زر التحميل لتنزيل ملف MalekPlayer-Desktop-X86.exe مباشرةً من صفحة MalekPlayer الرسمية إلى الكمبيوتر.")
+                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط «مشاركة رابط التحميل» وأرسل الرابط إلى نفسك عبر WhatsApp أو البريد أو أي وسيلة تستخدمها على الكمبيوتر. بعد ذلك افتح الرابط من الكمبيوتر ونزّل ملف MalekPlayer-Desktop-X86.exe. لا تنزّل ملف EXE على الهاتف.")
                     InfoPanel("الخطوة 2 — تشغيل البرنامج", "على الكمبيوتر افتح مجلد التنزيلات، ثم اضغط مرتين على ملف EXE. لا يحتاج إلى تثبيت أو إعدادات معقدة. اترك نافذة MalekPlayer مفتوحة أثناء النقل.")
                     InfoPanel("الخطوة 3 — توصيل الجهازين", "لا يلزم وجود إنترنت أثناء النقل. يكفي أن يكون الهاتف والكمبيوتر على شبكة Wi-Fi نفسها، أو أن يكون الكمبيوتر متصلاً بنقطة اتصال الهاتف.")
                     InfoPanel("الخطوة 4 — إرسال الملفات من الهاتف إلى الكمبيوتر", "في الكمبيوتر سيظهر رمز QR. في الهاتف اضغط «انضمام بمسح QR» وامسح الرمز، ثم اختر الملفات. وافق على طلب الاتصال في الكمبيوتر.")
@@ -1251,8 +1256,8 @@ fun UltraShareExperienceScreen(
                             shape = RoundedCornerShape(13.dp)
                         ) { Text("استقبال من الكمبيوتر", fontWeight = FontWeight.Bold) }
                     }
-                    TextButton(onClick = ::openDesktopReleasePage, modifier = Modifier.fillMaxWidth()) {
-                        Text("فتح صفحة التنزيل الرسمية مرة أخرى")
+                    TextButton(onClick = ::shareDesktopDownloadLink, modifier = Modifier.fillMaxWidth()) {
+                        Text("مشاركة رابط التحميل مرة أخرى")
                     }
                 }
                 UltraSharePage.SEND -> {
