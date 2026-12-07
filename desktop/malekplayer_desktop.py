@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import queue
+import urllib.request
+import webbrowser
 import secrets
 import socket
 import threading
@@ -16,6 +19,16 @@ from urllib.parse import urlencode
 
 import segno
 from tkinterdnd2 import DND_FILES, TkinterDnD
+try:
+    from build_info import BUILD_COMMIT
+except ImportError:
+    BUILD_COMMIT = "development"
+
+DESKTOP_RELEASE_API = "https://api.github.com/repos/alshwqazf70-svg/MalekPlay-Android/releases/tags/desktop-latest"
+DESKTOP_RELEASE_PAGE = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/tag/desktop-latest"
+
+def has_newer_desktop_build(current_commit: str, latest_commit: str) -> bool:
+    return bool(current_commit and current_commit != "development" and latest_commit and latest_commit != current_commit)
 
 from ultra_share_pc import DISCOVERY_PORT, get_secret, is_lan_ipv4, discovery_responder, discover_devices
 from ultra_share_v2 import (
@@ -74,6 +87,7 @@ class MalekPlayerDesktop:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._build_ui()
         self._start_services()
+        threading.Thread(target=self._update_check_worker, daemon=True, name="mp-update-check").start()
         self.root.after(150, self._poll_events)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -149,7 +163,9 @@ class MalekPlayerDesktop:
         bottom = tk.Frame(self.root, bg="#0d0d12")
         bottom.pack(fill="x", padx=22, pady=(6, 4))
         tk.Button(bottom, text="فتح مجلد الملفات المستلمة", command=self.open_received,
-                  bg="#292333", fg="white", relief="flat", padx=12, pady=7).pack(side="right")
+                  bg="#292333", fg="white", relief="flat", padx=12, pady=7).pack(side="right", padx=4)
+        tk.Button(bottom, text="فتح مجلد التنزيلات", command=self.open_downloads,
+                  bg="#292333", fg="white", relief="flat", padx=12, pady=7).pack(side="right", padx=4)
         tk.Label(bottom, text=str(self.output_dir), bg="#0d0d12", fg="#a1a1aa",
                  font=("Segoe UI", 8)).pack(side="left")
 
@@ -267,6 +283,13 @@ class MalekPlayerDesktop:
                     response["approved"] = approved
                     decision.set()
                     self._log(("تمت الموافقة على " if approved else "تم رفض ") + f"اتصال {name} ({host})")
+                elif event[0] == "update_available":
+                    _, latest_commit = event
+                    if messagebox.askyesno(
+                        "يتوفر تحديث لـ MalekPlayer",
+                        "توجد نسخة أحدث من برنامج الكمبيوتر. هل تريد فتح صفحة التحميل الرسمية؟"
+                    ):
+                        webbrowser.open(DESKTOP_RELEASE_PAGE)
                 elif event[0] == "discovered":
                     _, devices = event
                     self.discover_button.configure(state="normal")
@@ -307,6 +330,23 @@ class MalekPlayerDesktop:
             pass
         if not self.stop_event.is_set():
             self.root.after(150, self._poll_events)
+
+    def _update_check_worker(self) -> None:
+        if not BUILD_COMMIT or BUILD_COMMIT == "development":
+            return
+        try:
+            request = urllib.request.Request(
+                DESKTOP_RELEASE_API,
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "MalekPlayer-Desktop"}
+            )
+            with urllib.request.urlopen(request, timeout=4) as response:
+                release = json.loads(response.read(256 * 1024).decode("utf-8"))
+            latest_commit = str(release.get("target_commitish", "")).strip()
+            if latest_commit and latest_commit != BUILD_COMMIT:
+                self.events.put(("update_available", latest_commit))
+        except Exception:
+            # Update checks are optional; the app and local transfers work offline.
+            return
 
     def discover_phone(self) -> None:
         self.discover_button.configure(state="disabled")
@@ -404,6 +444,21 @@ class MalekPlayerDesktop:
                 subprocess.Popen(["xdg-open", str(self.output_dir)])
         except OSError as exc:
             messagebox.showerror("تعذر فتح المجلد", str(exc))
+
+    def open_downloads(self) -> None:
+        downloads = Path.home() / "Downloads"
+        if not downloads.is_dir():
+            messagebox.showinfo("مجلد التنزيلات", "لم يتم العثور على مجلد Downloads في حساب Windows.")
+            return
+        try:
+            import os
+            if __import__("sys").platform == "win32":
+                os.startfile(str(downloads))
+            else:
+                import subprocess
+                subprocess.Popen(["open" if __import__("sys").platform == "darwin" else "xdg-open", str(downloads)])
+        except OSError as exc:
+            messagebox.showerror("تعذر فتح مجلد التنزيلات", str(exc))
 
     def close(self) -> None:
         self.stop_event.set()

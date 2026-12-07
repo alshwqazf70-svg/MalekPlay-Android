@@ -1,9 +1,14 @@
 import unittest
-from malekplayer_desktop import create_receiver_qr_payload, local_ipv4_addresses
+from malekplayer_desktop import create_receiver_qr_payload, local_ipv4_addresses, has_newer_desktop_build
 from urllib.parse import parse_qs, urlsplit
 
 
 class DesktopGuiSmokeTests(unittest.TestCase):
+    def test_update_check_ignores_development_and_same_build(self):
+        self.assertFalse(has_newer_desktop_build("development", "abc123"))
+        self.assertFalse(has_newer_desktop_build("abc123", "abc123"))
+        self.assertTrue(has_newer_desktop_build("abc123", "def456"))
+
     def test_local_address_detection_returns_only_private_ipv4_values(self):
         for address in local_ipv4_addresses():
             self.assertTrue(address.count(".") == 3)

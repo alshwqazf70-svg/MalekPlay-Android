@@ -45,6 +45,11 @@ jobs:
           python -m py_compile ultra_share_v2.py ultra_share_pc.py ultra_share_web.py malekplayer_desktop.py
           python -m unittest discover -s . -p "test_*.py" -v
 
+      - name: Embed desktop build revision
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; import os; Path('desktop/build_info.py').write_text('BUILD_COMMIT = '+repr(os.environ['GITHUB_SHA'])+'\\n', encoding='utf-8')"
+
       - name: Build standalone EXE
         working-directory: desktop
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MalekPlayer-Desktop-X86 --paths . malekplayer_desktop.py
