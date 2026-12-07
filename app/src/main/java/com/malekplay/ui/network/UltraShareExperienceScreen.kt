@@ -556,7 +556,7 @@ fun UltraShareExperienceScreen(
     }
 
     fun copyDesktopDownloadLink() {
-        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe"
+        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/tag/desktop-latest"
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (clipboard == null) {
             Toast.makeText(context, "تعذر الوصول إلى الحافظة. استخدم خيار مشاركة الرابط.", Toast.LENGTH_LONG).show()
@@ -567,7 +567,7 @@ fun UltraShareExperienceScreen(
     }
 
     fun shareDesktopDownloadLink() {
-        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe"
+        val downloadUrl = "https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/tag/desktop-latest"
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, downloadUrl)
