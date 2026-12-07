@@ -697,7 +697,7 @@ internal object MediaStoreDeletionSupport {
         projection: Array<String>,
         block: (Cursor) -> Unit
     ): Boolean {
-        val cursor: Cursor? = try {
+        val cursor = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val args = Bundle().apply {
                     putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
