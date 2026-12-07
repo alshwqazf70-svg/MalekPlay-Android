@@ -33,7 +33,7 @@ internal object VideoKindClassifier {
     private val leadingEpisodePattern = Regex("""^([0-9]{1,2})[ ._-]+(.+)$""")
     // Supports downloader filenames such as "Taxi Driver03" with no separator.
     // The suffix is only accepted as an episode after sibling grouping confirms the series.
-    private val compactTrailingEpisodePattern = Regex("""^(.+?)(?<!\d)([0-9]{1,2})$""")
+    private val compactTrailingEpisodePattern = Regex("""^(.+?)(?<!\d)([0-9]{1,3})$""")
     private val numericEpisodePattern = Regex("""^([0-9]{1,2})$""")
     private val genericFolders = setOf("download", "downloads", "movies", "videos", "video", "dcim", "camera", "مسلسلات", "أفلام", "افلام", "فيديو", "الفيديوهات")
 
@@ -126,7 +126,7 @@ internal object VideoKindClassifier {
                 numeric != null -> numeric.groupValues[1].toIntOrNull()
                 else -> null
             } ?: return@mapNotNull null
-            if (number !in 1..99) return@mapNotNull null
+            if (number !in 1..999) return@mapNotNull null
             val folderName = file.folderName.takeIf {
                 normalizedKey(it) !in genericFolders && seasonPattern.find(normalizeDigits(it)) == null
             } ?: file.folderPath.split('/').asReversed().firstOrNull {

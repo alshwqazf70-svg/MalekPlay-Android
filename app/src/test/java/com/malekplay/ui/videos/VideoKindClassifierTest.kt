@@ -260,4 +260,25 @@ class VideoKindClassifierTest {
         assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(yearNamedMovies).getValue("movie-2023").kind)
         assertEquals(VideoKind.UNCLASSIFIED, VideoKindClassifier.classifyAll(yearNamedMovies).getValue("movie-2024").kind)
     }
+
+    @Test fun recognizesCompactEpisodeNumbersThrough999() {
+        val numbers = listOf(1, 9, 50, 99, 100, 150, 999)
+        val files = numbers.map { number ->
+            VideoFileDescriptor(
+                "taxi-$number",
+                "Taxi Driver%02d.mp4".format(number),
+                "Download",
+                "/storage/emulated/0/Download"
+            )
+        }
+        val classified = VideoKindClassifier.classifyAll(files)
+
+        numbers.forEach { number ->
+            val item = classified.getValue("taxi-$number")
+            assertEquals(VideoKind.SERIES, item.kind)
+            assertEquals("taxi driver", item.episode?.seriesKey)
+            assertEquals(1, item.episode?.season)
+            assertEquals(number, item.episode?.episode)
+        }
+    }
 }
