@@ -793,6 +793,10 @@ def receive_batch_v2(port: int, secret: str, directory: Path,
             if end_frame != bytes((TYPE_FILE_END,)) + struct.pack(">H", index):
                 raise ValueError("Invalid V2 file-end frame.")
 
+            completed_before += entry.size_bytes
+            if on_progress is not None:
+                on_progress(completed_before, total_bytes, entry.name, index + 1, len(manifest.entries))
+
             destination = completed.get(entry.file_id)
             if destination is None:
                 if partial.stat().st_size != entry.size_bytes or not hmac.compare_digest(
@@ -823,9 +827,6 @@ def receive_batch_v2(port: int, secret: str, directory: Path,
                 except OSError:
                     receipt.unlink(missing_ok=True)
                     raise
-            completed_before += entry.size_bytes
-            if on_progress is not None:
-                on_progress(completed_before, total_bytes, entry.name, index + 1, len(manifest.entries))
             outcomes.append({
                 "file_id": entry.file_id, "status": STATUS_COMPLETED,
                 "transferred": entry.size_bytes, "error": None,

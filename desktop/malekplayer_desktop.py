@@ -299,6 +299,7 @@ class MalekPlayerDesktop:
                         messagebox.showwarning("نتيجة الإرسال", f"نجح {complete} ملف، ولم يكتمل {failed}.")
                 elif event[0] == "send_error":
                     self.send_button.configure(state="normal")
+                    self.progress_label.configure(text="توقف النقل — راجع سبب الخطأ في السجل")
                     self.status.configure(text="لم يكتمل الإرسال.")
                     self._log("فشل الإرسال: " + event[1])
                     messagebox.showerror("تعذر الإرسال", event[1])
