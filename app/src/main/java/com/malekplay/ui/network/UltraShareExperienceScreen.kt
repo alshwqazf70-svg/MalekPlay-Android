@@ -556,7 +556,7 @@ fun UltraShareExperienceScreen(
     }
 
     fun openDesktopReleasePage() {
-        val releasePage = Uri.parse("https://github.com/alshwqazf70-svg/MalekPlay-Android/releases")
+        val releasePage = Uri.parse("https://github.com/alshwqazf70-svg/MalekPlay-Android/releases/download/desktop-latest/MalekPlayer-Desktop-X86.exe")
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, releasePage)) }
             .onFailure {
                 Toast.makeText(context, "تعذر فتح صفحة تنزيل MalekPlayer للكمبيوتر. تحقق من وجود متصفح.", Toast.LENGTH_LONG).show()
@@ -1227,13 +1227,13 @@ fun UltraShareExperienceScreen(
                             ) {
                                 Icon(Icons.Filled.Download, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("تحميل برنامج MalekPlayer للكمبيوتر", fontWeight = FontWeight.Bold)
+                                Text("تحميل برنامج MalekPlayer للكمبيوتر (Windows 32-bit)", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط زر التحميل، وافتح صفحة الإصدارات الرسمية. نزّل ملف MalekPlayer-Desktop-X86.exe إلى الكمبيوتر.")
+                    InfoPanel("الخطوة 1 — تحميل البرنامج", "اضغط زر التحميل لتنزيل ملف MalekPlayer-Desktop-X86.exe مباشرةً من صفحة MalekPlayer الرسمية إلى الكمبيوتر.")
                     InfoPanel("الخطوة 2 — تشغيل البرنامج", "على الكمبيوتر افتح مجلد التنزيلات، ثم اضغط مرتين على ملف EXE. لا يحتاج إلى تثبيت أو إعدادات معقدة. اترك نافذة MalekPlayer مفتوحة أثناء النقل.")
-                    InfoPanel("الخطوة 3 — توصيل الجهازين", "اتصل بالإنترنت؟ لا يلزم. يكفي أن يكون الهاتف والكمبيوتر على شبكة Wi-Fi نفسها، أو أن يكون الكمبيوتر متصلاً بنقطة اتصال الهاتف.")
+                    InfoPanel("الخطوة 3 — توصيل الجهازين", "لا يلزم وجود إنترنت أثناء النقل. يكفي أن يكون الهاتف والكمبيوتر على شبكة Wi-Fi نفسها، أو أن يكون الكمبيوتر متصلاً بنقطة اتصال الهاتف.")
                     InfoPanel("الخطوة 4 — إرسال الملفات من الهاتف إلى الكمبيوتر", "في الكمبيوتر سيظهر رمز QR. في الهاتف اضغط «انضمام بمسح QR» وامسح الرمز، ثم اختر الملفات. وافق على طلب الاتصال في الكمبيوتر.")
                     InfoPanel("الخطوة 5 — إرسال الملفات من الكمبيوتر إلى الهاتف", "في الهاتف افتح «استقبال الملفات» واترك شاشة الاستقبال مفتوحة. أدخل عنوان IP ورمز الاقتران الظاهرين في الهاتف داخل برنامج الكمبيوتر، ثم اختر الملفات ووافق على الاستقبال في الهاتف.")
                     InfoPanel("أين أجد الملفات المستلمة؟", "يحفظ الكمبيوتر الملفات داخل Videos\\MalekPlayer Received. ويمكنك فتح المجلد من زر «فتح مجلد الملفات المستلمة» في برنامج الكمبيوتر.")
