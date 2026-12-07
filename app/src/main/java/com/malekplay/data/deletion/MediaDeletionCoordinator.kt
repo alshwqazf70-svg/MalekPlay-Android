@@ -614,10 +614,9 @@ class MediaDeletionCoordinator internal constructor(
                 buildResilientDeleteIntentSender(resolver, activeBatch)
             }
             if (intentSender == null) {
-                // All URIs in this batch were already invalidated in MediaStore; re-verify disk.
-                withContext(Dispatchers.IO) {
-                    activeBatch.forEach { MediaStoreDeletionSupport.unlinkTargetPaths(it, null) }
-                }
+                // All URIs in this batch were already invalidated in MediaStore. Do not
+                // unlink their filesystem paths without an explicit write/SAF grant:
+                // a missing row does not prove that Android authorized physical deletion.
                 refreshVerification(activeBatch)
                 continue
             }
