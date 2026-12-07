@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-py -3.11-32 -m venv .venv-x86
+py -3.12-32 -m venv .venv-x86
 if errorlevel 1 goto :error
 .venv-x86\Scripts\python.exe -m pip install --upgrade pip
 if errorlevel 1 goto :error
