@@ -636,9 +636,17 @@ class PlaybackService : MediaSessionService() {
             format: androidx.media3.common.Format,
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
         ) {
-            if (format.width > 0 && format.height > 0) {
-                decodedVideoSize = format.width to format.height
-            }
+            if (format.width <= 0 || format.height <= 0) return
+            decodedVideoSize = format.width to format.height
+            // Recording the size is not enough: every earlier pass of
+            // applyVideoEnhancements() (item transition, play-when-ready, the
+            // user's toggle) ran before the decoder published a frame size, so
+            // it could only compute a 0x0 source and a 0% boost. Frames then
+            // streamed through the shader with that zero boost until some
+            // unrelated event happened to re-apply the chain - the exact reason
+            // a 144p clip looked untouched while thousands of draws succeeded.
+            if (!hasAnyVideoEnhancementEnabled()) return
+            runOnPlayerLooper { applyVideoEnhancements() }
         }
 
         override fun onRenderedFirstFrame(
@@ -716,6 +724,11 @@ class PlaybackService : MediaSessionService() {
             lastAverageProcessingOffsetUs = 0L
             droppedVideoFramesTotal = 0L
             decodedVideoSize = null
+            // The hold-to-compare bypass is a momentary gesture, so it must never
+            // survive into a new item. A cancelled gesture used to leave it
+            // latched, and the viewer then watched the untouched picture while
+            // the panel still reported enhancement as active.
+            clearStaleComparisonBypass()
             // The shader chain itself must be rebuilt for the new item because the
             // Lanczos target depends on the new frame size, but the *requested*
             // settings are re-applied instead of being switched off.
@@ -853,6 +866,15 @@ class PlaybackService : MediaSessionService() {
         return false
     }
 
+    /**
+     * Drops a latched hold-to-compare bypass.
+     *
+     * The bypass is only supposed to live for as long as a finger holds the
+     * comparison surface, but a gesture that ends without a release (the sheet
+     * is scrollable, so a drag cancels it) leaves the service rendering the
+     * original picture. Nothing else re-sends `false` in that case, so every
+     * path that deliberately re-establishes enhancement clears it defensively.
+     */
     private fun clearStaleComparisonBypass() {
         if (videoEnhancementBypassed) {
             videoEnhancementBypassed = false
@@ -944,18 +966,12 @@ class PlaybackService : MediaSessionService() {
 
 
     /**
-     * Physical pixels the video can occupy.
+     * Pixel size of the surface the video frame is actually presented on.
      *
      * [android.content.res.Resources.getDisplayMetrics] reports the *compatibility*
-     * display: with density scaling, display-size overrides, or a display cutout
-     * inset it can be smaller than the panel. Sizing the Lanczos target from those
-     * values made low-resolution portrait sources round down to "no upscaling
-     * needed", so the upscale stage was silently skipped and the visible result
-     * was just a faint 1-texel sharpening. Real display metrics describe the panel
-     * the frames are actually stretched onto.
-     */
-    /**
-     * Pixel size of the surface the video frame is actually presented on.
+     * display: with density scaling, display-size overrides or a cutout inset it
+     * can be smaller than the panel, which previously rounded low-resolution
+     * portrait sources down to "no upscaling needed".
      *
      * `Display.getRealMetrics` reports the panel in its *natural* orientation
      * (1080x2340 on a portrait phone) regardless of how the window is rotated.
@@ -1075,17 +1091,6 @@ class PlaybackService : MediaSessionService() {
         if (tuning.downgradeReason != null) {
             Log.w(TAG, "Video enhancement profile capped: ${tuning.downgradeReason}")
         }
-        val activeDenoiseStrength = if (videoCustomTuning) customDenoiseStrength else profile.denoiseStrength
-        val activeDetailStrength = if (videoCustomTuning) customDetailStrength else profile.detailStrength
-        val activeContrastBoost = if (videoCustomTuning) customContrastBoost else profile.contrastBoost
-        val activeClarityStrength = if (videoCustomTuning) {
-            (customDetailStrength * 0.21f).coerceIn(0f, 0.30f)
-        } else profile.clarityStrength
-        val activeVibranceStrength = when {
-            !videoVibranceEnabled -> 0f
-            videoCustomTuning -> customVibranceStrength
-            else -> profile.vibranceStrength
-        }
         // An enlargement factor the user can actually see: how many physical
         // display pixels each decoded sample has to cover. Highly magnified,
         // compressed sources are exactly the case where a fixed-strength
@@ -1100,6 +1105,61 @@ class PlaybackService : MediaSessionService() {
             displayHeight = displayCfg.second
         )
         videoLowResBoost = lowResBoost
+        // True display magnification. `resolutionBoost` is deliberately zero for
+        // any source the display does not stretch (a 720p or 1080p clip), so it
+        // cannot be used to decide whether the pipeline is "active" at all - an
+        // SDR 1080p clip on a 1080p phone would otherwise look like no work was
+        // requested and the chain was never attached.
+        val magnification = VideoUpscaleTargetPolicy.coverage(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            displayWidth = displayCfg.first,
+            displayHeight = displayCfg.second
+        )
+        // Texels of the detail stage's input that cover one source pixel: 1.0
+        // when the shader receives decoded pixels, larger once Lanczos sits in
+        // front of it. The detail taps use this so the reconstructed band stays
+        // at the source-pixel scale instead of inside one interpolated pixel.
+        val detailStageAlreadyUpscaled = videoUpscalingEnabled && (
+            VideoUpscaleTargetPolicy.resolve(
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                displayWidth = displayCfg.first,
+                displayHeight = displayCfg.second,
+                maxLongEdge = profile.upscaleMaxLongEdge,
+                maxPixels = profile.upscaleMaxPixels
+            ) != null
+        )
+        val detailTexelScale = if (detailStageAlreadyUpscaled) {
+            magnification.coerceIn(1f, 16f)
+        } else {
+            1f
+        }
+        // Preset strengths are tuned for footage that is roughly display-sized.
+        // The same preset has to work harder on a source the display stretches
+        // several times over, otherwise the user's choice produced a change too
+        // small to see. Every multiplier is exactly 1.0 at boost 0, so a
+        // high-quality source keeps the conservative tuning bit-for-bit.
+        val activeDenoiseStrength = if (videoCustomTuning) {
+            customDenoiseStrength
+        } else profile.denoiseStrength
+        val activeDetailStrength = if (videoCustomTuning) {
+            customDetailStrength
+        } else VideoEnhancementPolicy.detailStrengthFor(profile.detailStrength, lowResBoost)
+        val activeContrastBoost = if (videoCustomTuning) {
+            customContrastBoost
+        } else VideoEnhancementPolicy.contrastBoostFor(profile.contrastBoost, lowResBoost)
+        val activeClarityStrength = if (videoCustomTuning) {
+            (customDetailStrength * 0.21f).coerceIn(0f, 0.30f)
+        } else VideoEnhancementPolicy.clarityStrengthFor(profile.clarityStrength, lowResBoost)
+        val activeVibranceStrength = when {
+            !videoVibranceEnabled -> 0f
+            videoCustomTuning -> customVibranceStrength
+            else -> VideoEnhancementPolicy.vibranceStrengthFor(
+                profile.vibranceStrength,
+                lowResBoost
+            )
+        }
         // Denoise consumes original decoded pixels. The second stage receives
         // the optional upscaled texture and performs detail/contrast/vibrance work.
         videoDenoisePipeline?.update(
@@ -1131,6 +1191,7 @@ class PlaybackService : MediaSessionService() {
                 clarityStrength = activeClarityStrength,
                 vibranceStrength = activeVibranceStrength,
                 resolutionBoost = lowResBoost,
+                sourceTexelScale = detailTexelScale,
                 bypassed = videoEnhancementBypassed
             )
         )
@@ -1248,6 +1309,7 @@ class PlaybackService : MediaSessionService() {
             videoAiBoostEnabled,
             videoCustomTuning,
             videoEnhancementBypassed,
+            (magnification * 1000f).toInt(),
             profile.wireValue,
             tuning.downgradeReason.orEmpty(),
             lanczosTarget?.longEdge ?: 0,

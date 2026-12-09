@@ -162,13 +162,17 @@ fun VideoEnhancementSheet(
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
                                 onComparisonBypassChange(true)
-                                // Track the release here instead of a finally block:
-                                // restarting this pointer handler would otherwise
-                                // re-enter and fire a spurious disable.
+                                // Track a *successful* release instead of the mere
+                                // return of the await: the sheet is vertically
+                                // scrollable, so a small drag on this surface ends
+                                // the gesture with a cancellation (`null`). The old
+                                // code treated that as a release and left the
+                                // original-video bypass latched on forever - the
+                                // viewer then saw the unenhanced picture while every
+                                // toggle still reported enhancement as active.
                                 var released = false
                                 try {
-                                    waitForUpOrCancellation()
-                                    released = true
+                                    released = waitForUpOrCancellation() != null
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } finally {

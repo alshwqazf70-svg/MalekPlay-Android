@@ -144,7 +144,7 @@ class VideoEnhancementPolicyTest {
             maxLongEdge = VideoEnhancementProfile.BALANCED.upscaleMaxLongEdge,
             maxPixels = VideoEnhancementProfile.BALANCED.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), target)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target)
         assertTrue(requireNotNull(target).longEdge.toLong() * target.shortEdge <= 2_500_000L)
     }
 
@@ -227,12 +227,14 @@ class VideoEnhancementPolicyTest {
     }
 
     @Test fun sourceAspectRatioIsPreservedWhenDisplayIsMuchWiderThanFourByThreeVideo() {
-        // 4:3 video on a wide panel is height-bound: 1080 tall, 1440 wide. The
-        // 1920 long-edge budget is not reached, and 4:3 must survive exactly.
+        // 4:3 video on a 1440-tall panel is height-bound at exactly 3x, which
+        // lands on the 1920 long-edge budget: 1920x1440. The frame is stretched
+        // on both axes by the same factor, so 4:3 survives exactly.
         val target = VideoUpscaleTargetPolicy.resolve(640, 480, 2960, 1440, 1920)
-        assertEquals(1440, target?.longEdge)
-        assertEquals(1080, target?.shortEdge)
+        assertEquals(1920, target?.longEdge)
+        assertEquals(1440, target?.shortEdge)
         assertEquals(4f / 3f, target!!.longEdge.toFloat() / target.shortEdge, 0.001f)
+        assertTrue(target.longEdge.toLong() * target.shortEdge <= 1_920L * 1_440L)
     }
 
     /**
@@ -244,14 +246,18 @@ class VideoEnhancementPolicyTest {
      * The clip was magnified 2.75x on screen and received nothing.
      */
     @Test fun reportedPortraitDeviceCaseIsNotMistakenForNativeResolution() {
+        // The 356x852 clip is letterboxed to the window height, so the binding
+        // axis is the height: 2340 / 852 = 2.746, while the width would allow
+        // 1080 / 356 = 3.03. The old long-edge comparison reported 1.0.
+        assertEquals(2.7465f, VideoUpscaleTargetPolicy.coverage(356, 852, 1080, 2340), 0.001f)
+
         val boost = resolutionBoost(356, 852, 1080, 2340)
-        assertTrue("a 2.75x magnified clip must receive a strong boost, got $boost", boost > 0.8f)
+        assertTrue("a 2.75x magnified clip must receive a strong boost, got $boost", boost > 0.85f)
 
         val target = VideoUpscaleTargetPolicy.resolve(356, 852, 1080, 2340, 2560, 2_500_000)
         assertTrue("Lanczos must have a target for a 356p source on a 1080p panel", target != null)
-        // The binding axis is the width: 1080 / 356 = 3.03, while the height
-        // only needs 2340 / 852 = 2.75, so the frame is width-bound.
-        assertEquals(3.03f, VideoUpscaleTargetPolicy.coverage(356, 852, 1080, 2340), 0.02f)
+        // A 2.75x magnification must also be considered worth resampling at all.
+        assertTrue(requireNotNull(target).longEdge > 852)
     }
 
     @Test fun veryLowResolutionSourcesSaturateTheBoostCurve() {
@@ -381,8 +387,8 @@ class VideoEnhancementPolicyTest {
             1920, 1080, 2960, 1440, 2560,
             VideoEnhancementProfile.BALANCED.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), target720p)
-        assertEquals(VideoUpscaleTarget(2108, 1185), target1080p)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target720p)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target1080p)
     }
 
     @Test fun profileUpscaleBudgetsMatchSupportedDisplayClasses() {
@@ -405,8 +411,57 @@ class VideoEnhancementPolicyTest {
             VideoEnhancementProfile.ULTRA.upscaleMaxLongEdge,
             VideoEnhancementProfile.ULTRA.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), balanced)
+        assertEquals(VideoUpscaleTarget(2107, 1186), balanced)
         assertEquals(VideoUpscaleTarget(2494, 1403), ultra)
+    }
+
+    @Test fun presetStrengthsScaleWithMagnificationButNeverAtNativeSize() {
+        // The whole point of the boost-scaled strengths: a heavily magnified
+        // source gets more gain, and a source that already matches the display
+        // keeps the exact preset value bit-for-bit.
+        assertEquals(1.00f, VideoEnhancementPolicy.detailStrengthFor(1.00f, 0f), 0.0001f)
+        assertEquals(0.23f, VideoEnhancementPolicy.clarityStrengthFor(0.23f, 0f), 0.0001f)
+        assertEquals(0.16f, VideoEnhancementPolicy.contrastBoostFor(0.16f, 0f), 0.0001f)
+        assertEquals(0.08f, VideoEnhancementPolicy.vibranceStrengthFor(0.08f, 0f), 0.0001f)
+
+        // 144p on a 1080p panel saturates the curve (boost 1.0).
+        assertEquals(1.30f, VideoEnhancementPolicy.detailStrengthFor(1.00f, 1f), 0.0001f)
+        assertEquals(0.3565f, VideoEnhancementPolicy.clarityStrengthFor(0.23f, 1f), 0.001f)
+        assertEquals(0.208f, VideoEnhancementPolicy.contrastBoostFor(0.16f, 1f), 0.0001f)
+        assertEquals(0.116f, VideoEnhancementPolicy.vibranceStrengthFor(0.08f, 1f), 0.001f)
+    }
+
+    @Test fun scaledPresetStrengthsStayInsideTheSafetyCeilings() {
+        // The pipeline clamps these values; a scaled preset must never be
+        // silently clipped back to the native-resolution ceiling, because that
+        // is what made a correctly computed boost produce no visible change.
+        val boost = 1f
+        val detailCeiling = 1.20f + 0.40f * boost
+        val contrastCeiling = 0.22f + 0.08f * boost
+        val clarityCeiling = 0.30f + 0.20f * boost
+        val ultra = VideoEnhancementProfile.ULTRA
+        assertTrue(
+            VideoEnhancementPolicy.detailStrengthFor(ultra.detailStrength, boost) <= detailCeiling
+        )
+        assertTrue(
+            VideoEnhancementPolicy.contrastBoostFor(ultra.contrastBoost, boost) <= contrastCeiling
+        )
+        assertTrue(
+            VideoEnhancementPolicy.clarityStrengthFor(ultra.clarityStrength, boost) <= clarityCeiling
+        )
+        // And the ceilings themselves are strictly above the native limits.
+        assertTrue(detailCeiling > 1.20f)
+        assertTrue(clarityCeiling > 0.30f)
+    }
+
+    @Test fun nativeResolutionClipNeverContactsEnhancedStrengths() {
+        // 1080p on a 1080-wide phone: magnification 0.56, so the boost is 0 and
+        // every strength must stay at the preset value. This is the promise that
+        // already-high-quality video is left alone.
+        val boost = resolutionBoost(1920, 1080, 1080, 2340)
+        assertEquals(0f, boost, 0.0001f)
+        assertEquals(1.00f, VideoEnhancementPolicy.detailStrengthFor(1.00f, boost), 0.0001f)
+        assertEquals(0.30f, VideoEnhancementPolicy.clarityStrengthFor(0.30f, boost), 0.0001f)
     }
 
     @Test fun invalidWireValueFallsBackToBalanced() {
@@ -486,11 +541,12 @@ class VideoEnhancementPolicyTest {
             maxLongEdge = VideoEnhancementProfile.BALANCED.upscaleMaxLongEdge,
             maxPixels = VideoEnhancementProfile.BALANCED.upscaleMaxPixels
         )
-        // Long edge first, then the aspect-preserving short edge.
-        assertEquals(VideoUpscaleTarget(2340, 977), target)
-        // The source is magnified ~2.7x, so the shader must use its strongest
-        // macro-contrast path instead of a fixed sub-pixel-strength mask.
-        assertEquals(1f, resolutionBoost(356, 852, 1080, 2340), 0.0001f)
+        // Letterboxed to the window height, so the long edge is the height.
+        assertEquals(VideoUpscaleTarget(2340, 978), target)
+        // The source is magnified 2.75x, which lands at ~91% of the boost
+        // curve, so the shader uses its wide macro-contrast path instead of a
+        // fixed sub-pixel-strength mask.
+        assertEquals(0.9079f, resolutionBoost(356, 852, 1080, 2340), 0.001f)
     }
 
     @Test fun nativeResolutionSourceKeepsBoostLowSoEnhancementStaysSubtle() {

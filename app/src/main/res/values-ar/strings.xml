@@ -446,6 +446,7 @@
     <string name="player_diag_lanczos_skipped_unknown">تحسين Lanczos: لم يُطبَّق بعد لأن أبعاد الفيديو لم تُقرأ من Media3.</string>
     <string name="player_diag_lanczos_skipped_fills_display">تحسين Lanczos: لم يُطبَّق لأن الفيديو يملأ الشاشة أصلاً أو وصل للحد الأقصى المسموح للجهاز.</string>
     <string name="player_diag_boost">قوة تحسين المصادر منخفضة الدقة: %1$d%%</string>
+    <string name="player_diag_lanczos_skipped_native">تحسين Lanczos: لم يُطبَّق بشكل صحيح لأن دقة الفيديو تساوي دقة الشاشة أو أعلى (لا يوجد تكبير لإعادة بناء تفاصيله).</string>
     <string name="player_diag_lanczos_note">ملاحظة: Media3 لا يكشف عداد رسم Lanczos الداخلي؛ نعرض حالة إرساله فقط. وعند ظهور عمليات رسم التفاصيل بنجاح فهذا دليل على وصول الإطارات إلى مرحلة لاحقة من سلسلة المؤثرات، وليس عداداً مباشراً لـ Lanczos.</string>
 
 

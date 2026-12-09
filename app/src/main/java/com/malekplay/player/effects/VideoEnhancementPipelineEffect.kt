@@ -32,6 +32,18 @@ data class VideoEnhancementPipelineConfig(
      * become visibly better; high-resolution sources keep the conservative path.
      */
     val resolutionBoost: Float = 0f,
+    /**
+     * How many texels of this stage's input cover one source pixel.
+     *
+     * The detail stage runs *after* Lanczos upscaling, so its input texture is
+     * already display-sized: one texel is a fraction of a source pixel. A fixed
+     * 1-5 texel mask therefore measured interpolation ripple instead of picture
+     * detail, and the macro term multiplied by the resolution boost still moved
+     * a sub-pixel-scale signal. Scaling the radius by this factor keeps the
+     * recovered band at the source-pixel scale, which is what a viewer actually
+     * perceives as recovered texture after an 8x stretch.
+     */
+    val sourceTexelScale: Float = 1f,
     val bypassed: Boolean = false
 ) {
     // Toggle flags are authoritative: stale preset strengths must never keep
@@ -47,13 +59,22 @@ class VideoEnhancementPipelineEffect(
     private val config = AtomicReference(initialConfig)
 
     fun update(next: VideoEnhancementPipelineConfig) {
+        // The safety ceilings open with the magnification instead of being a
+        // single constant. A heavily magnified 144p frame needs gain that the
+        // native-resolution ceiling would clamp away, while footage that already
+        // matches the display keeps exactly the old, conservative limits.
+        val boost = next.resolutionBoost.coerceIn(0f, 1f)
         config.set(next.copy(
             denoiseStrength = next.denoiseStrength.coerceIn(0f, 0.60f),
-            detailStrength = next.detailStrength.coerceIn(0f, 1.20f),
-            contrastBoost = next.contrastBoost.coerceIn(0f, 0.22f),
-            clarityStrength = next.clarityStrength.coerceIn(0f, 0.30f),
+            // Wide enough to honour the boost-scaled ULTRA preset (detail 1.53,
+            // clarity 0.47) instead of silently clipping it back to the
+            // native-resolution ceiling, which is what reintroduced the
+            // "strength set but nothing visible" behaviour.
+            detailStrength = next.detailStrength.coerceIn(0f, 1.20f + 0.40f * boost),
+            contrastBoost = next.contrastBoost.coerceIn(0f, 0.22f + 0.08f * boost),
+            clarityStrength = next.clarityStrength.coerceIn(0f, 0.30f + 0.20f * boost),
             vibranceStrength = next.vibranceStrength.coerceIn(0f, 0.35f),
-            resolutionBoost = next.resolutionBoost.coerceIn(0f, 1f)
+            resolutionBoost = boost
         ))
     }
 
@@ -112,6 +133,10 @@ private class VideoEnhancementPipelineProgram(
         val runDenoise = !settings.bypassed && (settings.denoiseEnabled || standaloneAiOnly)
         val runDetail = !settings.bypassed && (settings.detailEnabled || standaloneAiOnly)
         val vibrance = if (settings.bypassed) 0f else settings.vibranceStrength
+        // How many texels of *this* stage's input cover one source pixel. 1.0
+        // keeps native-resolution behaviour; the value grows when the detail
+        // stage receives a frame that Lanczos already upscaled.
+        val texelScale = settings.sourceTexelScale.coerceIn(1f, 16f)
         try {
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
@@ -129,17 +154,25 @@ private class VideoEnhancementPipelineProgram(
             program.setFloatUniform("uAiBoost", if (!settings.bypassed && settings.aiBoostEnabled) 1f else 0f)
             program.setFloatUniform("uLowResBoost", if (settings.bypassed) 0f else settings.resolutionBoost)
             // Only the detail pass pays for the extra wide-radius taps, and only
-            // when the frame is actually magnified (boost 0 means the macro term
-            // would be multiplied by zero anyway).
+            // when the frame is magnified or was resampled before this stage
+            // (with boost 0 the macro term is multiplied by zero anyway).
             program.setFloatUniform(
                 "uWideDetail",
-                if (runDetail && settings.resolutionBoost > 0.01f) 1f else 0f
+                if (runDetail && (settings.resolutionBoost > 0.01f || texelScale > 1.5f)) 1f else 0f
             )
-            // 1.6 texels for native-sized footage up to 4 texels for a heavily
-            // magnified low-resolution source. Capped so the extra taps stay cheap.
+            // 1.6 texels for native-sized footage, widening both with the
+            // magnification and with the resampling the frame already went
+            // through, so the macro band always lands on source-pixel scale
+            // instead of inside a single interpolated source pixel. Capped so
+            // the extra taps stay cheap.
             program.setFloatUniform(
                 "uWideRadius",
-                if (runDetail) (1.6f + 2.4f * settings.resolutionBoost).coerceIn(1.6f, 4f) else 1.6f
+                if (runDetail) {
+                    ((1.6f + 2.4f * settings.resolutionBoost) * texelScale)
+                        .coerceIn(1.6f, 14f)
+                } else {
+                    1.6f
+                }
             )
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -291,7 +324,7 @@ private class VideoEnhancementPipelineProgram(
                     // Magnified sources lose perceived sharpness when the flat-region
                     // filter eats micro-texture. Pull back the blend so the detail
                     // stage does not have to re-invent detail the denoiser erased.
-                    float textureGuard = 1.0 - uLowResBoost * 0.22;
+                    float textureGuard = 1.0 - uLowResBoost * 0.30;
                     base = mix(source, bilateral, amount * textureGuard * (1.0 - edgeProtection * 0.58));
                 }
 
@@ -341,7 +374,15 @@ private class VideoEnhancementPipelineProgram(
 
                     vec3 detail = base - localAverage;
                     float relativeEdge = length(detail) / (1.0 + y);
-                    float edgeGate = smoothstep(0.0025, 0.038, relativeEdge);
+                    // The gate lower bound shrinks as the magnification grows.
+                    // Lanczos upscaling turns a 144p block edge into a soft,
+                    // multi-pixel ramp, so its normalised gradient is far below
+                    // the 0.0025 floor that suits native-resolution footage and
+                    // the detail stage was contributing almost nothing exactly
+                    // where it was needed most. The upper bound still tapers the
+                    // gain on strong edges, so the halo behaviour is unchanged.
+                    float edgeGateFloor = 0.0025 * (1.0 - 0.55 * uLowResBoost);
+                    float edgeGate = smoothstep(edgeGateFloor, 0.038, relativeEdge);
                     float ai = uAiBoost;
 
                     // CAS-style adaptive gain rises on low-contrast texture but
@@ -374,7 +415,8 @@ private class VideoEnhancementPipelineProgram(
                     // without touching already-sharp native-resolution footage.
                     vec3 macroDetail = base - wideAverage;
                     float macroRelative = length(macroDetail) / (1.0 + y);
-                    float macroGate = smoothstep(0.0015, 0.030, macroRelative);
+                    float macroGateFloor = 0.0015 * (1.0 - 0.55 * uLowResBoost);
+                    float macroGate = smoothstep(macroGateFloor, 0.030, macroRelative);
                     // Low-resolution sources need more macro contrast: the text
                     // detail a 144p-360p clip lost lives at this scale, not at the
                     // single-texel scale the narrow mask works on.

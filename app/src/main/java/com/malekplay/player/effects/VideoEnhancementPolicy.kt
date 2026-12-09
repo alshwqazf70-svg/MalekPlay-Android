@@ -180,10 +180,18 @@ object VideoUpscaleTargetPolicy {
         )
         if (!scale.isFinite() || scale <= MIN_MEANINGFUL_COVERAGE) return null
 
-        // Truncate rather than round: rounding up could push the product one
-        // pixel over maxPixels and break the GPU memory guarantee.
-        val targetLong = (sourceLong * scale).toInt().coerceAtLeast(sourceLong.toInt() + 1)
-        val targetShort = (sourceShort * scale).toInt().coerceAtLeast(sourceShort.toInt() + 1)
+        var targetLong = kotlin.math.round(sourceLong * scale).toInt()
+        var targetShort = kotlin.math.round(sourceShort * scale).toInt()
+        // Rounding, not truncation: an exact display fit must land on the exact
+        // edge (356x852 on a 2340-tall window is 2340, not 2339), otherwise the
+        // resampling leaves a hairline of the letterbox. The budget is then
+        // enforced arithmetically, because exceeding maxPixels is what makes the
+        // texture allocation fail and the whole chain fall back to unenhanced.
+        while (targetLong.toLong() * targetShort.toLong() > maxPixels.toLong()) {
+            if (targetLong >= targetShort) targetLong-- else targetShort--
+        }
+        targetLong = targetLong.coerceIn(sourceLong.toInt() + 1, maxLongEdge)
+        targetShort = targetShort.coerceAtLeast(sourceShort.toInt() + 1)
         return VideoUpscaleTarget(targetLong, targetShort)
     }
 
@@ -225,6 +233,29 @@ object VideoUpscaleTargetPolicy {
 
     /** Magnification below this is imperceptible; the shader stays conservative. */
     const val BOOST_MIN_COVERAGE = 1.15f
+
+    /**
+     * Preset strengths scaled for a heavily magnified source.
+     *
+     * The shader already scales its macro term and its edge gates with [boost],
+     * but the per-preset strengths themselves are tuned for footage that is
+     * roughly display-sized. A 144p clip stretched 4x needs more gain in the
+     * detail stage and a gentler denoiser than the same preset applied to 1080p;
+     * without this the user's preset choice produced a change too small to see.
+     * At boost 0 every multiplier is exactly 1.0, so high-quality sources keep
+     * the conservative tuning untouched.
+     */
+    fun detailStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
+
+    fun clarityStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.55f * boost.coerceIn(0f, 1f))
+
+    fun contrastBoostFor(base: Float, boost: Float): Float =
+        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
+
+    fun vibranceStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.45f * boost.coerceIn(0f, 1f))
 
     /**
      * 3x is the point where the strongest reconstruction path applies. The

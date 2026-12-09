@@ -1740,8 +1740,16 @@ fun VideoPlayerScreen(
                                     diagnostics.upscalingSubmitted -> R.string.player_diag_lanczos_submitted
                                     diagnostics.upscaleSkipReason == "unknown_source_size" ->
                                         R.string.player_diag_lanczos_skipped_unknown
+                                    // A source at or above the display resolution is the
+                                    // one case where skipping is the correct outcome, not
+                                    // a defect; say so instead of reusing the ambiguous
+                                    // "not requested" wording.
                                     diagnostics.upscaleSkipReason == "source_already_fills_display" ->
-                                        R.string.player_diag_lanczos_skipped_fills_display
+                                        if (diagnostics.coverage in 0.01f..1.01f) {
+                                            R.string.player_diag_lanczos_skipped_native
+                                        } else {
+                                            R.string.player_diag_lanczos_skipped_fills_display
+                                        }
                                     else -> R.string.player_diag_lanczos_not_submitted
                                 }
                             )
