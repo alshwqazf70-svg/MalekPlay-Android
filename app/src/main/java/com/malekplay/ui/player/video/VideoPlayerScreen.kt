@@ -161,6 +161,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** Video fit modes cycled by the control rail. */
@@ -1585,7 +1586,24 @@ fun VideoPlayerScreen(
                                 if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) "مفعّل" else "متوقف"
                         )
                         Text(stringResource(if (diagnostics.bridgeAttached) R.string.player_diag_bridge_ready else R.string.player_diag_bridge_missing))
-                        Text(stringResource(if (diagnostics.upscalingSubmitted) R.string.player_diag_lanczos_submitted else R.string.player_diag_lanczos_not_submitted))
+                        Text(
+                            stringResource(
+                                when {
+                                    diagnostics.upscalingSubmitted -> R.string.player_diag_lanczos_submitted
+                                    diagnostics.upscaleSkipReason == "unknown_source_size" ->
+                                        R.string.player_diag_lanczos_skipped_unknown
+                                    diagnostics.upscaleSkipReason == "source_already_fills_display" ->
+                                        R.string.player_diag_lanczos_skipped_fills_display
+                                    else -> R.string.player_diag_lanczos_not_submitted
+                                }
+                            )
+                        )
+                        Text(
+                            stringResource(
+                                R.string.player_diag_boost,
+                                (diagnostics.lowResBoost * 100f).roundToInt()
+                            )
+                        )
                         Text(stringResource(R.string.player_diag_denoise_draws, diagnostics.denoiseDraws))
                         Text(stringResource(R.string.player_diag_detail_draws, diagnostics.detailDraws))
                         Text(stringResource(R.string.player_diag_total_draws, diagnostics.totalShaderDraws))

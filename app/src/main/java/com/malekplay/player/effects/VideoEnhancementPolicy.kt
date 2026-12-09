@@ -20,10 +20,13 @@ enum class VideoEnhancementProfile(
     val vibranceStrength: Float = 0f
 ) {
     // Presets have deliberately separated spatial-detail strengths while keeping
-    // denoise and texture budgets conservative on mobile GPUs.
-    ECONOMY("economy", 0.22f, 0.62f, 0.09f, 0.10f, 1920, 1_500_000, vibranceStrength = 0.04f),
-    BALANCED("balanced", 0.34f, 0.90f, 0.14f, 0.19f, 2560, 2_500_000, vibranceStrength = 0.08f),
-    ULTRA("ultra", 0.44f, 1.12f, 0.19f, 0.27f, 2960, 3_500_000, vibranceStrength = 0.12f);
+    // denoise and texture budgets conservative on mobile GPUs. Strengths were
+    // raised for 2.1.x after on-device diagnostics showed near-invisible output
+    // on compressed low-resolution sources; edge gating in the shaders bounds
+    // halos, so the stronger unsharp mask stays safe.
+    ECONOMY("economy", 0.22f, 0.72f, 0.10f, 0.12f, 1920, 1_500_000, vibranceStrength = 0.04f),
+    BALANCED("balanced", 0.34f, 1.00f, 0.16f, 0.23f, 2560, 2_500_000, vibranceStrength = 0.08f),
+    ULTRA("ultra", 0.44f, 1.18f, 0.20f, 0.30f, 2960, 3_500_000, vibranceStrength = 0.12f);
 
     companion object {
         fun fromWireValue(value: String?): VideoEnhancementProfile =
@@ -145,5 +148,27 @@ object VideoUpscaleTargetPolicy {
         val targetShort = (sourceShort * scale).toInt().coerceAtLeast(1)
         if (targetLong <= sourceLong || targetShort <= sourceShort) return null
         return VideoUpscaleTarget(targetLong, targetShort)
+    }
+
+    /**
+     * How strongly a source is magnified on this display, normalized to 0..1.
+     *
+     * 0 means the video is shown at (or above) native size, where a fixed-strength
+     * unsharp mask is already sufficient. 1 means every decoded sample covers at
+     * least 2.35 display pixels, the regime where compressed low-resolution clips
+     * visibly benefit from additional macro-contrast recovery. The shader uses the
+     * value to scale its wide-radius detail term, so high-quality sources are not
+     * over-sharpened just because enhancement is enabled.
+     */
+    fun resolutionBoost(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int
+    ): Float {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || displayWidth <= 0 || displayHeight <= 0) return 0f
+        val sourceLong = maxOf(sourceWidth, sourceHeight).toFloat()
+        val displayLong = maxOf(displayWidth, displayHeight).toFloat()
+        return ((displayLong / sourceLong) - 1f).div(1.35f).coerceIn(0f, 1f)
     }
 }

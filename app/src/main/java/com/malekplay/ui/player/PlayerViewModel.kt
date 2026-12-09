@@ -134,9 +134,9 @@ data class VideoEnhancementDiagnostics(
     val customMode: Boolean = false,
     val effectiveProfile: VideoEnhancementProfile = VideoEnhancementProfile.BALANCED,
     val downgradeReason: String? = null,
-    val detailStrength: Float = 0.90f,
+    val detailStrength: Float = 1.00f,
     val denoiseStrength: Float = 0.34f,
-    val contrastBoost: Float = 0.14f,
+    val contrastBoost: Float = 0.16f,
     val vibranceStrength: Float = 0.08f,
     val programCreations: Long = 0L,
     val configureCalls: Long = 0L,
@@ -147,7 +147,9 @@ data class VideoEnhancementDiagnostics(
     val pipelineStage: String = "not_started",
     val renderedFirstFrames: Long = 0L,
     val lastRenderedOutput: String = "none",
-    val lastRenderedFirstFrameTimeMs: Long = -1L
+    val lastRenderedFirstFrameTimeMs: Long = -1L,
+    val upscaleSkipReason: String? = null,
+    val lowResBoost: Float = 0f
 )
 @UnstableApi
 @HiltViewModel
@@ -625,7 +627,9 @@ class PlayerViewModel @Inject constructor(
                     pipelineStage = state.getString(PlaybackVideoEffects.KEY_DIAG_PIPELINE_STAGE).orEmpty(),
                     renderedFirstFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_RENDERED_FIRST_FRAMES, 0L),
                     lastRenderedOutput = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_RENDERED_OUTPUT).orEmpty(),
-                    lastRenderedFirstFrameTimeMs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_RENDER_TIME_MS, -1L)
+                    lastRenderedFirstFrameTimeMs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_RENDER_TIME_MS, -1L),
+                    upscaleSkipReason = state.getString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON),
+                    lowResBoost = state.getFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, 0f)
                 )
             },
             ContextCompat.getMainExecutor(app)

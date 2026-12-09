@@ -34,6 +34,8 @@ object PlaybackVideoEffects {
     const val KEY_STATE_CONTRAST_BOOST = "state_contrast_boost"
     const val KEY_STATE_VIBRANCE_STRENGTH = "state_vibrance_strength"
     const val KEY_DIAG_UPSCALE_SUBMITTED = "diag_upscale_submitted"
+    const val KEY_DIAG_UPSCALE_REASON = "diag_upscale_reason"
+    const val KEY_DIAG_LOW_RES_BOOST = "diag_low_res_boost"
     const val KEY_DIAG_DENOISE_DRAWS = "diag_denoise_draws"
     const val KEY_DIAG_DETAIL_DRAWS = "diag_detail_draws"
     const val KEY_DIAG_TOTAL_DRAWS = "diag_total_draws"

@@ -14,6 +14,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.util.Log
+import android.view.WindowManager
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Effect
 import androidx.media3.common.DeviceInfo
@@ -113,8 +114,13 @@ class PlaybackService : MediaSessionService() {
     private var videoEnhancementPipelineAttached = false
     @Volatile private var videoEffectsBridgeAttached = false
     @Volatile private var videoLanczosSubmitted = false
+    @Volatile private var videoLowResBoost = 0f
     private var appliedLanczosEffect = false
     private var appliedLanczosTarget: Pair<Int, Int>? = null
+    // Remembered so a transient 0x0 VideoSize report cannot silently drop the
+    // upscale stage from an otherwise working chain.
+    private var lastResolvedLanczosTarget: VideoUpscaleTarget? = null
+    @Volatile private var videoLanczosSkipReason: String? = null
     private var lastAppliedEnhancementSignature: String? = null
     private var lastObservedVideoTrackSignature: String? = null
     @Volatile private var lastRendererFrameCount = 0L
@@ -495,6 +501,8 @@ class PlaybackService : MediaSessionService() {
         }
         val metrics = VideoEnhancementMetrics.snapshot()
         putBoolean(PlaybackVideoEffects.KEY_DIAG_UPSCALE_SUBMITTED, videoLanczosSubmitted && videoEffectsBridgeAttached)
+        putFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, videoLowResBoost)
+        putString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON, videoLanczosSkipReason)
         putLong(PlaybackVideoEffects.KEY_DIAG_DENOISE_DRAWS, metrics.denoiseDraws)
         putLong(PlaybackVideoEffects.KEY_DIAG_DETAIL_DRAWS, metrics.detailDraws)
         putLong(PlaybackVideoEffects.KEY_DIAG_TOTAL_DRAWS, metrics.processedDraws)
@@ -677,6 +685,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun setVideoUpscaling(enabled: Boolean): Boolean {
         if (enabled && !isLocalClearVideoSession()) return false
+        if (enabled) clearStaleComparisonBypass()
         val previous = videoUpscalingEnabled
         if (enabled && !hasAnyVideoEnhancementEnabled()) VideoEnhancementMetrics.resetPlaybackSession()
         videoUpscalingEnabled = enabled
@@ -688,6 +697,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun setVideoNoiseReduction(enabled: Boolean): Boolean {
         if (enabled && !isLocalClearVideoSession()) return false
+        if (enabled) clearStaleComparisonBypass()
         val previous = videoNoiseReductionEnabled
         if (enabled && !hasAnyVideoEnhancementEnabled()) VideoEnhancementMetrics.resetPlaybackSession()
         videoNoiseReductionEnabled = enabled
@@ -699,6 +709,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun setVideoVibrance(enabled: Boolean): Boolean {
         if (enabled && !isLocalClearVideoSession()) return false
+        if (enabled) clearStaleComparisonBypass()
         val previous = videoVibranceEnabled
         if (enabled && !hasAnyVideoEnhancementEnabled()) VideoEnhancementMetrics.resetPlaybackSession()
         videoVibranceEnabled = enabled
@@ -706,6 +717,13 @@ class PlaybackService : MediaSessionService() {
         videoVibranceEnabled = previous
         applyVideoEnhancements()
         return false
+    }
+
+    private fun clearStaleComparisonBypass() {
+        if (videoEnhancementBypassed) {
+            videoEnhancementBypassed = false
+            Log.i(TAG, "Cleared stale hold-to-compare bypass before enabling enhancement")
+        }
     }
 
     private fun setVideoComparisonBypass(bypassed: Boolean): Boolean {
@@ -771,6 +789,7 @@ class PlaybackService : MediaSessionService() {
     /** Switch both internal GPU stages (plus AI boost & vibrance) in one service transaction. */
     private fun setInternalGpuEnhancement(enabled: Boolean): Boolean {
         if (enabled && !isLocalClearVideoSession()) return false
+        if (enabled) clearStaleComparisonBypass()
         val previousUpscaling = videoUpscalingEnabled
         val previousDenoise = videoNoiseReductionEnabled
         val previousVibrance = videoVibranceEnabled
@@ -787,6 +806,35 @@ class PlaybackService : MediaSessionService() {
         videoAiBoostEnabled = previousAiBoost
         applyVideoEnhancements()
         return false
+    }
+
+
+    /**
+     * Physical pixels the video can occupy.
+     *
+     * [android.content.res.Resources.getDisplayMetrics] reports the *compatibility*
+     * display: with density scaling, display-size overrides, or a display cutout
+     * inset it can be smaller than the panel. Sizing the Lanczos target from those
+     * values made low-resolution portrait sources round down to "no upscaling
+     * needed", so the upscale stage was silently skipped and the visible result
+     * was just a faint 1-texel sharpening. Real display metrics describe the panel
+     * the frames are actually stretched onto.
+     */
+    private fun resolveEnhancementDisplaySize(): Pair<Int, Int> {
+        runCatching {
+            val windowManager = getSystemService(WindowManager::class.java) ?: return@runCatching
+            @Suppress("DEPRECATION")
+            val display = windowManager.defaultDisplay ?: return@runCatching
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(metrics)
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return metrics.widthPixels to metrics.heightPixels
+            }
+        }
+        @Suppress("DEPRECATION")
+        val metrics = resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     private fun resolveVideoEnhancementTuning() = run {
@@ -815,6 +863,8 @@ class PlaybackService : MediaSessionService() {
         videoVibranceEnabled = false
         videoAiBoostEnabled = false
         videoEnhancementBypassed = false
+        lastResolvedLanczosTarget = null
+        videoLanczosSkipReason = null
         lastAppliedEnhancementSignature = null
         lastDowngradeReason = null
         videoDenoisePipeline?.update(VideoEnhancementPipelineConfig())
@@ -874,6 +924,20 @@ class PlaybackService : MediaSessionService() {
             videoCustomTuning -> customVibranceStrength
             else -> profile.vibranceStrength
         }
+        // An enlargement factor the user can actually see: how many physical
+        // display pixels each decoded sample has to cover. Highly magnified,
+        // compressed sources are exactly the case where a fixed-strength
+        // unsharp mask is invisible, so the shader scales its macro-contrast
+        // work with this value instead of only relying on preset strengths.
+        val sourceSize = player.videoSize
+        val displayCfg = resolveEnhancementDisplaySize()
+        val lowResBoost = VideoUpscaleTargetPolicy.resolutionBoost(
+            sourceWidth = sourceSize.width,
+            sourceHeight = sourceSize.height,
+            displayWidth = displayCfg.first,
+            displayHeight = displayCfg.second
+        )
+        videoLowResBoost = lowResBoost
         // Denoise consumes original decoded pixels. The second stage receives
         // the optional upscaled texture and performs detail/contrast/vibrance work.
         videoDenoisePipeline?.update(
@@ -882,11 +946,19 @@ class PlaybackService : MediaSessionService() {
                 detailEnabled = false,
                 aiBoostEnabled = videoAiBoostEnabled && videoNoiseReductionEnabled,
                 denoiseStrength = activeDenoiseStrength,
+                resolutionBoost = lowResBoost,
                 bypassed = videoEnhancementBypassed
             )
         )
+        // The detail/contrast/clarity stage follows any video-quality stage the
+        // user switched on. Previously it required upscaling as well, so a
+        // denoise-only session (or one where Lanczos was skipped because the
+        // source already filled the display) drew denoise frames whose detail
+        // pass was a no-op - the exact "enhancement runs but nothing changes"
+        // report. Vibrance-only stays a pure colour change.
         val detailStageActive = videoUpscalingEnabled ||
-            (videoCustomTuning && (customDetailStrength > 0.01f || customContrastBoost > 0.005f))
+            videoNoiseReductionEnabled ||
+            videoCustomTuning
         videoEnhancementPipeline?.update(
             VideoEnhancementPipelineConfig(
                 denoiseEnabled = false,
@@ -896,6 +968,7 @@ class PlaybackService : MediaSessionService() {
                 contrastBoost = activeContrastBoost,
                 clarityStrength = activeClarityStrength,
                 vibranceStrength = activeVibranceStrength,
+                resolutionBoost = lowResBoost,
                 bypassed = videoEnhancementBypassed
             )
         )
@@ -946,20 +1019,27 @@ class PlaybackService : MediaSessionService() {
         var lanczosEffect: Effect? = null
         var lanczosTarget: VideoUpscaleTarget? = null
         videoLanczosSubmitted = false
+        videoLanczosSkipReason = null
         if (videoUpscalingEnabled) {
             val videoSize = player.videoSize
-            val metrics = resources.displayMetrics
+            val display = resolveEnhancementDisplaySize()
             // Keep older GPUs within a predictable texture budget rather than
             // allocating a native-resolution intermediate surface unconditionally.
             val maxLongEdge = profile.upscaleMaxLongEdge
-            val target = VideoUpscaleTargetPolicy.resolve(
+            val resolved = VideoUpscaleTargetPolicy.resolve(
                 sourceWidth = videoSize.width,
                 sourceHeight = videoSize.height,
-                displayWidth = metrics.widthPixels,
-                displayHeight = metrics.heightPixels,
+                displayWidth = display.first,
+                displayHeight = display.second,
                 maxLongEdge = maxLongEdge,
                 maxPixels = profile.upscaleMaxPixels
             )
+            // A 0x0 report only means Media3 has not re-published the format yet.
+            // Reuse the last valid target instead of tearing the upscale stage down.
+            val target = resolved ?: if (videoSize.width <= 0 || videoSize.height <= 0) {
+                lastResolvedLanczosTarget
+            } else null
+            if (resolved != null) lastResolvedLanczosTarget = resolved
             lanczosTarget = target
             if (target != null) {
                 lanczosEffect = LanczosResample.scaleToFitWithFlexibleOrientation(
@@ -968,9 +1048,17 @@ class PlaybackService : MediaSessionService() {
                 )
                 videoLanczosSubmitted = true
                 Log.i(TAG, "Lanczos upscale target=" + target.longEdge + "x" + target.shortEdge +
-                    "; source=" + videoSize.width + "x" + videoSize.height)
+                    "; source=" + videoSize.width + "x" + videoSize.height +
+                    "; display=" + display.first + "x" + display.second)
             } else {
-                Log.i(TAG, "Lanczos upscale skipped: source already meets the capped display target")
+                videoLanczosSkipReason = if (videoSize.width <= 0 || videoSize.height <= 0) {
+                    "unknown_source_size"
+                } else {
+                    "source_already_fills_display"
+                }
+                Log.i(TAG, "Lanczos upscale skipped: " + videoLanczosSkipReason +
+                    "; source=" + videoSize.width + "x" + videoSize.height +
+                    "; display=" + display.first + "x" + display.second)
             }
         }
         // Enforce source-space denoise -> optional resampling -> output-space detail.

@@ -112,7 +112,9 @@ class VideoEnhancementPolicyTest {
         assertEquals(0f, VideoEnhancementProfile.BALANCED.previousFrameWeight)
         assertEquals(0f, VideoEnhancementProfile.ULTRA.previousFrameWeight)
         assertEquals(true, VideoEnhancementProfile.BALANCED.denoiseStrength > 0.30f)
-        assertEquals(true, VideoEnhancementProfile.BALANCED.detailStrength > 0.70f)
+        // 1.00 keeps the 1-texel mask below the 1.20 safety cap while the shader
+        // adds the resolution-scaled macro-contrast term on magnified sources.
+        assertEquals(true, VideoEnhancementProfile.BALANCED.detailStrength >= 1.00f)
         assertEquals(true, VideoEnhancementProfile.ECONOMY.contrastBoost > 0f)
         assertEquals(true, VideoEnhancementProfile.BALANCED.clarityStrength > VideoEnhancementProfile.ECONOMY.clarityStrength)
         assertEquals(true, VideoEnhancementProfile.ULTRA.contrastBoost > VideoEnhancementProfile.BALANCED.contrastBoost)
@@ -394,6 +396,70 @@ class VideoEnhancementPolicyTest {
 
         val bypassed = vibranceOnly.copy(bypassed = true)
         assertFalse(bypassed.hasActiveStage)
+    }
+
+    // ---------------------------------------------------------------- resolution boost
+
+    /** Production policy is exercised directly; no mirrored math in the test. */
+    private fun resolutionBoost(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int
+    ): Float = VideoUpscaleTargetPolicy.resolutionBoost(
+        sourceWidth, sourceHeight, displayWidth, displayHeight
+    )
+
+    @Test fun portraitLowResolutionSourceReceivesFullUpscaleAndStrongBoost() {
+        // Reported on-device case: 356x852 portrait source on a 1080x2340 phone.
+        val target = VideoUpscaleTargetPolicy.resolve(
+            sourceWidth = 356,
+            sourceHeight = 852,
+            displayWidth = 1080,
+            displayHeight = 2340,
+            maxLongEdge = VideoEnhancementProfile.BALANCED.upscaleMaxLongEdge,
+            maxPixels = VideoEnhancementProfile.BALANCED.upscaleMaxPixels
+        )
+        // Long edge first, then the aspect-preserving short edge.
+        assertEquals(VideoUpscaleTarget(2340, 977), target)
+        // The source is magnified ~2.7x, so the shader must use its strongest
+        // macro-contrast path instead of a fixed sub-pixel-strength mask.
+        assertEquals(1f, resolutionBoost(356, 852, 1080, 2340), 0.0001f)
+    }
+
+    @Test fun nativeResolutionSourceKeepsBoostLowSoEnhancementStaysSubtle() {
+        val boost = resolutionBoost(1920, 1080, 2340, 1080)
+        assertTrue("A 1080p source must not be sharpened like a 356p source", boost < 0.25f)
+        assertTrue(boost >= 0f)
+    }
+
+    @Test fun boostIsBoundedAndZeroWhenTheSourceIsLargerThanTheDisplay() {
+        assertEquals(1f, resolutionBoost(144, 144, 2160, 3840), 0.0001f)
+        assertEquals(0f, resolutionBoost(3840, 2160, 1080, 2340), 0.0001f)
+        assertEquals(0f, resolutionBoost(0, 0, 1080, 2340), 0.0001f)
+    }
+
+    @Test fun shaderConfigCarriesResolutionBoostButClampsIt() {
+        val effect = VideoEnhancementPipelineEffect()
+        effect.update(
+            VideoEnhancementPipelineConfig(detailEnabled = true, resolutionBoost = 4f)
+        )
+        assertEquals(1f, effect.currentConfig().resolutionBoost, 0.0001f)
+        assertTrue(effect.currentConfig().hasActiveStage)
+
+        effect.update(effect.currentConfig().copy(resolutionBoost = -2f))
+        assertEquals(0f, effect.currentConfig().resolutionBoost, 0.0001f)
+        assertTrue(effect.currentConfig().hasActiveStage)
+    }
+
+    @Test fun everyPresetKeepsTheDetailStageVisibleOnCompressedSources() {
+        // Regression guard: the macro-contrast term is scaled by low-res boost, so
+        // presets must never fall back to strengths that round to no change.
+        assertTrue(VideoEnhancementProfile.ECONOMY.detailStrength >= 0.70f)
+        assertTrue(VideoEnhancementProfile.BALANCED.detailStrength >= 1.00f)
+        assertTrue(VideoEnhancementProfile.ULTRA.detailStrength >= 1.15f)
+        assertTrue(VideoEnhancementProfile.ECONOMY.contrastBoost >= 0.10f)
+        assertTrue(VideoEnhancementProfile.ULTRA.clarityStrength >= 0.30f)
     }
 
     @Test fun pipelineEffectResolvesEffectivePassesWithoutForcingDetailOnVibranceOnly() {
