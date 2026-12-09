@@ -1,6 +1,8 @@
 package com.malekplay.ui.home
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.annotation.StringRes
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,8 +49,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +68,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -77,8 +85,16 @@ import com.malekplay.domain.model.LibraryItem
 import com.malekplay.domain.model.MediaItem
 import com.malekplay.ui.components.MediaThumbnail
 import com.malekplay.ui.library.LibraryViewModel
+import kotlinx.coroutines.delay
 
 private val CardShape = RoundedCornerShape(24.dp)
+
+/**
+ * How long a cold start may look empty before the home screen claims the
+ * library is empty. Room and the MediaStore scan publish asynchronously, so an
+ * immediate "no videos" card is usually a lie.
+ */
+private const val HOME_EMPTY_SETTLE_MS = 700L
 
 @Composable
 private fun rememberGlassBrush(): Brush {
@@ -153,30 +169,49 @@ fun HomeScreen(
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val stats by viewModel.stats.collectAsStateWithLifecycle()
-    val allMedia by viewModel.allMedia.collectAsStateWithLifecycle()
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val audio by viewModel.audio.collectAsStateWithLifecycle()
-    val featured = continueWatching.firstOrNull() ?: videos.firstOrNull()
-    val featuredIsResume = continueWatching.isNotEmpty()
-
+    // The whole-library flow used to be observed only to answer "is the library
+    // empty?"; for a large index that materialises every row on the home screen
+    // for one boolean, so the aggregate counters answer it instead.
+    val libraryIsEmpty = stats.videoCount == 0 && stats.audioCount == 0
+    // A cold start briefly sees empty flows; claiming "your library is empty"
+    // during that window is wrong, so the empty card waits for the settle delay.
+    var dataSettled by remember { mutableStateOf(false) }
+    LaunchedEffect(libraryIsEmpty, videos.isEmpty(), audio.isEmpty()) {
+        dataSettled = false
+        if (libraryIsEmpty && videos.isEmpty() && audio.isEmpty()) {
+            delay(HOME_EMPTY_SETTLE_MS)
+        }
+        dataSettled = true
+    }
     val moviesLabel = stringResource(R.string.nav_movies)
     val seriesLabel = stringResource(R.string.nav_series)
     val libraryLabel = stringResource(R.string.nav_local)
     val musicLabel = stringResource(R.string.nav_music)
     val favouritesLabel = stringResource(R.string.nav_favourites)
     val playlistsLabel = stringResource(R.string.nav_playlists)
+    // The lambda parameters are recreated by the caller on every recomposition of
+    // the navigation host, so keying the cache on them re-built the list constantly
+    // and made every ActionRail item recompose. Key it on the data instead and read
+    // the callbacks through rememberUpdatedState.
+    val currentOnOpenMovies by rememberUpdatedState(onOpenMovies)
+    val currentOnOpenSeries by rememberUpdatedState(onOpenSeries)
+    val currentOnOpenLibrary by rememberUpdatedState(onOpenLibrary)
+    val currentOnOpenMusic by rememberUpdatedState(onOpenMusic)
+    val currentOnOpenFavourites by rememberUpdatedState(onOpenFavourites)
+    val currentOnOpenPlaylists by rememberUpdatedState(onOpenPlaylists)
     val actions = remember(
-        moviesLabel, seriesLabel, libraryLabel, musicLabel, favouritesLabel, playlistsLabel,
-        onOpenMovies, onOpenSeries, onOpenLibrary, onOpenMusic, onOpenFavourites, onOpenPlaylists
+        moviesLabel, seriesLabel, libraryLabel, musicLabel, favouritesLabel, playlistsLabel
     ) {
         buildList {
-            onOpenMovies?.let { add(HomeAction(moviesLabel, Icons.Filled.Movie, it)) }
-            onOpenSeries?.let { add(HomeAction(seriesLabel, Icons.Filled.Tv, it)) }
-            add(HomeAction(libraryLabel, Icons.Filled.Folder, onOpenLibrary))
-            onOpenMusic?.let { add(HomeAction(musicLabel, Icons.Filled.MusicNote, it)) }
-            onOpenFavourites?.let { add(HomeAction(favouritesLabel, Icons.Filled.Favorite, it)) }
-            onOpenPlaylists?.let { add(HomeAction(playlistsLabel, Icons.Filled.PlaylistPlay, it)) }
+            currentOnOpenMovies?.let { add(HomeAction(moviesLabel, Icons.Filled.Movie, it)) }
+            currentOnOpenSeries?.let { add(HomeAction(seriesLabel, Icons.Filled.Tv, it)) }
+            add(HomeAction(libraryLabel, Icons.Filled.Folder) { currentOnOpenLibrary() })
+            currentOnOpenMusic?.let { add(HomeAction(musicLabel, Icons.Filled.MusicNote, it)) }
+            currentOnOpenFavourites?.let { add(HomeAction(favouritesLabel, Icons.Filled.Favorite, it)) }
+            currentOnOpenPlaylists?.let { add(HomeAction(playlistsLabel, Icons.Filled.PlaylistPlay, it)) }
         }
     }
     val networkTitle = stringResource(R.string.home_connection_sharing)
@@ -184,50 +219,81 @@ fun HomeScreen(
     val ultraShareLabel = stringResource(R.string.home_send_receive)
     val computerLabel = stringResource(R.string.home_connect_computer)
     val castLabel = stringResource(R.string.home_cast_to_tv)
+    // Shelf decisions live in one tested policy instead of four inline
+    // firstOrNull/take calls that could disagree with each other.
+    // One cohesive derivation keeps the rails, the hero and the counters from
+    // drifting apart: they are all computed from the same inputs in one place.
+    // Keyed on the counters that are actually read, not on the whole stats
+    // object: stats is a data class that will equal-compare on every library
+    // change, and keying on it rebuilt the shelf for fields it never used.
+    val videoCount = stats.videoCount
+    val audioCountStat = stats.audioCount
+    val shelf = remember(continueWatching, videos, audio, videoCount, audioCountStat, libraryIsEmpty, dataSettled) {
+        HomeShelfPolicy.buildShelf(
+            continueWatching = continueWatching,
+            videos = videos,
+            audioRows = audio.size,
+            videoCount = videoCount,
+            audioCount = audioCountStat,
+            libraryIsEmpty = libraryIsEmpty,
+            dataSettled = dataSettled
+        )
+    }
+    val featured = shelf.heroItem
+    val featuredIsResume = shelf.heroIsResume
+    val resumeRail = shelf.continueWatching
+    val recentRail = shelf.recentItems
+    val recentEmptyState = shelf.recentEmptyState
+    val recentVideoCount = shelf.videoCountForSubtitle
+    val showAudioSection = shelf.showAudioSection
+    val audioCount = shelf.audioCountForSubtitle
+
+    val currentOnOpenUltraShare by rememberUpdatedState(onOpenUltraShare)
+    val currentOnOpenNetwork by rememberUpdatedState(onOpenNetwork)
+    val currentOnOpenGroupScreenMirror by rememberUpdatedState(onOpenGroupScreenMirror)
     val networkActions = remember(
-        ultraShareLabel, computerLabel, castLabel, onOpenUltraShare, onOpenNetwork, onOpenGroupScreenMirror
+        ultraShareLabel, computerLabel, castLabel,
+        currentOnOpenUltraShare, currentOnOpenNetwork, currentOnOpenGroupScreenMirror
     ) {
         buildHomeConnectionSharingActions(
             ultraShareLabel = ultraShareLabel,
             computerLabel = computerLabel,
             castLabel = castLabel,
-            onOpenUltraShare = onOpenUltraShare,
-            onOpenNetwork = onOpenNetwork,
-            onOpenGroupScreenMirror = onOpenGroupScreenMirror
+            onOpenUltraShare = currentOnOpenUltraShare,
+            onOpenNetwork = currentOnOpenNetwork,
+            onOpenGroupScreenMirror = currentOnOpenGroupScreenMirror
         )
     }
 
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
+    // Brushes are remembered so scrolling does not rebuild gradients per frame.
+    val topGlow = remember(primary) {
+        Brush.radialGradient(colors = listOf(primary.copy(alpha = 0.22f), Color.Transparent))
+    }
+    val bottomGlow = remember(tertiary) {
+        Brush.radialGradient(colors = listOf(tertiary.copy(alpha = 0.14f), Color.Transparent))
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
         // Ambient accent lights give cinematic depth responsive to the user's chosen theme.
+        // They are decoration only, so they must never consume a touch that belongs to the list.
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .offset(x = 104.dp, y = (-72).dp)
                 .size(320.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(primary.copy(alpha = 0.22f), Color.Transparent)
-                    ),
-                    CircleShape
-                )
+                .background(topGlow, CircleShape)
         )
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .offset(x = (-120).dp, y = 100.dp)
                 .size(300.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(tertiary.copy(alpha = 0.14f), Color.Transparent)
-                    ),
-                    CircleShape
-                )
+                .background(bottomGlow, CircleShape)
         )
 
         LazyColumn(
@@ -245,8 +311,14 @@ fun HomeScreen(
             }
 
             item(key = "hero") {
+                // `visible = true` is a constant, so this transition never ran and
+                // simply added a recomposition wrapper. A mutable transition state
+                // produces the intended one-shot entrance on first composition.
+                val heroVisibleState = remember {
+                    MutableTransitionState(false).apply { targetState = true }
+                }
                 AnimatedVisibility(
-                    visible = true,
+                    visibleState = heroVisibleState,
                     enter = fadeIn(animationSpec = tween(420)) +
                         slideInVertically(
                             animationSpec = tween(420, easing = FastOutSlowInEasing),
@@ -289,17 +361,17 @@ fun HomeScreen(
                 }
             }
 
-            if (continueWatching.isNotEmpty()) {
+            if (resumeRail.isNotEmpty()) {
                 item(key = "continue-heading") {
                     SectionHeading(
                         title = stringResource(R.string.home_continue_watching),
-                        subtitle = stringResource(R.string.home_stat_videos, continueWatching.size),
+                        subtitle = stringResource(R.string.home_stat_videos, resumeRail.size),
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
                 }
                 item(key = "continue-rail") {
                     MediaRail(
-                        items = continueWatching,
+                        items = resumeRail,
                         onOpenMedia = onOpenMedia,
                         showProgress = true,
                         portrait = false
@@ -310,40 +382,45 @@ fun HomeScreen(
             item(key = "recent-heading") {
                 SectionHeading(
                     title = stringResource(R.string.home_recent_videos),
-                    subtitle = stringResource(R.string.home_stat_videos, stats.videoCount),
+                    subtitle = stringResource(R.string.home_stat_videos, recentVideoCount),
                     modifier = Modifier.padding(horizontal = 18.dp)
                 )
             }
-            if (videos.isEmpty()) {
-                item(key = if (allMedia.isEmpty()) "empty-library" else "empty-videos") {
-                    if (allMedia.isEmpty()) {
-                        EmptyLibrary(onOpenLibrary)
-                    } else {
-                        EmptyVideos()
+            when (recentEmptyState) {
+                HomeShelfPolicy.RecentEmptyState.NONE ->
+                    item(key = "recent-rail") {
+                        MediaRail(
+                            items = recentRail,
+                            onOpenMedia = onOpenMedia,
+                            showProgress = false,
+                            portrait = true
+                        )
                     }
-                }
-            } else {
-                item(key = "recent-rail") {
-                    MediaRail(
-                        items = videos.take(12),
-                        onOpenMedia = onOpenMedia,
-                        showProgress = false,
-                        portrait = true
-                    )
-                }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY ->
+                    item(key = "empty-library") { EmptyLibrary(onOpenLibrary) }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY_HAS_VIDEO ->
+                    item(key = "empty-recent-single-video") {
+                        EmptyRailNote(
+                            icon = Icons.Filled.Movie,
+                            titleRes = R.string.home_recent_only_hero_title,
+                            bodyRes = R.string.home_recent_only_hero_body
+                        )
+                    }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_VIDEOS ->
+                    item(key = "empty-videos") { EmptyVideos() }
             }
 
-            if (audio.isNotEmpty()) {
+            if (showAudioSection) {
                 item(key = "audio-heading") {
                     SectionHeading(
                         title = stringResource(R.string.nav_music),
-                        subtitle = stringResource(R.string.home_stat_audio, stats.audioCount),
+                        subtitle = stringResource(R.string.home_stat_audio, audioCount),
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
                 }
                 item(key = "audio-panel") {
                     AudioPanel(
-                        count = stats.audioCount,
+                        count = audioCount,
                         onClick = onOpenMusic ?: onOpenLibrary
                     )
                 }
@@ -743,7 +820,14 @@ private fun ActionRail(actions: List<HomeAction>) {
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(actions, key = { it.title }) { action ->
+        // Two actions can share a label (the connection-sharing rail maps both
+        // "computer" and "cast" to the same destination). Using the title as the
+        // LazyRow key therefore produced duplicate keys, which breaks item
+        // identity and reuses the wrong composable slot. Key by title+position.
+        itemsIndexed(
+            items = actions,
+            key = { index, action -> "home-action-$index-${action.title}" }
+        ) { _, action ->
             ActionTile(action = action)
         }
     }
@@ -941,6 +1025,50 @@ private fun NeonProgress(
     }
 }
 
+/**
+ * A neutral note for an empty rail whose reason is "there is nothing else to
+ * show", as opposed to an empty library.
+ */
+@Composable
+private fun EmptyRailNote(
+    icon: ImageVector,
+    @StringRes titleRes: Int,
+    @StringRes bodyRes: Int
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(rememberGlassBrush())
+            .border(1.dp, rememberGlassBorder(), shape)
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(26.dp)
+        )
+        Text(
+            text = stringResource(titleRes),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = stringResource(bodyRes),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
 @Composable
 private fun EmptyVideos() {
     val shape = RoundedCornerShape(22.dp)
@@ -966,12 +1094,14 @@ private fun EmptyVideos() {
             text = stringResource(R.string.home_empty_videos_title),
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
         )
         Text(
             text = stringResource(R.string.home_empty_videos_body),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1016,7 +1146,8 @@ private fun EmptyLibrary(onOpenLibrary: () -> Unit) {
         Text(
             text = stringResource(R.string.lib_empty_body),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center
         )
         Text(
             text = stringResource(R.string.home_open_library),

@@ -179,6 +179,51 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
                 outputTextureContrast > sourceTextureContrast * 1.05
             )
 
+            // A magnified low-resolution source is the case users report as
+            // "the toggle does nothing". With the same preset detail strength,
+            // the resolution boost must add a clearly measurable amount of
+            // mid-frequency contrast beyond the plain 1-texel mask.
+            val gradualTexture = gradedTexturePattern(SIZE, SIZE, low = 96, high = 150)
+            mutableEffect.update(
+                VideoEnhancementPipelineConfig(
+                    detailEnabled = true,
+                    detailStrength = VideoEnhancementProfile.BALANCED.detailStrength,
+                    contrastBoost = VideoEnhancementProfile.BALANCED.contrastBoost,
+                    clarityStrength = VideoEnhancementProfile.BALANCED.clarityStrength,
+                    resolutionBoost = 0f
+                )
+            )
+            val unboosted = renderPixels(
+                passthrough, framebuffer, gradualTexture, SIZE, SIZE, 24L
+            )
+            mutableEffect.update(
+                VideoEnhancementPipelineConfig(
+                    detailEnabled = true,
+                    detailStrength = VideoEnhancementProfile.BALANCED.detailStrength,
+                    contrastBoost = VideoEnhancementProfile.BALANCED.contrastBoost,
+                    clarityStrength = VideoEnhancementProfile.BALANCED.clarityStrength,
+                    resolutionBoost = 1f
+                )
+            )
+            val boosted = renderPixels(
+                passthrough, framebuffer, gradualTexture, SIZE, SIZE, 25L
+            )
+            val unboostedContrast = neighborContrast(unboosted, SIZE, SIZE, border = 2)
+            val boostedContrast = neighborContrast(boosted, SIZE, SIZE, border = 2)
+            assertTrue(
+                "Resolution boost did not add visible mid-frequency contrast: " +
+                    "unboosted=$unboostedContrast boosted=$boostedContrast",
+                boostedContrast > unboostedContrast * 1.08
+            )
+            assertTrue(
+                "Resolution boost increased contrast but did not change pixels",
+                maxChannelDelta(unboosted, boosted) >= MIN_VISIBLE_CHANNEL_DELTA
+            )
+            // Even at full boost the stage must stay inside the anti-ringing
+            // envelope: no clipped highlights on a mid-grey ramp.
+            val boostedMax = maxRgb(boosted)
+            assertTrue("Boost introduced a clipped highlight: max=$boostedMax", boostedMax <= 250)
+
             // A hard edge is a worst-case ringing probe. The output may sharpen
             // the transition, but must not develop a large bright overshoot.
             val edgeSource = verticalEdgePattern(SIZE, SIZE, left = 0, right = 220)
@@ -240,6 +285,28 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
         } finally {
             GLES20.glDeleteTextures(1, intArrayOf(input), 0)
         }
+    }
+
+    private fun gradedTexturePattern(
+        width: Int,
+        height: Int,
+        low: Int,
+        high: Int
+    ): ByteArray {
+        val pixels = ByteArray(width * height * 4)
+        for (y in 0 until height) for (x in 0 until width) {
+            // A smooth diagonal ramp (low-frequency) modulated by fine noise-free
+            // texture so both the narrow and the wide high-pass contribute.
+            val ramp = low + ((high - low) * (x + y) / (width + height))
+            val texture = if ((x / 3 + y / 3) % 2 == 0) 6 else -6
+            val value = (ramp + texture).coerceIn(0, 255)
+            val offset = (y * width + x) * 4
+            pixels[offset] = value.toByte()
+            pixels[offset + 1] = value.toByte()
+            pixels[offset + 2] = value.toByte()
+            pixels[offset + 3] = 0xff.toByte()
+        }
+        return pixels
     }
 
     private fun grayscaleNoisePattern(width: Int, height: Int, seed: Int): ByteArray {

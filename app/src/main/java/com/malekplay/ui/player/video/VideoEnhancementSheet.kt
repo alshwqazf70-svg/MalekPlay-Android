@@ -36,10 +36,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.malekplay.R
 import com.malekplay.player.effects.VideoEnhancementProfile
 import com.malekplay.ui.player.VideoEnhancementDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +94,16 @@ fun VideoEnhancementSheet(
     }
     var vibranceDraft by remember(customMode, requestedProfile, anyEnabled) {
         mutableFloatStateOf(diagnostics.vibranceStrength.coerceIn(0f, 0.35f))
+    }
+    // The hold-to-compare surface only previews the original while the finger is
+    // down. If the sheet is dismissed mid-press, the bypass latch would otherwise
+    // keep the untouched video on screen while every toggle still reads ON.
+    val latestBypassed by rememberUpdatedState(bypassed)
+    val latestBypassChange by rememberUpdatedState(onComparisonBypassChange)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestBypassed) latestBypassChange(false)
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -149,8 +162,22 @@ fun VideoEnhancementSheet(
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
                                 onComparisonBypassChange(true)
-                                waitForUpOrCancellation()
-                                onComparisonBypassChange(false)
+                                // Track a *successful* release instead of the mere
+                                // return of the await: the sheet is vertically
+                                // scrollable, so a small drag on this surface ends
+                                // the gesture with a cancellation (`null`). The old
+                                // code treated that as a release and left the
+                                // original-video bypass latched on forever - the
+                                // viewer then saw the unenhanced picture while every
+                                // toggle still reported enhancement as active.
+                                var released = false
+                                try {
+                                    released = waitForUpOrCancellation() != null
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } finally {
+                                    if (!released) onComparisonBypassChange(false)
+                                }
                             }
                         }
                 ) {

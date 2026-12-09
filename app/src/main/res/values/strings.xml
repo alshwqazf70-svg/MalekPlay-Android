@@ -196,6 +196,13 @@
     <string name="settings_gesture_swipe_right">Swipe right</string>
     <string name="settings_gesture_double_tap">Double tap</string>
     <string name="settings_gesture_long_press">Long press</string>
+    <string name="settings_gesture_double_tap_seconds">Double-tap jump length</string>
+    <string name="settings_gesture_double_tap_seconds_summary">How many seconds a double tap moves the video forward or back.</string>
+    <string name="settings_gesture_double_tap_seconds_value">%1$d s</string>
+    <string name="settings_gesture_quick_swipe">Quick swipe sensitivity</string>
+    <string name="settings_gesture_quick_swipe_summary">Half the drag distance covers the same range; handy on large screens.</string>
+    <string name="settings_gesture_hold_lock_speed">Pin speed on extended hold</string>
+    <string name="settings_gesture_hold_lock_speed_summary">Keep holding after the boost starts to pin the speed after release; another long press clears it.</string>
     <string name="settings_gesture_action_none">Do nothing</string>
     <string name="settings_gesture_action_seek">Seek</string>
     <string name="settings_gesture_action_volume">Volume</string>
@@ -315,6 +322,7 @@
     <string name="player_aspect_fill">Stretch</string>
     <string name="player_aspect_crop">Crop</string>
     <string name="player_speed_boost">Speed boost</string>
+    <string name="player_speed_boost_locked">Speed pinned at %1$s — long-press to clear</string>
     <string name="player_bookmark_deleted">Bookmark removed</string>
 
     <string name="home_library_tagline">Your media, beautifully organised</string>
@@ -435,6 +443,10 @@
     <string name="player_diag_last_failure">Last GPU error: %1$s</string>
     <string name="player_diag_waiting_first_frame">Pipeline accepted; waiting for the first confirmed GPU effect frame.</string>
     <string name="player_diag_gpu_pipeline_stalled">Media3 is rendering video frames, but no custom GPU effect draw has been confirmed. Check the effect pipeline/decoder path.</string>
+    <string name="player_diag_lanczos_skipped_unknown">Lanczos upscaling: waiting for Media3 to report the video size.</string>
+    <string name="player_diag_lanczos_skipped_fills_display">Lanczos upscaling: not needed because the video already fills the display or reached the device budget.</string>
+    <string name="player_diag_boost">Low-resolution enhancement boost: %1$d%%</string>
+    <string name="player_diag_lanczos_skipped_native">Lanczos upscaling: correctly skipped, this source is already at or above display resolution (no magnification to reconstruct).</string>
     <string name="player_diag_lanczos_note">Note: Media3 exposes no internal Lanczos draw counter, so submission is reported separately. Successful detail-shader draws show frames reached a later stage in the same effect chain; they are not a direct Lanczos frame counter.</string>
 
 
@@ -805,4 +817,17 @@
     <string name="subtitle_error_file_too_large">The subtitle file exceeds the allowed size limit</string>
     <string name="subtitle_error_preview_failed">Could not preview this subtitle file</string>
 
+
+    <string name="home_recent_only_hero_title">That is everything for now</string>
+    <string name="home_recent_only_hero_body">Your only video is already featured above. Import more files to fill this row.</string>
+    <string name="player_diag_source_size">Decoded frame: %1$d×%2$d</string>
+    <string name="player_diag_display_size">Display box: %1$d×%2$d</string>
+    <string name="player_diag_coverage">Display magnification: %1$s× (1.0× means native size)</string>
+    <!-- Player queue navigation and GPU recovery explanations -->
+    <string name="player_gpu_recovery_success">Video enhancement was switched off automatically because the graphics processor could not run it, and playback resumed from the same position. You can turn it back on from the video enhancement panel.</string>
+    <string name="player_gpu_recovery_failed">This video could not continue after video enhancement was switched off. Try a different format, or leave enhancement off for this video.</string>
+    <string name="player_queue_not_ready">The player is not ready to move to another video yet.</string>
+    <string name="player_queue_empty">There is no video in the current queue.</string>
+    <string name="player_queue_no_next">This is the last video in the queue. Add more videos or turn on repeat to keep watching.</string>
+    <string name="player_queue_no_previous">This is the first video in the queue.</string>
 </resources>

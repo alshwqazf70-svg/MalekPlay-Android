@@ -63,6 +63,10 @@ class GoogleMediaEnhancementPlayerBridge(
     private var activeRotationDegrees = 0
     private var activePixelWidthHeightRatio = 1f
     private var retryBlocked = false
+    // set when the user accepted the model download dialog while no backend
+    // existed yet (model check still in flight), so a later backend created by
+    // scheduleStart() must start the download instead of silently dropping it.
+    private var moduleInstallApproved = false
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -174,8 +178,14 @@ class GoogleMediaEnhancementPlayerBridge(
     /** Call only after the user explicitly approves the additional Google model download. */
     fun installModule() {
         if (closed || !enabled) return
+        moduleInstallApproved = true
         val activeBackend = backend
         if (activeBackend == null) {
+            // No session exists yet (support/module check still running). Remember
+            // the approval; startIfReady() forwards it once a backend is created.
+            // Without this the confirm button did nothing and the dialog could
+            // never download the model.
+            publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
             scheduleStart()
             return
         }
@@ -307,7 +317,16 @@ class GoogleMediaEnhancementPlayerBridge(
 
                     override fun onModuleInstallRequired() {
                         mainHandler.post {
-                            if (isCurrent(request)) publish(GoogleMediaEnhancementState.INSTALL_REQUIRED)
+                            if (!isCurrent(request)) return@post
+                            if (moduleInstallApproved) {
+                                // The user already confirmed the download while the
+                                // device/module check was still running.
+                                publish(GoogleMediaEnhancementState.INSTALLING, 0)
+                                val active = backend ?: return@post
+                                active.installModule()
+                            } else {
+                                publish(GoogleMediaEnhancementState.INSTALL_REQUIRED)
+                            }
                         }
                     }
 
@@ -320,6 +339,7 @@ class GoogleMediaEnhancementPlayerBridge(
                     override fun onModuleInstalled() {
                         mainHandler.post {
                             if (isCurrent(request)) {
+                                moduleInstallApproved = false
                                 publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
                                 backend?.start()
                             }
@@ -374,6 +394,9 @@ class GoogleMediaEnhancementPlayerBridge(
     }
 
     private fun releaseBackend(restoreOutput: Boolean) {
+        // A backend is being torn down; a pending approval must not be replayed
+        // against an unrelated later session (for example after a video change).
+        moduleInstallApproved = false
         generation.incrementAndGet()
         val input = routedInputSurface
         val output = originalSurface

@@ -196,6 +196,13 @@
     <string name="settings_gesture_swipe_right">السحب لليمين</string>
     <string name="settings_gesture_double_tap">النقر المزدوج</string>
     <string name="settings_gesture_long_press">الضغط المطوّل</string>
+    <string name="settings_gesture_double_tap_seconds">مدة القفزة عند النقر المزدوج</string>
+    <string name="settings_gesture_double_tap_seconds_summary">عدد الثواني التي يتقدمها أو يتراجعها الفيديو عند النقر المزدوج.</string>
+    <string name="settings_gesture_double_tap_seconds_value">%1$d ث</string>
+    <string name="settings_gesture_quick_swipe">حساسية السحب السريع</string>
+    <string name="settings_gesture_quick_swipe_summary">نصف مسافة السحب تكفي للتنقل بنفس المدى، مناسب للشاشات الكبيرة.</string>
+    <string name="settings_gesture_hold_lock_speed">تثبيت السرعة عند الاستمرار بالضغط</string>
+    <string name="settings_gesture_hold_lock_speed_summary">إذا استمررت بالضغط بعد بدء التسريع تبقى السرعة مثبتة بعد رفع الإصبع، وضغطة مطوّلة أخرى تلغيها.</string>
     <string name="settings_gesture_action_none">بدون إجراء</string>
     <string name="settings_gesture_action_seek">التقديم والرجوع</string>
     <string name="settings_gesture_action_volume">الصوت</string>
@@ -315,6 +322,7 @@
     <string name="player_aspect_fill">تمديد</string>
     <string name="player_aspect_crop">قص</string>
     <string name="player_speed_boost">تسريع مؤقت</string>
+    <string name="player_speed_boost_locked">السرعة مثبتة: %1$s — اضغط مطولاً للإلغاء</string>
     <string name="player_bookmark_deleted">تم حذف العلامة</string>
 
     <string name="home_library_tagline">كل وسائطك مرتبة في مكان واحد</string>
@@ -435,6 +443,10 @@
     <string name="player_diag_last_failure">آخر خطأ GPU: %1$s</string>
     <string name="player_diag_waiting_first_frame">تم تفعيل المسار، لكننا ننتظر أول إطار مؤكد من مؤثرات GPU.</string>
     <string name="player_diag_gpu_pipeline_stalled">Media3 يعرض إطارات الفيديو، لكن لم يتم تأكيد معالجة أي إطار بواسطة مؤثرات GPU. افحص مسار المؤثرات أو فك الترميز.</string>
+    <string name="player_diag_lanczos_skipped_unknown">تحسين Lanczos: لم يُطبَّق بعد لأن أبعاد الفيديو لم تُقرأ من Media3.</string>
+    <string name="player_diag_lanczos_skipped_fills_display">تحسين Lanczos: لم يُطبَّق لأن الفيديو يملأ الشاشة أصلاً أو وصل للحد الأقصى المسموح للجهاز.</string>
+    <string name="player_diag_boost">قوة تحسين المصادر منخفضة الدقة: %1$d%%</string>
+    <string name="player_diag_lanczos_skipped_native">تحسين Lanczos: لم يُطبَّق بشكل صحيح لأن دقة الفيديو تساوي دقة الشاشة أو أعلى (لا يوجد تكبير لإعادة بناء تفاصيله).</string>
     <string name="player_diag_lanczos_note">ملاحظة: Media3 لا يكشف عداد رسم Lanczos الداخلي؛ نعرض حالة إرساله فقط. وعند ظهور عمليات رسم التفاصيل بنجاح فهذا دليل على وصول الإطارات إلى مرحلة لاحقة من سلسلة المؤثرات، وليس عداداً مباشراً لـ Lanczos.</string>
 
 
@@ -809,4 +821,17 @@
     <string name="subtitle_error_file_too_large">حجم ملف الترجمة يتجاوز الحد المسموح</string>
     <string name="subtitle_error_preview_failed">تعذرت معاينة ملف الترجمة هذا</string>
 
+
+    <string name="home_recent_only_hero_title">هذا كل ما لديك الآن</string>
+    <string name="home_recent_only_hero_body">فيديوك الوحيد معروض في الأعلى. أضف ملفات أخرى لتمتلئ هذه القائمة.</string>
+    <string name="player_diag_source_size">أبعاد الإطار المفكوك: %1$d×%2$d</string>
+    <string name="player_diag_display_size">مساحة العرض: %1$d×%2$d</string>
+    <string name="player_diag_coverage">نسبة تكبير الشاشة: %1$s× (1.0× تعني دقة أصلية)</string>
+    <!-- Player queue navigation and GPU recovery explanations -->
+    <string name="player_gpu_recovery_success">تعذّر تشغيل تحسين الصورة بالمعالج الرسومي، فأُوقف تلقائياً واستُكمل الفيديو من نفس الموضع. يمكنك إعادة تشغيل التحسين من لوحة تحسين الفيديو.</string>
+    <string name="player_gpu_recovery_failed">تعذّر تشغيل هذا الفيديو بعد إيقاف تحسين الصورة بالمعالج الرسومي. جرّب صيغة أخرى أو أوقف التحسين لهذا الفيديو.</string>
+    <string name="player_queue_not_ready">المشغل غير جاهز بعد للانتقال إلى فيديو آخر.</string>
+    <string name="player_queue_empty">لا يوجد فيديو في قائمة التشغيل الحالية.</string>
+    <string name="player_queue_no_next">هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة.</string>
+    <string name="player_queue_no_previous">هذا أول فيديو في القائمة.</string>
 </resources>

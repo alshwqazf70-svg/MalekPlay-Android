@@ -112,7 +112,9 @@ class VideoEnhancementPolicyTest {
         assertEquals(0f, VideoEnhancementProfile.BALANCED.previousFrameWeight)
         assertEquals(0f, VideoEnhancementProfile.ULTRA.previousFrameWeight)
         assertEquals(true, VideoEnhancementProfile.BALANCED.denoiseStrength > 0.30f)
-        assertEquals(true, VideoEnhancementProfile.BALANCED.detailStrength > 0.70f)
+        // 1.00 keeps the 1-texel mask below the 1.20 safety cap while the shader
+        // adds the resolution-scaled macro-contrast term on magnified sources.
+        assertEquals(true, VideoEnhancementProfile.BALANCED.detailStrength >= 1.00f)
         assertEquals(true, VideoEnhancementProfile.ECONOMY.contrastBoost > 0f)
         assertEquals(true, VideoEnhancementProfile.BALANCED.clarityStrength > VideoEnhancementProfile.ECONOMY.clarityStrength)
         assertEquals(true, VideoEnhancementProfile.ULTRA.contrastBoost > VideoEnhancementProfile.BALANCED.contrastBoost)
@@ -142,7 +144,7 @@ class VideoEnhancementPolicyTest {
             maxLongEdge = VideoEnhancementProfile.BALANCED.upscaleMaxLongEdge,
             maxPixels = VideoEnhancementProfile.BALANCED.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), target)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target)
         assertTrue(requireNotNull(target).longEdge.toLong() * target.shortEdge <= 2_500_000L)
     }
 
@@ -178,7 +180,16 @@ class VideoEnhancementPolicyTest {
     }
 
     @Test fun lowResolutionVideoUpscalesToCappedFullHdTarget() {
+        // Display-limited: a 1440-tall panel fits 640x360 at exactly 3x, which is
+        // under the 1920 long-edge budget, so the display wins over the cap.
         val target = VideoUpscaleTargetPolicy.resolve(640, 360, 2960, 1440, 1920)
+        assertEquals(1920, target?.longEdge)
+        assertEquals(1080, target?.shortEdge)
+    }
+
+    @Test fun theDeviceBudgetStillCapsUpscalingWhenTheDisplayIsBigger() {
+        // 4K panel, Full-HD budget: the cap is the binding constraint.
+        val target = VideoUpscaleTargetPolicy.resolve(640, 360, 3840, 2160, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
     }
@@ -194,12 +205,15 @@ class VideoEnhancementPolicyTest {
     }
 
     @Test fun portraitSourceAndPortraitDisplayKeepFlexibleOrientationTarget() {
+        // 360x640 (9:16) on 1080x2400: width-bound at 3x -> 1080x1920.
         val target = VideoUpscaleTargetPolicy.resolve(360, 640, 1080, 2400, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
     }
 
     @Test fun ultrawideLowResolutionSourceRespectsTextureBudget() {
+        // 1280x540 is already wider than the 1920 budget allows at 1.5x, so the
+        // budget caps it at 1920x810 without touching the 21:9 aspect ratio.
         val target = VideoUpscaleTargetPolicy.resolve(1280, 540, 2960, 1440, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(810, target?.shortEdge)
@@ -209,13 +223,73 @@ class VideoEnhancementPolicyTest {
         val target = VideoUpscaleTargetPolicy.resolve(640, 360, 2960, 1440, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
+        assertEquals(16f / 9f, target!!.longEdge.toFloat() / target.shortEdge, 0.001f)
     }
 
     @Test fun sourceAspectRatioIsPreservedWhenDisplayIsMuchWiderThanFourByThreeVideo() {
+        // 4:3 video on a 1440-tall panel is height-bound at exactly 3x, which
+        // lands on the 1920 long-edge budget: 1920x1440. The frame is stretched
+        // on both axes by the same factor, so 4:3 survives exactly.
         val target = VideoUpscaleTargetPolicy.resolve(640, 480, 2960, 1440, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1440, target?.shortEdge)
         assertEquals(4f / 3f, target!!.longEdge.toFloat() / target.shortEdge, 0.001f)
+        assertTrue(target.longEdge.toLong() * target.shortEdge <= 1_920L * 1_440L)
+    }
+
+    /**
+     * The reported device: a 356x852 portrait clip on a 1080x2340 phone.
+     *
+     * The panel is reported by Android in its natural orientation, so the old
+     * long-edge comparison (852 vs 2340 after rotation, 1920 vs 2340 for
+     * landscape) collapsed to ~1.0 and declared "source already fills display".
+     * The clip was magnified 2.75x on screen and received nothing.
+     */
+    @Test fun reportedPortraitDeviceCaseIsNotMistakenForNativeResolution() {
+        // The 356x852 clip is letterboxed to the window height, so the binding
+        // axis is the height: 2340 / 852 = 2.746, while the width would allow
+        // 1080 / 356 = 3.03. The old long-edge comparison reported 1.0.
+        assertEquals(2.7465f, VideoUpscaleTargetPolicy.coverage(356, 852, 1080, 2340), 0.001f)
+
+        val boost = resolutionBoost(356, 852, 1080, 2340)
+        assertTrue("a 2.75x magnified clip must receive a strong boost, got $boost", boost > 0.85f)
+
+        val target = VideoUpscaleTargetPolicy.resolve(356, 852, 1080, 2340, 2560, 2_500_000)
+        assertTrue("Lanczos must have a target for a 356p source on a 1080p panel", target != null)
+        // A 2.75x magnification must also be considered worth resampling at all.
+        assertTrue(requireNotNull(target).longEdge > 852)
+    }
+
+    @Test fun veryLowResolutionSourcesSaturateTheBoostCurve() {
+        // 144p is the worst case the request is about: it saturates the curve.
+        assertEquals(1f, resolutionBoost(256, 144, 1080, 2340), 0.0001f)
+        // 240p is width-bound at 2.5x on this panel, so it stays near the top.
+        assertTrue(resolutionBoost(426, 240, 1080, 2340) > 0.8f)
+    }
+
+    @Test fun highQualitySourcesAreNotOverEnhanced() {
+        // 1080p on a 1080-wide phone is native width: nothing to reconstruct.
+        assertEquals(0f, resolutionBoost(1920, 1080, 1080, 2340), 0.0001f)
+        // 720p is slightly narrower than the panel and must stay subtle.
+        assertTrue(resolutionBoost(1280, 720, 1080, 2340) < 0.2f)
+    }
+
+    @Test fun boostIsMonotonicInMagnification() {
+        // A 2160x3840 panel keeps all three sources inside the useful part of
+        // the curve instead of saturating it, so the ordering is observable.
+        val fullHd = resolutionBoost(1920, 1080, 2160, 3840)
+        val sevenTwenty = resolutionBoost(1280, 720, 2160, 3840)
+        val fourEighty = resolutionBoost(854, 480, 2160, 3840)
+        assertTrue("480p must boost more than 720p", fourEighty > sevenTwenty)
+        assertTrue("720p must boost more than 1080p", sevenTwenty > fullHd)
+    }
+
+    @Test fun coverageIsOrientationAgnostic() {
+        // Landscape video on a portrait-reported panel and vice versa must agree.
+        val landscape = VideoUpscaleTargetPolicy.coverage(640, 360, 1440, 2960)
+        assertEquals(2.25f, landscape, 0.0001f)
+        // Covering the same box with the picture rotated gives the same factor.
+        assertEquals(landscape, VideoUpscaleTargetPolicy.coverage(360, 640, 2960, 1440), 0.0001f)
     }
 
     @Test fun highResolutionSourceIsNeverUpscaledOrForcedIntoSmallerTextureTarget() {
@@ -313,8 +387,8 @@ class VideoEnhancementPolicyTest {
             1920, 1080, 2960, 1440, 2560,
             VideoEnhancementProfile.BALANCED.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), target720p)
-        assertEquals(VideoUpscaleTarget(2108, 1185), target1080p)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target720p)
+        assertEquals(VideoUpscaleTarget(2107, 1186), target1080p)
     }
 
     @Test fun profileUpscaleBudgetsMatchSupportedDisplayClasses() {
@@ -337,8 +411,57 @@ class VideoEnhancementPolicyTest {
             VideoEnhancementProfile.ULTRA.upscaleMaxLongEdge,
             VideoEnhancementProfile.ULTRA.upscaleMaxPixels
         )
-        assertEquals(VideoUpscaleTarget(2108, 1185), balanced)
+        assertEquals(VideoUpscaleTarget(2107, 1186), balanced)
         assertEquals(VideoUpscaleTarget(2494, 1403), ultra)
+    }
+
+    @Test fun presetStrengthsScaleWithMagnificationButNeverAtNativeSize() {
+        // The whole point of the boost-scaled strengths: a heavily magnified
+        // source gets more gain, and a source that already matches the display
+        // keeps the exact preset value bit-for-bit.
+        assertEquals(1.00f, VideoEnhancementPolicy.detailStrengthFor(1.00f, 0f), 0.0001f)
+        assertEquals(0.23f, VideoEnhancementPolicy.clarityStrengthFor(0.23f, 0f), 0.0001f)
+        assertEquals(0.16f, VideoEnhancementPolicy.contrastBoostFor(0.16f, 0f), 0.0001f)
+        assertEquals(0.08f, VideoEnhancementPolicy.vibranceStrengthFor(0.08f, 0f), 0.0001f)
+
+        // 144p on a 1080p panel saturates the curve (boost 1.0).
+        assertEquals(1.30f, VideoEnhancementPolicy.detailStrengthFor(1.00f, 1f), 0.0001f)
+        assertEquals(0.3565f, VideoEnhancementPolicy.clarityStrengthFor(0.23f, 1f), 0.001f)
+        assertEquals(0.208f, VideoEnhancementPolicy.contrastBoostFor(0.16f, 1f), 0.0001f)
+        assertEquals(0.116f, VideoEnhancementPolicy.vibranceStrengthFor(0.08f, 1f), 0.001f)
+    }
+
+    @Test fun scaledPresetStrengthsStayInsideTheSafetyCeilings() {
+        // The pipeline clamps these values; a scaled preset must never be
+        // silently clipped back to the native-resolution ceiling, because that
+        // is what made a correctly computed boost produce no visible change.
+        val boost = 1f
+        val detailCeiling = 1.20f + 0.40f * boost
+        val contrastCeiling = 0.22f + 0.08f * boost
+        val clarityCeiling = 0.30f + 0.20f * boost
+        val ultra = VideoEnhancementProfile.ULTRA
+        assertTrue(
+            VideoEnhancementPolicy.detailStrengthFor(ultra.detailStrength, boost) <= detailCeiling
+        )
+        assertTrue(
+            VideoEnhancementPolicy.contrastBoostFor(ultra.contrastBoost, boost) <= contrastCeiling
+        )
+        assertTrue(
+            VideoEnhancementPolicy.clarityStrengthFor(ultra.clarityStrength, boost) <= clarityCeiling
+        )
+        // And the ceilings themselves are strictly above the native limits.
+        assertTrue(detailCeiling > 1.20f)
+        assertTrue(clarityCeiling > 0.30f)
+    }
+
+    @Test fun nativeResolutionClipNeverContactsEnhancedStrengths() {
+        // 1080p on a 1080-wide phone: magnification 0.56, so the boost is 0 and
+        // every strength must stay at the preset value. This is the promise that
+        // already-high-quality video is left alone.
+        val boost = resolutionBoost(1920, 1080, 1080, 2340)
+        assertEquals(0f, boost, 0.0001f)
+        assertEquals(1.00f, VideoEnhancementPolicy.detailStrengthFor(1.00f, boost), 0.0001f)
+        assertEquals(0.30f, VideoEnhancementPolicy.clarityStrengthFor(0.30f, boost), 0.0001f)
     }
 
     @Test fun invalidWireValueFallsBackToBalanced() {
@@ -394,6 +517,71 @@ class VideoEnhancementPolicyTest {
 
         val bypassed = vibranceOnly.copy(bypassed = true)
         assertFalse(bypassed.hasActiveStage)
+    }
+
+    // ---------------------------------------------------------------- resolution boost
+
+    /** Production policy is exercised directly; no mirrored math in the test. */
+    private fun resolutionBoost(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int
+    ): Float = VideoUpscaleTargetPolicy.resolutionBoost(
+        sourceWidth, sourceHeight, displayWidth, displayHeight
+    )
+
+    @Test fun portraitLowResolutionSourceReceivesFullUpscaleAndStrongBoost() {
+        // Reported on-device case: 356x852 portrait source on a 1080x2340 phone.
+        val target = VideoUpscaleTargetPolicy.resolve(
+            sourceWidth = 356,
+            sourceHeight = 852,
+            displayWidth = 1080,
+            displayHeight = 2340,
+            maxLongEdge = VideoEnhancementProfile.BALANCED.upscaleMaxLongEdge,
+            maxPixels = VideoEnhancementProfile.BALANCED.upscaleMaxPixels
+        )
+        // Letterboxed to the window height, so the long edge is the height.
+        assertEquals(VideoUpscaleTarget(2340, 978), target)
+        // The source is magnified 2.75x, which lands at ~91% of the boost
+        // curve, so the shader uses its wide macro-contrast path instead of a
+        // fixed sub-pixel-strength mask.
+        assertEquals(0.9079f, resolutionBoost(356, 852, 1080, 2340), 0.001f)
+    }
+
+    @Test fun nativeResolutionSourceKeepsBoostLowSoEnhancementStaysSubtle() {
+        val boost = resolutionBoost(1920, 1080, 2340, 1080)
+        assertTrue("A 1080p source must not be sharpened like a 356p source", boost < 0.25f)
+        assertTrue(boost >= 0f)
+    }
+
+    @Test fun boostIsBoundedAndZeroWhenTheSourceIsLargerThanTheDisplay() {
+        assertEquals(1f, resolutionBoost(144, 144, 2160, 3840), 0.0001f)
+        assertEquals(0f, resolutionBoost(3840, 2160, 1080, 2340), 0.0001f)
+        assertEquals(0f, resolutionBoost(0, 0, 1080, 2340), 0.0001f)
+    }
+
+    @Test fun shaderConfigCarriesResolutionBoostButClampsIt() {
+        val effect = VideoEnhancementPipelineEffect()
+        effect.update(
+            VideoEnhancementPipelineConfig(detailEnabled = true, resolutionBoost = 4f)
+        )
+        assertEquals(1f, effect.currentConfig().resolutionBoost, 0.0001f)
+        assertTrue(effect.currentConfig().hasActiveStage)
+
+        effect.update(effect.currentConfig().copy(resolutionBoost = -2f))
+        assertEquals(0f, effect.currentConfig().resolutionBoost, 0.0001f)
+        assertTrue(effect.currentConfig().hasActiveStage)
+    }
+
+    @Test fun everyPresetKeepsTheDetailStageVisibleOnCompressedSources() {
+        // Regression guard: the macro-contrast term is scaled by low-res boost, so
+        // presets must never fall back to strengths that round to no change.
+        assertTrue(VideoEnhancementProfile.ECONOMY.detailStrength >= 0.70f)
+        assertTrue(VideoEnhancementProfile.BALANCED.detailStrength >= 1.00f)
+        assertTrue(VideoEnhancementProfile.ULTRA.detailStrength >= 1.15f)
+        assertTrue(VideoEnhancementProfile.ECONOMY.contrastBoost >= 0.10f)
+        assertTrue(VideoEnhancementProfile.ULTRA.clarityStrength >= 0.30f)
     }
 
     @Test fun pipelineEffectResolvesEffectivePassesWithoutForcingDetailOnVibranceOnly() {

@@ -358,6 +358,9 @@ internal fun playerSettingsToJson(s: PlayerSettings): JSONObject = JSONObject()
         .put("gestureLongPress", s.gestureLongPress.name)
         .put("gestureVerticalLeft", s.gestureVerticalLeft.name)
         .put("gestureVerticalRight", s.gestureVerticalRight.name)
+        .put("gestureDoubleTapSeekSeconds", s.gestureDoubleTapSeekSeconds)
+        .put("gestureQuickSwipeSeek", s.gestureQuickSwipeSeek)
+        .put("gestureHoldToLockSpeed", s.gestureHoldToLockSpeed)
         .put("equalizerPresetIndex", s.equalizerPresetIndex)
         .put("equalizerBands", JSONArray().apply { s.equalizerBands.forEach { put(it) } })
         .put("bassBoostStrength", s.bassBoostStrength)
@@ -415,6 +418,10 @@ internal fun playerSettingsFromJson(json: JSONObject): PlayerSettings = PlayerSe
         gestureVerticalRight = GestureAction.fromName(
             json.optString("gestureVerticalRight"), GestureAction.VOLUME
         ),
+        gestureDoubleTapSeekSeconds = json.optInt("gestureDoubleTapSeekSeconds", 10)
+            .takeIf { it in listOf(5, 10, 15, 30) } ?: 10,
+        gestureQuickSwipeSeek = json.optBoolean("gestureQuickSwipeSeek", false),
+        gestureHoldToLockSpeed = json.optBoolean("gestureHoldToLockSpeed", true),
         equalizerPresetIndex = json.optInt(
             "equalizerPresetIndex",
             com.malekplay.domain.model.EqualizerPreset.FLAT.ordinal

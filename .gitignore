@@ -8,3 +8,5 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+# Local review material pulled from Drive; never part of the app build.
+google_drive/

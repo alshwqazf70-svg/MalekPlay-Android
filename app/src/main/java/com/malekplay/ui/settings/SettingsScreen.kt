@@ -550,6 +550,33 @@ fun SettingsScreen(
                                 viewModel.update { it.copy(gestureLongPress = action) }
                             }
                         )
+                        // A picker is clearer than five free-form seconds text
+                        // fields and keeps the ripple step in sync with the seek.
+                        GestureSecondsRow(
+                            title = stringResource(R.string.settings_gesture_double_tap_seconds),
+                            summary = stringResource(R.string.settings_gesture_double_tap_seconds_summary),
+                            current = settings.gestureDoubleTapSeekSeconds,
+                            options = listOf(5, 10, 15, 30),
+                            onSelect = { seconds ->
+                                viewModel.update { it.copy(gestureDoubleTapSeekSeconds = seconds) }
+                            }
+                        )
+                        SwitchRow(
+                            title = stringResource(R.string.settings_gesture_quick_swipe),
+                            summary = stringResource(R.string.settings_gesture_quick_swipe_summary),
+                            checked = settings.gestureQuickSwipeSeek,
+                            onCheckedChange = { enabled ->
+                                viewModel.update { it.copy(gestureQuickSwipeSeek = enabled) }
+                            }
+                        )
+                        SwitchRow(
+                            title = stringResource(R.string.settings_gesture_hold_lock_speed),
+                            summary = stringResource(R.string.settings_gesture_hold_lock_speed_summary),
+                            checked = settings.gestureHoldToLockSpeed,
+                            onCheckedChange = { enabled ->
+                                viewModel.update { it.copy(gestureHoldToLockSpeed = enabled) }
+                            }
+                        )
                         SwitchRow(
                             title = stringResource(R.string.settings_brightness_gesture),
                             summary = stringResource(R.string.settings_brightness_gesture_summary),
@@ -1106,6 +1133,64 @@ private fun SliderRow(
             valueRange = range,
             steps = steps
         )
+    }
+}
+
+
+@Composable
+private fun GestureSecondsRow(
+    title: String,
+    summary: String,
+    current: Int,
+    options: List<Int>,
+    onSelect: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(text = title, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { seconds ->
+                val selected = seconds == current
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onSelect(seconds) }
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_gesture_double_tap_seconds_value,
+                            seconds
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
     }
 }
 

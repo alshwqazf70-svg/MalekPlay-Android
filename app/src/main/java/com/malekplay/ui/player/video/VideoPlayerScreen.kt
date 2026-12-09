@@ -98,6 +98,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -161,6 +162,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** Video fit modes cycled by the control rail. */
@@ -174,12 +176,9 @@ private enum class AspectMode(val resizeMode: Int) {
 }
 
 private const val CHROME_AUTO_HIDE_MS = 4_000L
-private const val LONG_PRESS_MS = 450L
-private const val DOUBLE_TAP_TIMEOUT_MS = 300L
-/** Milliseconds travelled by a full-width horizontal swipe. */
-private const val FULL_SWIPE_SEEK_MS = 120_000L
-private const val DOUBLE_TAP_SEEK_MS = 10_000L
 private const val SPEED_BOOST = 2.5f
+/** Extra hold after the boost starts before the speed is pinned. */
+private const val SPEED_PIN_HOLD_MS = 700L
 
 private data class GestureHudState(
     val text: String,
@@ -244,6 +243,13 @@ fun VideoPlayerScreen(
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
+    // Honest availability from the live player, not from the domain queue:
+    // queue.lastIndex was -1 for single-file/cast playback and stale after a
+    // transition, which produced an enabled "next" that did nothing.
+    val canSeekToNextItem by viewModel.canSeekToNextItem.collectAsStateWithLifecycle()
+    val canSeekToPreviousItem by viewModel.canSeekToPreviousItem.collectAsStateWithLifecycle()
+    val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
+    val gpuRecoveryMessage by viewModel.gpuRecoveryMessage.collectAsStateWithLifecycle()
     val audioTracks by viewModel.audioTracks.collectAsStateWithLifecycle()
     val textTracks by viewModel.textTracks.collectAsStateWithLifecycle()
     val textTrackDisabled by viewModel.textTrackDisabled.collectAsStateWithLifecycle()
@@ -286,7 +292,17 @@ fun VideoPlayerScreen(
     // ------------------------------------------------------------ media load
     var media by remember { mutableStateOf<DomainMedia?>(null) }
     var title by remember { mutableStateOf("") }
-    val currentVideo = if (queue.any { it.id == mediaId }) queue.getOrNull(currentIndex) else media
+    // The screen keeps the *opened* media id from the nav argument for the whole
+    // session, but after a queue transition a different item is playing. Prefer
+    // the item the player actually reports so the title, bookmarks, subtitle
+    // query and enhancement state never describe the wrong episode.
+    val playingItemId by viewModel.currentItemId.collectAsStateWithLifecycle()
+    val currentVideo = when {
+        playingItemId != null && queue.any { it.id == playingItemId } ->
+            queue.first { it.id == playingItemId }
+        queue.any { it.id == mediaId } -> queue.firstOrNull { it.id == mediaId }
+        else -> media
+    }
     val currentVideoId = currentVideo?.id ?: mediaId
     val currentVideoTitle = currentVideo?.displayTitle ?: title
     val bookmarkFlow = remember(currentVideoId) { viewModel.observeBookmarks(currentVideoId) }
@@ -410,6 +426,7 @@ fun VideoPlayerScreen(
         }
     }
 
+
     // -------------------------------------------------------------- ui state
     var chromeVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
@@ -521,9 +538,26 @@ fun VideoPlayerScreen(
         }
     }
 
+    // A GPU-pipeline failure now recovers itself; tell the viewer what happened
+    // instead of leaving a frozen picture with no explanation.
+    LaunchedEffect(gpuRecoveryMessage) {
+        gpuRecoveryMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.clearGpuRecoveryMessage()
+        }
+    }
+
     LaunchedEffect(subtitleTranslationError) {
         subtitleTranslationError?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // A rejected next/previous tap now explains itself instead of doing nothing.
+    LaunchedEffect(queueNavigationMessage) {
+        queueNavigationMessage?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearQueueNavigationMessage()
         }
     }
 
@@ -573,7 +607,14 @@ fun VideoPlayerScreen(
     // --------------------------------------------------------- gesture layer
     var indicator by remember { mutableStateOf<GestureHudState?>(null) }
     var seekDeltaMs by remember { mutableLongStateOf(0L) }
+    // True once the swipe has moved at all; the badge stays on screen while the
+    // accumulated delta is zero so "swipe back to cancel" is visible feedback.
+    var seekGestureActive by remember { mutableStateOf(false) }
     var boostActive by remember { mutableStateOf(false) }
+    // Set when the hold lasts past the boost threshold; the release then pins the
+    // boosted speed instead of restoring the previous one.
+    var speedBoostLocked by remember { mutableStateOf(false) }
+    var boostLockedAfterRelease by remember { mutableStateOf(false) }
     var unlockPromptVisible by remember { mutableStateOf(false) }
     var doubleTapRippleSeconds by remember { mutableIntStateOf(0) }
     var doubleTapRippleForward by remember { mutableStateOf(true) }
@@ -583,6 +624,18 @@ fun VideoPlayerScreen(
         if (doubleTapRippleSeq > 0) {
             delay(850L)
             doubleTapRippleSeconds = 0
+        }
+    }
+
+    // A long press that continues well past the boost start arms the "pin speed"
+    // mode. The extra window is longer than the press threshold so a normal
+    // hold-to-boost release never pins the speed by accident.
+    LaunchedEffect(boostActive) {
+        if (boostActive) {
+            delay(SPEED_PIN_HOLD_MS)
+            if (boostActive) speedBoostLocked = true
+        } else {
+            speedBoostLocked = false
         }
     }
 
@@ -606,7 +659,32 @@ fun VideoPlayerScreen(
     }
 
     fun pushSeek(deltaFraction: Float) {
-        seekDeltaMs += (deltaFraction * FULL_SWIPE_SEEK_MS).toLong()
+        seekGestureActive = true
+        // Sub-pixel jitter is ignored and the preview is clamped to the media so
+        // the badge can never advertise a position the player cannot reach.
+        val pending = seekDeltaMs + PlayerGesturePolicy.horizontalSeekMs(
+            dxFraction = deltaFraction,
+            quickSensitivity = settings.gestureQuickSwipeSeek
+        )
+        seekDeltaMs = PlayerGesturePolicy.clampSeekPreview(
+            positionMs = positionMs,
+            pendingDeltaMs = pending,
+            durationMs = durationMs
+        ) - positionMs
+    }
+
+    /** Vertical seek uses the same clamp so the badge cannot leave the media. */
+    fun pushVerticalSeek(dyFraction: Float) {
+        seekGestureActive = true
+        val pending = seekDeltaMs - (
+            PlayerGesturePolicy.verticalDelta(dyFraction) *
+                PlayerGesturePolicy.FULL_SWIPE_SEEK_MS
+            ).toLong()
+        seekDeltaMs = PlayerGesturePolicy.clampSeekPreview(
+            positionMs = positionMs,
+            pendingDeltaMs = pending,
+            durationMs = durationMs
+        ) - positionMs
     }
 
     fun seekByPlayback(deltaMs: Long) {
@@ -662,14 +740,29 @@ fun VideoPlayerScreen(
                     when (settings.gestureDoubleTap) {
                         GestureAction.SEEK -> {
                             val forward = fraction >= 0.5f
-                            seekByPlayback(if (forward) DOUBLE_TAP_SEEK_MS else -DOUBLE_TAP_SEEK_MS)
-                            doubleTapRippleSeconds = if (doubleTapRippleSeconds > 0 && doubleTapRippleForward == forward) {
-                                doubleTapRippleSeconds + (DOUBLE_TAP_SEEK_MS / 1000L).toInt()
-                            } else {
-                                (DOUBLE_TAP_SEEK_MS / 1000L).toInt()
+                            val stepMs = PlayerGesturePolicy.doubleTapStepMs(
+                                settings.gestureDoubleTapSeekSeconds
+                            )
+                            // Only announce the distance the player can actually
+                            // move; at the media edges the old badge kept counting.
+                            val appliedMs = PlayerGesturePolicy.effectiveDoubleTapSeekMs(
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                stepMs = stepMs,
+                                forward = forward
+                            )
+                            if (appliedMs != 0L) seekByPlayback(appliedMs)
+                            val appliedSeconds = (abs(appliedMs) / 1000L).toInt()
+                            if (appliedSeconds > 0) {
+                                doubleTapRippleSeconds =
+                                    if (doubleTapRippleSeconds > 0 && doubleTapRippleForward == forward) {
+                                        doubleTapRippleSeconds + appliedSeconds
+                                    } else {
+                                        appliedSeconds
+                                    }
+                                doubleTapRippleForward = forward
+                                doubleTapRippleSeq++
                             }
-                            doubleTapRippleForward = forward
-                            doubleTapRippleSeq++
                         }
                         GestureAction.PLAY_PAUSE -> togglePlayback()
                         else -> Unit
@@ -677,17 +770,36 @@ fun VideoPlayerScreen(
                 },
                 onLongPressStart = {
                     if (settings.gestureLongPress == GestureAction.SPEED_BOOST && !boostActive) {
-                        boostActive = true
-                        viewModel.setSpeed(SPEED_BOOST)
+                        if (boostLockedAfterRelease) {
+                            // A previous hold pinned the boosted speed; tapping
+                            // again clears the pin instead of boosting again.
+                            boostLockedAfterRelease = false
+                            viewModel.setSpeed(settings.defaultSpeed)
+                        } else {
+                            boostActive = true
+                            speedBoostLocked = false
+                            viewModel.setSpeed(SPEED_BOOST)
+                        }
                     }
                 },
                 onLongPressEnd = {
                     if (boostActive) {
+                        // Releasing after the extra hold keeps the boosted speed
+                        // pinned instead of snapping back, so "hold once" works
+                        // like a temporary lock the user can re-tap to clear.
+                        if (settings.gestureHoldToLockSpeed && speedBoostLocked) {
+                            boostLockedAfterRelease = true
+                        } else {
+                            viewModel.setSpeed(settings.defaultSpeed)
+                        }
                         boostActive = false
-                        viewModel.setSpeed(settings.defaultSpeed)
+                        speedBoostLocked = false
                     }
                 },
-                onDragStart = { chromeVisible = false },
+                onDragStart = {
+                    chromeVisible = false
+                    seekGestureActive = false
+                },
                 onDrag = { axis, startXFraction, dxFraction, dyFraction ->
                     if (axis == DragAxis.HORIZONTAL) {
                         if (settings.gestureSwipeHorizontal == GestureAction.SEEK) {
@@ -719,13 +831,14 @@ fun VideoPlayerScreen(
                                 )
                             }
                             // Vertical seek follows the finger's vertical movement.
-                            GestureAction.SEEK -> pushSeek(dyFraction)
+                            GestureAction.SEEK -> pushVerticalSeek(dyFraction)
                             else -> Unit
                         }
                     }
                 },
                 onDragEnd = {
                     commitSeek()
+                    seekGestureActive = false
                     indicator = null
                 }
             )
@@ -750,6 +863,29 @@ fun VideoPlayerScreen(
     var showGoogleAiInstallDialog by remember { mutableStateOf(false) }
     var googleAiBridge by remember {
         mutableStateOf<GoogleMediaEnhancementPlayerBridge?>(null)
+    }
+    // The Google AI bridge owns the player's output Surface. Leaving the player
+    // must hand the SurfaceView surface back and stop the enhancement session,
+    // otherwise a background audio session could keep a hidden GPU pipeline
+    // alive (battery) and a re-entry would race two owners of the same surface.
+    // Hold the latest bridge in a state holder so disposing reads the live value
+    // instead of the one captured when this effect was first composed.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+            googleAiBridge = null
+            googleAiEnabled = false
+        }
+    }
+
+    // Entering picture-in-picture is not a user request for GPU processing.
+    // Hand the shaders and the Google AI surface back so the small window runs
+    // on the zero-copy hardware path; the user can re-enable it explicitly.
+    LaunchedEffect(inPip) {
+        if (!inPip) return@LaunchedEffect
+        viewModel.setInternalGpuEnhancementEnabled(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+        googleAiBridge = null
     }
 
     LaunchedEffect(internalAiFallback) {
@@ -1044,7 +1180,9 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = seekDeltaMs != 0L,
+            // Show the badge for the whole swipe; a delta of zero after swiping
+            // back means "cancelled", which used to hide all feedback instantly.
+            visible = seekDeltaMs != 0L || seekGestureActive,
             modifier = Modifier.align(Alignment.Center)
         ) {
             val deltaSec = (seekDeltaMs / 1000L)
@@ -1081,7 +1219,9 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = boostActive,
+            // Stay visible while the speed is pinned after the hold, otherwise the
+            // pill disappeared and the boosted playback had no explanation on screen.
+            visible = boostActive || boostLockedAfterRelease,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1089,7 +1229,16 @@ fun VideoPlayerScreen(
                 .statusBarsPadding()
                 .padding(top = 18.dp)
         ) {
-            SpeedBoostPill(label = boostLabel)
+            SpeedBoostPill(
+                label = if (boostLockedAfterRelease) {
+                    stringResource(
+                        R.string.player_speed_boost_locked,
+                        String.format(java.util.Locale.US, "%.1fx", SPEED_BOOST)
+                    )
+                } else {
+                    boostLabel
+                }
+            )
         }
 
         AnimatedVisibility(
@@ -1261,8 +1410,8 @@ fun VideoPlayerScreen(
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     PlayerMainControls(
                         isPlaying = if (activeDlnaDevice != null) remoteDlnaPlaying else isPlaying,
-                        hasNext = currentIndex < queue.lastIndex,
-                        hasPrevious = currentIndex > 0,
+                        hasNext = canSeekToNextItem,
+                        hasPrevious = canSeekToPreviousItem,
                         onPrevious = {
                             if (activeDlnaDevice != null) {
                                 viewModel.stopDlnaPlayback(resumeLocal = true) {
@@ -1585,7 +1734,61 @@ fun VideoPlayerScreen(
                                 if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) "مفعّل" else "متوقف"
                         )
                         Text(stringResource(if (diagnostics.bridgeAttached) R.string.player_diag_bridge_ready else R.string.player_diag_bridge_missing))
-                        Text(stringResource(if (diagnostics.upscalingSubmitted) R.string.player_diag_lanczos_submitted else R.string.player_diag_lanczos_not_submitted))
+                        Text(
+                            stringResource(
+                                when {
+                                    diagnostics.upscalingSubmitted -> R.string.player_diag_lanczos_submitted
+                                    diagnostics.upscaleSkipReason == "unknown_source_size" ->
+                                        R.string.player_diag_lanczos_skipped_unknown
+                                    // A source at or above the display resolution is the
+                                    // one case where skipping is the correct outcome, not
+                                    // a defect; say so instead of reusing the ambiguous
+                                    // "not requested" wording.
+                                    diagnostics.upscaleSkipReason == "source_already_fills_display" ->
+                                        if (diagnostics.coverage in 0.01f..1.01f) {
+                                            R.string.player_diag_lanczos_skipped_native
+                                        } else {
+                                            R.string.player_diag_lanczos_skipped_fills_display
+                                        }
+                                    else -> R.string.player_diag_lanczos_not_submitted
+                                }
+                            )
+                        )
+                        // The three inputs that decide the boost, shown next to it:
+                        // "0% boost" is otherwise indistinguishable from "the frame
+                        // size was still unknown when the decision ran".
+                        if (diagnostics.sourceWidth > 0 && diagnostics.sourceHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_source_size,
+                                    diagnostics.sourceWidth,
+                                    diagnostics.sourceHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.displayWidth > 0 && diagnostics.displayHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_display_size,
+                                    diagnostics.displayWidth,
+                                    diagnostics.displayHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.coverage > 0f) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_coverage,
+                                    String.format(java.util.Locale.US, "%.2f", diagnostics.coverage)
+                                )
+                            )
+                        }
+                        Text(
+                            stringResource(
+                                R.string.player_diag_boost,
+                                (diagnostics.lowResBoost * 100f).roundToInt()
+                            )
+                        )
                         Text(stringResource(R.string.player_diag_denoise_draws, diagnostics.denoiseDraws))
                         Text(stringResource(R.string.player_diag_detail_draws, diagnostics.detailDraws))
                         Text(stringResource(R.string.player_diag_total_draws, diagnostics.totalShaderDraws))
@@ -1595,7 +1798,21 @@ fun VideoPlayerScreen(
                         Text("نجاح رسم OpenGL: ${diagnostics.drawFrameSuccesses}")
                         Text("تأكيد Media3 لوصول أول إطار للمخرج: ${diagnostics.renderedFirstFrames}")
                         Text("نوع مخرج العرض: ${diagnostics.lastRenderedOutput}")
-                        Text("وقت آخر تأكيد إطار (ms): ${diagnostics.lastRenderedFirstFrameTimeMs}")
+                        // onRenderedFirstFrame reports an uptime millis value, not a
+                        // wall clock, so show it as "since boot" to avoid a nonsense
+                        // timestamp in diagnostics.
+                        Text(
+                            "وقت آخر تأكيد إطار (منذ الإقلاع): " +
+                                if (diagnostics.lastRenderedFirstFrameTimeMs < 0L) "—"
+                                else {
+                                    val seconds = diagnostics.lastRenderedFirstFrameTimeMs / 1000L
+                                    "${seconds / 3600}:${
+                                        ((seconds % 3600) / 60).toString().padStart(2, '0')
+                                    }:${
+                                        (seconds % 60).toString().padStart(2, '0')
+                                    }"
+                                }
+                        )
                         Text("آخر أبعاد مهيأة: ${diagnostics.configuredWidth}×${diagnostics.configuredHeight}")
                         Text("آخر مرحلة في المسار: ${diagnostics.pipelineStage}")
                         Text(stringResource(R.string.player_diag_renderer_frames, diagnostics.rendererFrames))
@@ -1946,8 +2163,16 @@ fun VideoPlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (boostActive) viewModel.setSpeed(settings.defaultSpeed)
+            // Never leave the player (or the next video) running at the gesture
+            // boost or at a pinned speed the user forgot about.
+            if (boostActive || boostLockedAfterRelease) viewModel.setSpeed(settings.defaultSpeed)
         }
+    }
+
+    // A pinned speed belongs to the current item: a queue transition clears it
+    // exactly like the enhancement flags, so the next episode starts normally.
+    LaunchedEffect(currentVideoId) {
+        boostLockedAfterRelease = false
     }
 }
 
@@ -2090,10 +2315,19 @@ private fun QueueSheet(
 // ------------------------------------------------------------------ gesture
 
 /**
- * One pointer loop that serves taps, double taps, long press and drags.
+ * One pointer loop that serves taps, double taps, long press, drags and pinches.
  *
  * A single loop is used instead of stacked `detectTapGestures`/`detectDragGestures`
  * so the two never fight over the same down event.
+ *
+ * Timing notes (each one fixed a real mis-behaviour):
+ * - the double-tap window is measured from the first tap's *release*, and the
+ *   second tap must land near the first, otherwise two unrelated taps were read
+ *   as a double tap and seeked instead of toggling the chrome;
+ * - the second down is consumed immediately so it cannot also be treated as a
+ *   fresh press by the controls underneath;
+ * - leaving the window cancels the long-press job and emits "hold end", so a
+ *   boosted speed can never get stuck after a gesture the loop did not finish.
  */
 private suspend fun PointerInputScope.detectPlayerGestures(
     onTap: () -> Unit,
@@ -2106,8 +2340,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
     onDrag: (DragAxis, Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) = coroutineScope {
-    var lastTapMs = 0L
+    var lastTapReleaseMs = 0L
+    var lastTapPosition: Offset? = null
     var tapJob: Job? = null
+    val doubleTapSlopPx = PlayerGesturePolicy.DOUBLE_TAP_SLOP_DP * density
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -2119,17 +2355,32 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         var lockedAxis: DragAxis? = null
         var pinching = false
         var previousPinchDistance = 0f
-        var previousCentroid: androidx.compose.ui.geometry.Offset? = null
+        var previousCentroid: Offset? = null
         val origin = down.position
         var previous = down.position
+        val width = size.width.toFloat().coerceAtLeast(1f)
+        val height = size.height.toFloat().coerceAtLeast(1f)
+
+        // A press close in time and space to the previous tap is the second half
+        // of a double tap; swallow it before it reaches the chrome below.
+        val isSecondTap = tapJob != null &&
+            abs(down.position.x - (lastTapPosition?.x ?: Float.MAX_VALUE)) <= doubleTapSlopPx &&
+            abs(down.position.y - (lastTapPosition?.y ?: Float.MAX_VALUE)) <= doubleTapSlopPx
+        if (isSecondTap) {
+            tapJob?.cancel()
+            tapJob = null
+        }
 
         val longPressJob = launch {
-            delay(LONG_PRESS_MS)
+            delay(PlayerGesturePolicy.LONG_PRESS_MS)
             longPressed = true
             longPressTriggered = true
             // A long press is its own gesture; it must never be reclassified
             // as a tap or as the second half of a double tap on release.
-            lastTapMs = 0L
+            lastTapReleaseMs = 0L
+            lastTapPosition = null
+            tapJob?.cancel()
+            tapJob = null
             onLongPressStart()
         }
 
@@ -2141,8 +2392,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 pinching = true
                 dragging = false
                 lockedAxis = null
-                lastTapMs = 0L
+                lastTapReleaseMs = 0L
+                lastTapPosition = null
                 tapJob?.cancel()
+                tapJob = null
                 longPressJob.cancel()
                 if (longPressed) {
                     longPressed = false
@@ -2153,7 +2406,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 val deltaX = first.x - second.x
                 val deltaY = first.y - second.y
                 val distance = sqrt(deltaX * deltaX + deltaY * deltaY)
-                val centroid = androidx.compose.ui.geometry.Offset(
+                val centroid = Offset(
                     (first.x + second.x) * 0.5f,
                     (first.y + second.y) * 0.5f
                 )
@@ -2182,7 +2435,8 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             ) {
                 dragging = true
                 lockedAxis = if (abs(dxTotal) >= abs(dyTotal)) DragAxis.HORIZONTAL else DragAxis.VERTICAL
-                lastTapMs = 0L
+                lastTapReleaseMs = 0L
+                lastTapPosition = null
                 longPressJob.cancel()
                 if (longPressed) {
                     longPressed = false
@@ -2194,8 +2448,6 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 onDragStart()
             }
             if (dragging) {
-                val width = size.width.toFloat().coerceAtLeast(1f)
-                val height = size.height.toFloat().coerceAtLeast(1f)
                 val dx = change.position.x - previous.x
                 val dy = change.position.y - previous.y
                 previous = change.position
@@ -2217,17 +2469,24 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             longPressTriggered -> Unit
             else -> {
                 val now = System.currentTimeMillis()
-                if (now - lastTapMs < DOUBLE_TAP_TIMEOUT_MS) {
-                    tapJob?.cancel()
-                    tapJob = null
-                    lastTapMs = 0L
-                    onDoubleTap(down.position.x / size.width.toFloat().coerceAtLeast(1f))
+                if (isSecondTap &&
+                    now - lastTapReleaseMs < PlayerGesturePolicy.DOUBLE_TAP_TIMEOUT_MS
+                ) {
+                    lastTapReleaseMs = 0L
+                    lastTapPosition = null
+                    onDoubleTap(down.position.x / width)
                 } else {
-                    lastTapMs = now
+                    // Measure the window from this tap's release, not from its press.
+                    lastTapReleaseMs = now
+                    lastTapPosition = down.position
                     tapJob?.cancel()
                     tapJob = launch {
-                        delay(DOUBLE_TAP_TIMEOUT_MS)
-                        onTap()
+                        delay(PlayerGesturePolicy.DOUBLE_TAP_TIMEOUT_MS)
+                        if (lastTapReleaseMs != 0L) {
+                            lastTapReleaseMs = 0L
+                            lastTapPosition = null
+                            onTap()
+                        }
                     }
                 }
             }
