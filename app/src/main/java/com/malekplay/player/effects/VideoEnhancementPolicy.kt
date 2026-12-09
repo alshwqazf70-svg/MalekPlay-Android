@@ -70,6 +70,29 @@ object VideoEnhancementPolicy {
         registryOperational: Boolean
     ): Boolean = pipelineCreated && pipelineAttached && registryOperational
 
+    /**
+     * Preset strengths scaled for a heavily magnified source.
+     *
+     * The shader already scales its macro term and its edge gates with [boost],
+     * but the per-preset strengths themselves are tuned for footage that is
+     * roughly display-sized. A 144p clip stretched 4x needs more gain in the
+     * detail stage and a gentler denoiser than the same preset applied to 1080p;
+     * without this the user's preset choice produced a change too small to see.
+     * At boost 0 every multiplier is exactly 1.0, so high-quality sources keep
+     * the conservative tuning untouched.
+     */
+    fun detailStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
+
+    fun clarityStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.55f * boost.coerceIn(0f, 1f))
+
+    fun contrastBoostFor(base: Float, boost: Float): Float =
+        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
+
+    fun vibranceStrengthFor(base: Float, boost: Float): Float =
+        base * (1f + 0.45f * boost.coerceIn(0f, 1f))
+
     fun resolve(
         requested: VideoEnhancementProfile,
         sdkInt: Int,
@@ -233,29 +256,6 @@ object VideoUpscaleTargetPolicy {
 
     /** Magnification below this is imperceptible; the shader stays conservative. */
     const val BOOST_MIN_COVERAGE = 1.15f
-
-    /**
-     * Preset strengths scaled for a heavily magnified source.
-     *
-     * The shader already scales its macro term and its edge gates with [boost],
-     * but the per-preset strengths themselves are tuned for footage that is
-     * roughly display-sized. A 144p clip stretched 4x needs more gain in the
-     * detail stage and a gentler denoiser than the same preset applied to 1080p;
-     * without this the user's preset choice produced a change too small to see.
-     * At boost 0 every multiplier is exactly 1.0, so high-quality sources keep
-     * the conservative tuning untouched.
-     */
-    fun detailStrengthFor(base: Float, boost: Float): Float =
-        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
-
-    fun clarityStrengthFor(base: Float, boost: Float): Float =
-        base * (1f + 0.55f * boost.coerceIn(0f, 1f))
-
-    fun contrastBoostFor(base: Float, boost: Float): Float =
-        base * (1f + 0.30f * boost.coerceIn(0f, 1f))
-
-    fun vibranceStrengthFor(base: Float, boost: Float): Float =
-        base * (1f + 0.45f * boost.coerceIn(0f, 1f))
 
     /**
      * 3x is the point where the strongest reconstruction path applies. The
