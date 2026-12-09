@@ -761,7 +761,7 @@ fun VideoPlayerScreen(
     // instead of the one captured when this effect was first composed.
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { googleAiBridge?.close() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
             googleAiBridge = null
             googleAiEnabled = false
         }
@@ -773,7 +773,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(inPip) {
         if (!inPip) return@LaunchedEffect
         viewModel.setInternalGpuEnhancementEnabled(false)
-        runCatching { googleAiBridge?.close() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
         googleAiBridge = null
     }
 
