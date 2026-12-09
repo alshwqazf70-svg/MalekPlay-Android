@@ -27,10 +27,16 @@ class PlayerGesturePolicyTest {
         )
     }
 
-    @Test fun quickSensitivityHalvesTheDistanceForTheSameTravel() {
+    @Test fun quickSensitivityDoublesTheSeekForTheSameTravel() {
         val normal = PlayerGesturePolicy.horizontalSeekMs(0.25f, quickSensitivity = false)
         val quick = PlayerGesturePolicy.horizontalSeekMs(0.25f, quickSensitivity = true)
+        // The same finger travel must cover twice the playback time.
         assertEquals(normal * 2, quick)
+        // And half the travel now covers the normal full-width range.
+        assertEquals(
+            PlayerGesturePolicy.FULL_SWIPE_SEEK_MS,
+            PlayerGesturePolicy.horizontalSeekMs(0.5f, quickSensitivity = true)
+        )
     }
 
     @Test fun subPixelJitterDoesNotMovePlayback() {
@@ -60,11 +66,21 @@ class PlayerGesturePolicyTest {
     // ------------------------------------------------------- seek preview HUD
 
     @Test fun seekPreviewNeverLeavesTheMedia() {
+        // Swiping further back than the current position previews the start,
+        // which is what "swipe back to cancel" looks like on screen.
+        assertEquals(
+            0L,
+            PlayerGesturePolicy.clampSeekPreview(
+                positionMs = 5_000L,
+                pendingDeltaMs = -30_000L,
+                durationMs = 60_000L
+            )
+        )
         assertEquals(
             5_000L,
             PlayerGesturePolicy.clampSeekPreview(
                 positionMs = 5_000L,
-                pendingDeltaMs = -30_000L,
+                pendingDeltaMs = -1_000L,
                 durationMs = 60_000L
             )
         )

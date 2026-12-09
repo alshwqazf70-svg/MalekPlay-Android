@@ -35,7 +35,7 @@ internal object PlayerGesturePolicy {
      */
     const val FULL_SWIPE_SEEK_MS = 120_000L
 
-    /** Two-step sensitivity: a half-width swipe already covers one minute. */
+    /** Reference half-travel point for quick sensitivity: a half-width swipe maps to it. */
     const val QUICK_SWIPE_SEEK_MS = 60_000L
 
     /** Default double-tap step when the user has not chosen one. */
@@ -62,8 +62,10 @@ internal object PlayerGesturePolicy {
         // 0.0008 of the width is roughly one pixel on a 1200 px surface.
         if (abs(dxFraction) < 0.0008f) return 0L
         val span = fullSwipeMs.coerceIn(MIN_FULL_SWIPE_MS, MAX_FULL_SWIPE_MS)
+        // Quick mode reaches the same playback range with half the travel, so a
+        // given drag must produce *more* time, not less.
         val perFraction = if (quickSensitivity) {
-            span * QUICK_SWIPE_SEEK_MS / FULL_SWIPE_SEEK_MS
+            span * FULL_SWIPE_SEEK_MS / QUICK_SWIPE_SEEK_MS
         } else {
             span
         }
