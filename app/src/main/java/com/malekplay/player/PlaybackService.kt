@@ -11,6 +11,8 @@ import android.os.PowerManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.Context
+import android.content.ComponentCallbacks
+import android.content.res.Configuration
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -128,6 +130,9 @@ class PlaybackService : MediaSessionService() {
     private var lastAppliedEnhancementSignature: String? = null
     private var lastObservedVideoTrackSignature: String? = null
     @Volatile private var lastRendererFrameCount = 0L
+    /** Latest width/height reported by the video decoder; survives a 0x0 player.videoSize. */
+    @Volatile private var decodedVideoSize: Pair<Int, Int>? = null
+    private var displayRotationCallback: ComponentCallbacks? = null
     @Volatile private var lastAverageProcessingOffsetUs = 0L
     @Volatile private var droppedVideoFramesTotal = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
@@ -206,6 +211,7 @@ class PlaybackService : MediaSessionService() {
         }.setEnableDecoderFallback(true)
 
         registerAudioOutputObserver()
+        registerDisplayRotationObserver()
 
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(
@@ -309,6 +315,31 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Tracks connected output types so the equalizer UI can explain route changes. */
+    /**
+     * Keeps the enhancement geometry in sync with the display rotation.
+     *
+     * The window box changes when the user rotates the phone, and the display
+     * magnification (how far the frame is stretched) changes with it. Without
+     * this callback the shader kept boosting for the previous orientation until
+     * the next item transition.
+     */
+    private fun registerDisplayRotationObserver() {
+        runCatching {
+            val callback = object : ComponentCallbacks {
+                override fun onConfigurationChanged(newConfig: Configuration) {
+                    if (!hasAnyVideoEnhancementEnabled()) return
+                    runOnPlayerLooper { applyVideoEnhancements() }
+                }
+
+                override fun onLowMemory() = Unit
+            }
+            displayRotationCallback = callback
+            registerComponentCallbacks(callback)
+        }.onFailure { error ->
+            Log.w(TAG, "Could not register the display rotation observer", error)
+        }
+    }
+
     private fun registerAudioOutputObserver() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val manager = getSystemService(AudioManager::class.java) ?: return
@@ -370,6 +401,10 @@ class PlaybackService : MediaSessionService() {
         thermalPowerManager = null
         gpuRecoveryRunnable?.let { pending -> recoveryHandler().removeCallbacks(pending) }
         gpuRecoveryRunnable = null
+        displayRotationCallback?.let { callback ->
+            runCatching { unregisterComponentCallbacks(callback) }
+        }
+        displayRotationCallback = null
         val finalSave = saveCurrentProgress() ?: lastProgressSaveJob
         assHandler?.release()
         assHandler = null
@@ -527,6 +562,21 @@ class PlaybackService : MediaSessionService() {
         val metrics = VideoEnhancementMetrics.snapshot()
         putBoolean(PlaybackVideoEffects.KEY_DIAG_UPSCALE_SUBMITTED, videoLanczosSubmitted && videoEffectsBridgeAttached)
         putFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, videoLowResBoost)
+        // Publish the exact inputs of the boost decision. Without these, "Lanczos
+        // not requested" and a 0% boost could not be told apart from a genuinely
+        // native-resolution source, which is how the original defect stayed hidden.
+        runCatching {
+            val (sourceW, sourceH) = effectiveVideoSize()
+            val (displayW, displayH) = resolveEnhancementDisplaySize()
+            putInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_WIDTH, sourceW)
+            putInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_HEIGHT, sourceH)
+            putInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_WIDTH, displayW)
+            putInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_HEIGHT, displayH)
+            putFloat(
+                PlaybackVideoEffects.KEY_DIAG_COVERAGE,
+                VideoUpscaleTargetPolicy.coverage(sourceW, sourceH, displayW, displayH)
+            )
+        }
         putString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON, videoLanczosSkipReason)
         putLong(PlaybackVideoEffects.KEY_DIAG_DENOISE_DRAWS, metrics.denoiseDraws)
         putLong(PlaybackVideoEffects.KEY_DIAG_DETAIL_DRAWS, metrics.detailDraws)
@@ -572,6 +622,25 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val enhancementAnalyticsListener = object : AnalyticsListener {
+        /**
+         * Decoder output size, published the moment the renderer is configured.
+         *
+         * `player.videoSize` only follows once the first frame reaches the
+         * renderer, so the first enhancement pass could run with 0x0 and produce
+         * a 0% resolution boost. Frames were then already streaming through the
+         * shader with a zero boost, which is why low-resolution clips looked
+         * untouched even though thousands of shader draws were counted.
+         */
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: androidx.media3.common.Format,
+            decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+        ) {
+            if (format.width > 0 && format.height > 0) {
+                decodedVideoSize = format.width to format.height
+            }
+        }
+
         override fun onRenderedFirstFrame(
             eventTime: AnalyticsListener.EventTime,
             output: Any,
@@ -646,19 +715,32 @@ class PlaybackService : MediaSessionService() {
             lastRendererFrameCount = 0L
             lastAverageProcessingOffsetUs = 0L
             droppedVideoFramesTotal = 0L
-            // Keep enhancement disabled by default on every queue item transition and
-            // detach GPU enhancement shaders so battery-saving hardware playback is restored.
+            decodedVideoSize = null
+            // The shader chain itself must be rebuilt for the new item because the
+            // Lanczos target depends on the new frame size, but the *requested*
+            // settings are re-applied instead of being switched off.
+            //
+            // Reported on device: the toggle in the panel stayed on after a queue
+            // transition while the diagnostics reported enhancement stopped, the
+            // bridge attached, Lanczos "not requested" and a 0% boost - the viewer
+            // had asked for enhancement, the service had silently revoked it, and
+            // the UI kept showing the request as satisfied. Re-applying keeps the
+            // switch and the pipeline in agreement: the new item is enhanced too,
+            // and if the pipeline genuinely cannot run the switch turns off through
+            // the normal rejection path in applyVideoEnhancements().
             val wasPipelineAttached = videoEnhancementPipelineAttached
-            disableAllVideoEnhancements()
-            if (wasPipelineAttached) {
-                localExoPlayer?.let {
-                    applyEffectChain(
-                        it,
-                        emptyList(),
-                        hasLanczos = false,
-                        allowRebind = false
-                    )
-                }
+            val requestedEffectsKept = hasAnyVideoEnhancementEnabled()
+            // Reset the per-item derived state without clearing the user's request.
+            videoLanczosSkipReason = null
+            lastResolvedLanczosTarget = null
+            lastAppliedEnhancementSignature = null
+            if (wasPipelineAttached && !requestedEffectsKept) {
+                applyEffectChain(
+                    localExoPlayer ?: return,
+                    emptyList(),
+                    hasLanczos = false,
+                    allowRebind = false
+                )
             }
         }
 
@@ -672,10 +754,10 @@ class PlaybackService : MediaSessionService() {
             val hasSelectedVideo = videoGroups.any { it.isSelected }
             if (!hasSelectedVideo) return
             val player = localExoPlayer ?: return
-            val videoSize = player.videoSize
+            val (trackWidth, trackHeight) = effectiveVideoSize()
             val requestSignature = listOf(
-                videoSize.width,
-                videoSize.height,
+                trackWidth,
+                trackHeight,
                 videoGroups.joinToString(",") { "${it.isSelected}:${it.length}" },
                 videoUpscalingEnabled,
                 videoNoiseReductionEnabled,
@@ -702,6 +784,23 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * The frame size to base enhancement decisions on.
+     *
+     * Prefers the player's published video size and falls back to the decoder
+     * format, because the first enhancement pass can legitimately run before
+     * Media3 reports a frame size. Returning 0x0 is still possible and remains
+     * handled by the callers, but it now only happens before the decoder has
+     * announced its output format at all.
+     */
+    private fun effectiveVideoSize(): Pair<Int, Int> {
+        val published = localExoPlayer?.videoSize
+        if (published != null && published.width > 0 && published.height > 0) {
+            return published.width to published.height
+        }
+        return decodedVideoSize ?: (0 to 0)
+    }
+
     /** Effects are explicit, per-video opt-ins and only run on local clear video playback. */
     private fun isLocalClearVideoSession(): Boolean {
         val player = localExoPlayer ?: return false
@@ -712,9 +811,10 @@ class PlaybackService : MediaSessionService() {
 
     private fun canApplyLocalVideoEnhancement(): Boolean {
         val player = localExoPlayer ?: return false
+        val (width, height) = effectiveVideoSize()
         return isLocalClearVideoSession() &&
             player.currentTracks.groups.any { it.isSelected && it.type == C.TRACK_TYPE_VIDEO } &&
-            player.videoSize.width > 0 && player.videoSize.height > 0
+            width > 0 && height > 0
     }
 
     private fun setVideoUpscaling(enabled: Boolean): Boolean {
@@ -854,16 +954,33 @@ class PlaybackService : MediaSessionService() {
      * was just a faint 1-texel sharpening. Real display metrics describe the panel
      * the frames are actually stretched onto.
      */
+    /**
+     * Pixel size of the surface the video frame is actually presented on.
+     *
+     * `Display.getRealMetrics` reports the panel in its *natural* orientation
+     * (1080x2340 on a portrait phone) regardless of how the window is rotated.
+     * Comparing a landscape 16:9 frame against that box made every axis ratio
+     * wrong by the aspect mismatch, so a 640x360 clip looked "as big as the
+     * display" and Lanczos was skipped with `source_already_fills_display`.
+     *
+     * The window's *current* bounds are what the frame is scaled into, so they
+     * are preferred; the real metrics remain the fallback for the first frames
+     * before a window exists.
+     */
     private fun resolveEnhancementDisplaySize(): Pair<Int, Int> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            runCatching {
+        runCatching {
+            val windowManager = getSystemService(WindowManager::class.java) ?: return@runCatching
+            val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowManager.currentWindowMetrics.bounds
+            } else {
                 @Suppress("DEPRECATION")
-                val display = getSystemService(WindowManager::class.java)?.defaultDisplay
-                    ?: return@runCatching
                 val metrics = android.util.DisplayMetrics()
                 @Suppress("DEPRECATION")
-                display.getRealMetrics(metrics)
-                return metrics.widthPixels to metrics.heightPixels
+                windowManager.defaultDisplay.getRealMetrics(metrics)
+                android.graphics.Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+            }
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
             }
         }
         @Suppress("DEPRECATION")
@@ -974,11 +1091,11 @@ class PlaybackService : MediaSessionService() {
         // compressed sources are exactly the case where a fixed-strength
         // unsharp mask is invisible, so the shader scales its macro-contrast
         // work with this value instead of only relying on preset strengths.
-        val sourceSize = player.videoSize
+        val (sourceWidth, sourceHeight) = effectiveVideoSize()
         val displayCfg = resolveEnhancementDisplaySize()
         val lowResBoost = VideoUpscaleTargetPolicy.resolutionBoost(
-            sourceWidth = sourceSize.width,
-            sourceHeight = sourceSize.height,
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
             displayWidth = displayCfg.first,
             displayHeight = displayCfg.second
         )
@@ -1066,14 +1183,14 @@ class PlaybackService : MediaSessionService() {
         videoLanczosSubmitted = false
         videoLanczosSkipReason = null
         if (videoUpscalingEnabled) {
-            val videoSize = player.videoSize
+            val (videoWidth, videoHeight) = effectiveVideoSize()
             val display = resolveEnhancementDisplaySize()
             // Keep older GPUs within a predictable texture budget rather than
             // allocating a native-resolution intermediate surface unconditionally.
             val maxLongEdge = profile.upscaleMaxLongEdge
             val resolved = VideoUpscaleTargetPolicy.resolve(
-                sourceWidth = videoSize.width,
-                sourceHeight = videoSize.height,
+                sourceWidth = videoWidth,
+                sourceHeight = videoHeight,
                 displayWidth = display.first,
                 displayHeight = display.second,
                 maxLongEdge = maxLongEdge,
@@ -1081,7 +1198,7 @@ class PlaybackService : MediaSessionService() {
             )
             // A 0x0 report only means Media3 has not re-published the format yet.
             // Reuse the last valid target instead of tearing the upscale stage down.
-            val target = resolved ?: if (videoSize.width <= 0 || videoSize.height <= 0) {
+            val target = resolved ?: if (videoWidth <= 0 || videoHeight <= 0) {
                 lastResolvedLanczosTarget
             } else null
             if (resolved != null) lastResolvedLanczosTarget = resolved
@@ -1093,17 +1210,23 @@ class PlaybackService : MediaSessionService() {
                 )
                 videoLanczosSubmitted = true
                 Log.i(TAG, "Lanczos upscale target=" + target.longEdge + "x" + target.shortEdge +
-                    "; source=" + videoSize.width + "x" + videoSize.height +
-                    "; display=" + display.first + "x" + display.second)
+                    "; source=" + videoWidth + "x" + videoHeight +
+                    "; display=" + display.first + "x" + display.second +
+                    "; coverage=" + VideoUpscaleTargetPolicy.coverage(
+                        videoWidth, videoHeight, display.first, display.second
+                    ))
             } else {
-                videoLanczosSkipReason = if (videoSize.width <= 0 || videoSize.height <= 0) {
+                videoLanczosSkipReason = if (videoWidth <= 0 || videoHeight <= 0) {
                     "unknown_source_size"
                 } else {
                     "source_already_fills_display"
                 }
                 Log.i(TAG, "Lanczos upscale skipped: " + videoLanczosSkipReason +
-                    "; source=" + videoSize.width + "x" + videoSize.height +
-                    "; display=" + display.first + "x" + display.second)
+                    "; source=" + videoWidth + "x" + videoHeight +
+                    "; display=" + display.first + "x" + display.second +
+                    "; coverage=" + VideoUpscaleTargetPolicy.coverage(
+                        videoWidth, videoHeight, display.first, display.second
+                    ))
             }
         }
         // Enforce source-space denoise -> optional resampling -> output-space detail.
@@ -1115,10 +1238,10 @@ class PlaybackService : MediaSessionService() {
                 VideoEnhancementStage.DETAIL -> videoEnhancementPipeline?.let(effects::add)
             }
         }
-        val videoSize = player.videoSize
+        val (appliedWidth, appliedHeight) = effectiveVideoSize()
         val signature = listOf(
-            videoSize.width,
-            videoSize.height,
+            appliedWidth,
+            appliedHeight,
             videoUpscalingEnabled,
             videoNoiseReductionEnabled,
             videoVibranceEnabled,
@@ -1175,7 +1298,7 @@ class PlaybackService : MediaSessionService() {
         Log.i(
             TAG,
             "Video effects applied: " + effects.joinToString { it.javaClass.simpleName } +
-                "; source=" + player.videoSize.width + "x" + player.videoSize.height +
+                "; source=" + appliedWidth + "x" + appliedHeight +
                 "; profile=" + profile.wireValue +
                 "; api=" + Build.VERSION.SDK_INT +
                 "; downgrade=" + (tuning.downgradeReason ?: "none")

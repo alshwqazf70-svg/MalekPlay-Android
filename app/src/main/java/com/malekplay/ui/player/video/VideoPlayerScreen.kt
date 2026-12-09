@@ -1746,6 +1746,35 @@ fun VideoPlayerScreen(
                                 }
                             )
                         )
+                        // The three inputs that decide the boost, shown next to it:
+                        // "0% boost" is otherwise indistinguishable from "the frame
+                        // size was still unknown when the decision ran".
+                        if (diagnostics.sourceWidth > 0 && diagnostics.sourceHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_source_size,
+                                    diagnostics.sourceWidth,
+                                    diagnostics.sourceHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.displayWidth > 0 && diagnostics.displayHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_display_size,
+                                    diagnostics.displayWidth,
+                                    diagnostics.displayHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.coverage > 0f) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_coverage,
+                                    String.format(java.util.Locale.US, "%.2f", diagnostics.coverage)
+                                )
+                            )
+                        }
                         Text(
                             stringResource(
                                 R.string.player_diag_boost,

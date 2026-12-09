@@ -180,7 +180,16 @@ class VideoEnhancementPolicyTest {
     }
 
     @Test fun lowResolutionVideoUpscalesToCappedFullHdTarget() {
+        // Display-limited: a 1440-tall panel fits 640x360 at exactly 3x, which is
+        // under the 1920 long-edge budget, so the display wins over the cap.
         val target = VideoUpscaleTargetPolicy.resolve(640, 360, 2960, 1440, 1920)
+        assertEquals(1920, target?.longEdge)
+        assertEquals(1080, target?.shortEdge)
+    }
+
+    @Test fun theDeviceBudgetStillCapsUpscalingWhenTheDisplayIsBigger() {
+        // 4K panel, Full-HD budget: the cap is the binding constraint.
+        val target = VideoUpscaleTargetPolicy.resolve(640, 360, 3840, 2160, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
     }
@@ -196,12 +205,15 @@ class VideoEnhancementPolicyTest {
     }
 
     @Test fun portraitSourceAndPortraitDisplayKeepFlexibleOrientationTarget() {
+        // 360x640 (9:16) on 1080x2400: width-bound at 3x -> 1080x1920.
         val target = VideoUpscaleTargetPolicy.resolve(360, 640, 1080, 2400, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
     }
 
     @Test fun ultrawideLowResolutionSourceRespectsTextureBudget() {
+        // 1280x540 is already wider than the 1920 budget allows at 1.5x, so the
+        // budget caps it at 1920x810 without touching the 21:9 aspect ratio.
         val target = VideoUpscaleTargetPolicy.resolve(1280, 540, 2960, 1440, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(810, target?.shortEdge)
@@ -211,13 +223,67 @@ class VideoEnhancementPolicyTest {
         val target = VideoUpscaleTargetPolicy.resolve(640, 360, 2960, 1440, 1920)
         assertEquals(1920, target?.longEdge)
         assertEquals(1080, target?.shortEdge)
+        assertEquals(16f / 9f, target!!.longEdge.toFloat() / target.shortEdge, 0.001f)
     }
 
     @Test fun sourceAspectRatioIsPreservedWhenDisplayIsMuchWiderThanFourByThreeVideo() {
+        // 4:3 video on a wide panel is height-bound: 1080 tall, 1440 wide. The
+        // 1920 long-edge budget is not reached, and 4:3 must survive exactly.
         val target = VideoUpscaleTargetPolicy.resolve(640, 480, 2960, 1440, 1920)
-        assertEquals(1920, target?.longEdge)
-        assertEquals(1440, target?.shortEdge)
+        assertEquals(1440, target?.longEdge)
+        assertEquals(1080, target?.shortEdge)
         assertEquals(4f / 3f, target!!.longEdge.toFloat() / target.shortEdge, 0.001f)
+    }
+
+    /**
+     * The reported device: a 356x852 portrait clip on a 1080x2340 phone.
+     *
+     * The panel is reported by Android in its natural orientation, so the old
+     * long-edge comparison (852 vs 2340 after rotation, 1920 vs 2340 for
+     * landscape) collapsed to ~1.0 and declared "source already fills display".
+     * The clip was magnified 2.75x on screen and received nothing.
+     */
+    @Test fun reportedPortraitDeviceCaseIsNotMistakenForNativeResolution() {
+        val boost = resolutionBoost(356, 852, 1080, 2340)
+        assertTrue("a 2.75x magnified clip must receive a strong boost, got $boost", boost > 0.8f)
+
+        val target = VideoUpscaleTargetPolicy.resolve(356, 852, 1080, 2340, 2560, 2_500_000)
+        assertTrue("Lanczos must have a target for a 356p source on a 1080p panel", target != null)
+        // The binding axis is the width: 1080 / 356 = 3.03, while the height
+        // only needs 2340 / 852 = 2.75, so the frame is width-bound.
+        assertEquals(3.03f, VideoUpscaleTargetPolicy.coverage(356, 852, 1080, 2340), 0.02f)
+    }
+
+    @Test fun veryLowResolutionSourcesSaturateTheBoostCurve() {
+        // 144p is the worst case the request is about: it saturates the curve.
+        assertEquals(1f, resolutionBoost(256, 144, 1080, 2340), 0.0001f)
+        // 240p is width-bound at 2.5x on this panel, so it stays near the top.
+        assertTrue(resolutionBoost(426, 240, 1080, 2340) > 0.8f)
+    }
+
+    @Test fun highQualitySourcesAreNotOverEnhanced() {
+        // 1080p on a 1080-wide phone is native width: nothing to reconstruct.
+        assertEquals(0f, resolutionBoost(1920, 1080, 1080, 2340), 0.0001f)
+        // 720p is slightly narrower than the panel and must stay subtle.
+        assertTrue(resolutionBoost(1280, 720, 1080, 2340) < 0.2f)
+    }
+
+    @Test fun boostIsMonotonicInMagnification() {
+        // A 2160x3840 panel keeps all three sources inside the useful part of
+        // the curve instead of saturating it, so the ordering is observable.
+        val fullHd = resolutionBoost(1920, 1080, 2160, 3840)
+        val sevenTwenty = resolutionBoost(1280, 720, 2160, 3840)
+        val fourEighty = resolutionBoost(854, 480, 2160, 3840)
+        assertTrue("480p must boost more than 720p", fourEighty > sevenTwenty)
+        assertTrue("720p must boost more than 1080p", sevenTwenty > fullHd)
+    }
+
+    @Test fun coverageIsOrientationAgnostic() {
+        // Landscape video on a portrait-reported panel and vice versa must agree.
+        val landscape = VideoUpscaleTargetPolicy.coverage(640, 360, 1440, 2960)
+        assertEquals(2.25f, landscape, 0.0001f)
+        // Covering the same box with the picture rotated gives the same factor.
+        assertEquals(landscape, VideoUpscaleTargetPolicy.coverage(360, 640, 2960, 1440), 0.0001f)
     }
 
     @Test fun highResolutionSourceIsNeverUpscaledOrForcedIntoSmallerTextureTarget() {

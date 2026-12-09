@@ -117,6 +117,41 @@ object VideoEnhancementPolicy {
 data class VideoUpscaleTarget(val longEdge: Int, val shortEdge: Int)
 
 object VideoUpscaleTargetPolicy {
+
+    /**
+     * The uniform factor the display has to stretch the frame by.
+     *
+     * This is the standard "fit inside the display box" scale, so it is the same
+     * number for landscape content on a portrait window as for the reverse: the
+     * frame is letterboxed on one axis, and the binding axis is the one that
+     * limits magnification. Old code compared *long edge to long edge*, which
+     * silently assumed the video and the display share an orientation; a 356x852
+     * portrait clip on a 1080x2340 phone then looked "as big as the display" and
+     * the whole enhancement path reported nothing to do.
+     */
+    fun coverage(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int
+    ): Float {
+        if (sourceWidth <= 0 || sourceHeight <= 0 ||
+            displayWidth <= 0 || displayHeight <= 0
+        ) return 0f
+        val horizontal = displayWidth.toFloat() / sourceWidth.toFloat()
+        val vertical = displayHeight.toFloat() / sourceHeight.toFloat()
+        val value = minOf(horizontal, vertical)
+        return if (value.isFinite() && value > 0f) value else 0f
+    }
+
+    /**
+     * The largest 1x..magnified target that covers the display on both axes
+     * without breaking the source aspect ratio or the GPU budget.
+     *
+     * A target is produced as soon as the frame is magnified by more than
+     * [MIN_MEANINGFUL_COVERAGE]; below that the resampling would cost GPU time
+     * for a sub-pixel difference nobody can see.
+     */
     fun resolve(
         sourceWidth: Int,
         sourceHeight: Int,
@@ -129,36 +164,49 @@ object VideoUpscaleTargetPolicy {
             displayWidth <= 0 || displayHeight <= 0 || maxLongEdge <= 0 || maxPixels <= 0
         ) return null
 
-        // Treat the display as a bounding box, not as the video's aspect ratio.
-        // LanczosResample applies one uniform scale factor, so both target dimensions
-        // must preserve the source aspect ratio or 4:3/ultrawide footage will distort.
-        val displayLong = maxOf(displayWidth, displayHeight).toDouble()
-        val displayShort = minOf(displayWidth, displayHeight).toDouble()
         val sourceLong = maxOf(sourceWidth, sourceHeight).toDouble()
         val sourceShort = minOf(sourceWidth, sourceHeight).toDouble()
-        val scale = minOf(
-            displayLong / sourceLong,
-            displayShort / sourceShort,
+        // LanczosResample applies one uniform factor, so the target keeps the
+        // source aspect ratio (4:3 and ultrawide footage must not distort). The
+        // display fit is the same scale [coverage] reports, then bounded by the
+        // device texture budget.
+        val budgetScale = minOf(
             maxLongEdge.toDouble() / sourceLong,
-            kotlin.math.sqrt(maxPixels.toDouble() / (sourceWidth.toDouble() * sourceHeight.toDouble()))
+            kotlin.math.sqrt(maxPixels.toDouble() / (sourceLong * sourceShort))
         )
-        if (!scale.isFinite() || scale <= 1.0) return null
+        val scale = minOf(
+            coverage(sourceWidth, sourceHeight, displayWidth, displayHeight).toDouble(),
+            budgetScale
+        )
+        if (!scale.isFinite() || scale <= MIN_MEANINGFUL_COVERAGE) return null
 
-        val targetLong = (sourceLong * scale).toInt().coerceAtLeast(1)
-        val targetShort = (sourceShort * scale).toInt().coerceAtLeast(1)
-        if (targetLong <= sourceLong || targetShort <= sourceShort) return null
+        // Truncate rather than round: rounding up could push the product one
+        // pixel over maxPixels and break the GPU memory guarantee.
+        val targetLong = (sourceLong * scale).toInt().coerceAtLeast(sourceLong.toInt() + 1)
+        val targetShort = (sourceShort * scale).toInt().coerceAtLeast(sourceShort.toInt() + 1)
         return VideoUpscaleTarget(targetLong, targetShort)
     }
 
     /**
+     * The smallest magnification worth a resampling pass. 1.02 keeps the
+     * stage out of the way for content that already matches the display,
+     * while still helping 720p material on a 1440p panel.
+     */
+    const val MIN_MEANINGFUL_COVERAGE = 1.02f
+
+    /**
      * How strongly a source is magnified on this display, normalized to 0..1.
      *
-     * 0 means the video is shown at (or above) native size, where a fixed-strength
-     * unsharp mask is already sufficient. 1 means every decoded sample covers at
-     * least 2.35 display pixels, the regime where compressed low-resolution clips
-     * visibly benefit from additional macro-contrast recovery. The shader uses the
-     * value to scale its wide-radius detail term, so high-quality sources are not
-     * over-sharpened just because enhancement is enabled.
+     * 0 means the video is shown at (or above) native size. 1 means the frame
+     * is stretched by [FULL_BOOST_COVERAGE] or more on its worst axis: the
+     * regime where a 144p-360p clip has to be rebuilt from very few samples and
+     * a fixed sub-pixel unsharp mask is invisible.
+     *
+     * The curve is logarithmic so the boost rises where it matters: the step
+     * from 144p to 240p on a 1080p panel is a much bigger perceptual jump than
+     * the step from 720p to 900p, and a linear curve spent its range on the
+     * latter. `BOOST_MIN_COVERAGE` is the point where magnification starts to
+     * be visible; below it the shader keeps its conservative native path.
      */
     fun resolutionBoost(
         sourceWidth: Int,
@@ -166,9 +214,24 @@ object VideoUpscaleTargetPolicy {
         displayWidth: Int,
         displayHeight: Int
     ): Float {
-        if (sourceWidth <= 0 || sourceHeight <= 0 || displayWidth <= 0 || displayHeight <= 0) return 0f
-        val sourceLong = maxOf(sourceWidth, sourceHeight).toFloat()
-        val displayLong = maxOf(displayWidth, displayHeight).toFloat()
-        return ((displayLong / sourceLong) - 1f).div(1.35f).coerceIn(0f, 1f)
+        val magnification = coverage(sourceWidth, sourceHeight, displayWidth, displayHeight)
+        if (magnification <= BOOST_MIN_COVERAGE) return 0f
+        if (magnification >= FULL_BOOST_COVERAGE) return 1f
+        val low = kotlin.math.ln(BOOST_MIN_COVERAGE.toDouble())
+        val high = kotlin.math.ln(FULL_BOOST_COVERAGE.toDouble())
+        val ratio = (kotlin.math.ln(magnification.toDouble()) - low) / (high - low)
+        return ratio.toFloat().coerceIn(0f, 1f)
     }
+
+    /** Magnification below this is imperceptible; the shader stays conservative. */
+    const val BOOST_MIN_COVERAGE = 1.15f
+
+    /**
+     * 3x is the point where the strongest reconstruction path applies. The
+     * reported on-device case (356x852 portrait clip on a 1080x2340 phone) is
+     * magnified 2.75x, so it lands at ~92% of the curve, 144p/240p material
+     * saturates it, and a 720p source on the same panel stays near zero because
+     * it is already wider than the display.
+     */
+    const val FULL_BOOST_COVERAGE = 3f
 }

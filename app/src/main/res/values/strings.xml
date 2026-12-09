@@ -819,6 +819,9 @@
 
     <string name="home_recent_only_hero_title">That is everything for now</string>
     <string name="home_recent_only_hero_body">Your only video is already featured above. Import more files to fill this row.</string>
+    <string name="player_diag_source_size">Decoded frame: %1$d×%2$d</string>
+    <string name="player_diag_display_size">Display box: %1$d×%2$d</string>
+    <string name="player_diag_coverage">Display magnification: %1$s× (1.0× means native size)</string>
     <!-- Player queue navigation and GPU recovery explanations -->
     <string name="player_gpu_recovery_success">Video enhancement was switched off automatically because the graphics processor could not run it, and playback resumed from the same position. You can turn it back on from the video enhancement panel.</string>
     <string name="player_gpu_recovery_failed">This video could not continue after video enhancement was switched off. Try a different format, or leave enhancement off for this video.</string>

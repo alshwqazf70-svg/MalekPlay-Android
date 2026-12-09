@@ -135,6 +135,12 @@ private class VideoEnhancementPipelineProgram(
                 "uWideDetail",
                 if (runDetail && settings.resolutionBoost > 0.01f) 1f else 0f
             )
+            // 1.6 texels for native-sized footage up to 4 texels for a heavily
+            // magnified low-resolution source. Capped so the extra taps stay cheap.
+            program.setFloatUniform(
+                "uWideRadius",
+                if (runDetail) (1.6f + 2.4f * settings.resolutionBoost).coerceIn(1.6f, 4f) else 1.6f
+            )
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()
@@ -193,6 +199,10 @@ private class VideoEnhancementPipelineProgram(
             uniform float uAiBoost;
             uniform float uLowResBoost;
             uniform float uWideDetail;
+            // Radius of the macro-detail kernel in source texels. A fixed 1-texel
+            // mask is physically invisible once the display stretches a 144p frame
+            // eight times, so the radius grows with the magnification.
+            uniform float uWideRadius;
             varying vec2 vTexSamplingCoord;
 
             float luma(vec3 c) {
@@ -298,10 +308,14 @@ private class VideoEnhancementPipelineProgram(
                     // nothing whenever the detail stage is idle.
                     vec3 wideAverage = localAverage;
                     if (uWideDetail > 0.5) {
-                        vec3 n2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, 2.0 * d.y)).rgb;
-                        vec3 s2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, 2.0 * d.y)).rgb;
-                        vec3 e2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(2.0 * d.x, 0.0)).rgb;
-                        vec3 w2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(2.0 * d.x, 0.0)).rgb;
+                        // Radius scales with the magnification so the recovered
+                        // structure sits at a spatial frequency the viewer can
+                        // actually see after the display stretch.
+                        float r = uWideRadius;
+                        vec3 n2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, r * d.y)).rgb;
+                        vec3 s2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, r * d.y)).rgb;
+                        vec3 e2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(r * d.x, 0.0)).rgb;
+                        vec3 w2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(r * d.x, 0.0)).rgb;
                         wideAverage = (localAverage * 0.62 +
                             (n2 + s2 + e2 + w2) * 0.095);
                     }
@@ -361,7 +375,11 @@ private class VideoEnhancementPipelineProgram(
                     vec3 macroDetail = base - wideAverage;
                     float macroRelative = length(macroDetail) / (1.0 + y);
                     float macroGate = smoothstep(0.0015, 0.030, macroRelative);
-                    sharpened += macroDetail * uLowResBoost *
+                    // Low-resolution sources need more macro contrast: the text
+                    // detail a 144p-360p clip lost lives at this scale, not at the
+                    // single-texel scale the narrow mask works on.
+                    float macroGain = 1.0 + 0.45 * uLowResBoost;
+                    sharpened += macroDetail * uLowResBoost * macroGain *
                         (uClarityStrength * 0.85 + uDetailStrength * 0.22) *
                         macroGate * (1.0 - skinProtection * 0.6);
 
@@ -380,7 +398,7 @@ private class VideoEnhancementPipelineProgram(
                     vec3 safeHigh = neighborhoodMax + neighborhoodRange * 0.045;
                     vec3 bounded = clamp(sharpened, safeLow, safeHigh);
                     vec3 haloLimit = max(
-                        abs(base) * (0.105 + 0.055 * uLowResBoost),
+                        abs(base) * (0.105 + 0.075 * uLowResBoost),
                         vec3(0.004)
                     );
                     detailDelta = clamp(bounded - base, -haloLimit, haloLimit);

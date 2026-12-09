@@ -823,6 +823,9 @@
 
     <string name="home_recent_only_hero_title">هذا كل ما لديك الآن</string>
     <string name="home_recent_only_hero_body">فيديوك الوحيد معروض في الأعلى. أضف ملفات أخرى لتمتلئ هذه القائمة.</string>
+    <string name="player_diag_source_size">أبعاد الإطار المفكوك: %1$d×%2$d</string>
+    <string name="player_diag_display_size">مساحة العرض: %1$d×%2$d</string>
+    <string name="player_diag_coverage">نسبة تكبير الشاشة: %1$s× (1.0× تعني دقة أصلية)</string>
     <!-- Player queue navigation and GPU recovery explanations -->
     <string name="player_gpu_recovery_success">تعذّر تشغيل تحسين الصورة بالمعالج الرسومي، فأُوقف تلقائياً واستُكمل الفيديو من نفس الموضع. يمكنك إعادة تشغيل التحسين من لوحة تحسين الفيديو.</string>
     <string name="player_gpu_recovery_failed">تعذّر تشغيل هذا الفيديو بعد إيقاف تحسين الصورة بالمعالج الرسومي. جرّب صيغة أخرى أو أوقف التحسين لهذا الفيديو.</string>

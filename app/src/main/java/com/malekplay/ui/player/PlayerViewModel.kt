@@ -150,7 +150,15 @@ data class VideoEnhancementDiagnostics(
     val lastRenderedOutput: String = "none",
     val lastRenderedFirstFrameTimeMs: Long = -1L,
     val upscaleSkipReason: String? = null,
-    val lowResBoost: Float = 0f
+    val lowResBoost: Float = 0f,
+    /** Display magnification of the decoded frame; 1.0 means native size. */
+    val coverage: Float = 0f,
+    /** Frame size the decision used, filled from the decoder when needed. */
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    /** Pixel box the frame is presented in. */
+    val displayWidth: Int = 0,
+    val displayHeight: Int = 0
 )
 @UnstableApi
 @HiltViewModel
@@ -700,7 +708,12 @@ class PlayerViewModel @Inject constructor(
                     lastRenderedOutput = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_RENDERED_OUTPUT).orEmpty(),
                     lastRenderedFirstFrameTimeMs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_RENDER_TIME_MS, -1L),
                     upscaleSkipReason = state.getString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON),
-                    lowResBoost = state.getFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, 0f)
+                    lowResBoost = state.getFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, 0f),
+                    coverage = state.getFloat(PlaybackVideoEffects.KEY_DIAG_COVERAGE, 0f),
+                    sourceWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_WIDTH, 0),
+                    sourceHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_HEIGHT, 0),
+                    displayWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_WIDTH, 0),
+                    displayHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_HEIGHT, 0)
                 )
             },
             ContextCompat.getMainExecutor(app)
