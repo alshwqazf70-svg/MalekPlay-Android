@@ -57,6 +57,9 @@ class SettingsRepository(private val context: Context) {
         val GESTURE_LONG_PRESS = stringPreferencesKey("gesture_long_press")
         val GESTURE_VERTICAL_L = stringPreferencesKey("gesture_vertical_left")
         val GESTURE_VERTICAL_R = stringPreferencesKey("gesture_vertical_right")
+        val GESTURE_DOUBLE_TAP_SECONDS = intPreferencesKey("gesture_double_tap_seconds")
+        val GESTURE_QUICK_SWIPE_SEEK = booleanPreferencesKey("gesture_quick_swipe_seek")
+        val GESTURE_HOLD_LOCK_SPEED = booleanPreferencesKey("gesture_hold_lock_speed")
 
         val EQ_PRESET = intPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
@@ -171,6 +174,10 @@ class SettingsRepository(private val context: Context) {
         gestureVerticalRight = GestureAction.fromName(
             this[Keys.GESTURE_VERTICAL_R], GestureAction.VOLUME
         ),
+        gestureDoubleTapSeekSeconds = (this[Keys.GESTURE_DOUBLE_TAP_SECONDS] ?: 10)
+            .takeIf { it in listOf(5, 10, 15, 30) } ?: 10,
+        gestureQuickSwipeSeek = this[Keys.GESTURE_QUICK_SWIPE_SEEK] ?: false,
+        gestureHoldToLockSpeed = this[Keys.GESTURE_HOLD_LOCK_SPEED] ?: true,
 
         equalizerPresetIndex = (this[Keys.EQ_PRESET] ?: EqualizerPreset.FLAT.ordinal)
             .coerceIn(0, EqualizerPreset.entries.lastIndex),
@@ -230,6 +237,9 @@ class SettingsRepository(private val context: Context) {
         this[Keys.GESTURE_LONG_PRESS] = s.gestureLongPress.name
         this[Keys.GESTURE_VERTICAL_L] = s.gestureVerticalLeft.name
         this[Keys.GESTURE_VERTICAL_R] = s.gestureVerticalRight.name
+        this[Keys.GESTURE_DOUBLE_TAP_SECONDS] = s.gestureDoubleTapSeekSeconds
+        this[Keys.GESTURE_QUICK_SWIPE_SEEK] = s.gestureQuickSwipeSeek
+        this[Keys.GESTURE_HOLD_LOCK_SPEED] = s.gestureHoldToLockSpeed
 
         this[Keys.EQ_PRESET] = s.equalizerPresetIndex.coerceIn(0, EqualizerPreset.entries.lastIndex)
         this[Keys.EQ_BANDS] = List(10) { index -> s.equalizerBands.getOrNull(index)?.coerceIn(-1200, 1200) ?: 0 }.joinToString(",")

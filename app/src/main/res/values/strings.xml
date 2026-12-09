@@ -196,6 +196,13 @@
     <string name="settings_gesture_swipe_right">Swipe right</string>
     <string name="settings_gesture_double_tap">Double tap</string>
     <string name="settings_gesture_long_press">Long press</string>
+    <string name="settings_gesture_double_tap_seconds">Double-tap jump length</string>
+    <string name="settings_gesture_double_tap_seconds_summary">How many seconds a double tap moves the video forward or back.</string>
+    <string name="settings_gesture_double_tap_seconds_value">%1$d s</string>
+    <string name="settings_gesture_quick_swipe">Quick swipe sensitivity</string>
+    <string name="settings_gesture_quick_swipe_summary">Half the drag distance covers the same range; handy on large screens.</string>
+    <string name="settings_gesture_hold_lock_speed">Pin speed on extended hold</string>
+    <string name="settings_gesture_hold_lock_speed_summary">Keep holding after the boost starts to pin the speed after release; another long press clears it.</string>
     <string name="settings_gesture_action_none">Do nothing</string>
     <string name="settings_gesture_action_seek">Seek</string>
     <string name="settings_gesture_action_volume">Volume</string>
@@ -315,6 +322,7 @@
     <string name="player_aspect_fill">Stretch</string>
     <string name="player_aspect_crop">Crop</string>
     <string name="player_speed_boost">Speed boost</string>
+    <string name="player_speed_boost_locked">Speed pinned at %1$s — long-press to clear</string>
     <string name="player_bookmark_deleted">Bookmark removed</string>
 
     <string name="home_library_tagline">Your media, beautifully organised</string>

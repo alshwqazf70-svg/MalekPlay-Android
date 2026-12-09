@@ -196,6 +196,13 @@
     <string name="settings_gesture_swipe_right">السحب لليمين</string>
     <string name="settings_gesture_double_tap">النقر المزدوج</string>
     <string name="settings_gesture_long_press">الضغط المطوّل</string>
+    <string name="settings_gesture_double_tap_seconds">مدة القفزة عند النقر المزدوج</string>
+    <string name="settings_gesture_double_tap_seconds_summary">عدد الثواني التي يتقدمها أو يتراجعها الفيديو عند النقر المزدوج.</string>
+    <string name="settings_gesture_double_tap_seconds_value">%1$d ث</string>
+    <string name="settings_gesture_quick_swipe">حساسية السحب السريع</string>
+    <string name="settings_gesture_quick_swipe_summary">نصف مسافة السحب تكفي للتنقل بنفس المدى، مناسب للشاشات الكبيرة.</string>
+    <string name="settings_gesture_hold_lock_speed">تثبيت السرعة عند الاستمرار بالضغط</string>
+    <string name="settings_gesture_hold_lock_speed_summary">إذا استمررت بالضغط بعد بدء التسريع تبقى السرعة مثبتة بعد رفع الإصبع، وضغطة مطوّلة أخرى تلغيها.</string>
     <string name="settings_gesture_action_none">بدون إجراء</string>
     <string name="settings_gesture_action_seek">التقديم والرجوع</string>
     <string name="settings_gesture_action_volume">الصوت</string>
@@ -315,6 +322,7 @@
     <string name="player_aspect_fill">تمديد</string>
     <string name="player_aspect_crop">قص</string>
     <string name="player_speed_boost">تسريع مؤقت</string>
+    <string name="player_speed_boost_locked">السرعة مثبتة: %1$s — اضغط مطولاً للإلغاء</string>
     <string name="player_bookmark_deleted">تم حذف العلامة</string>
 
     <string name="home_library_tagline">كل وسائطك مرتبة في مكان واحد</string>
