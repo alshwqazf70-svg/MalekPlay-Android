@@ -113,3 +113,27 @@ Lanczos من السلسلة. الآن يُعاد استخدام آخر هدف ص
 3. استخدم «اضغط مطولاً» للمقارنة، وتأكد أن الشريط الأحمر لا يبقى بعد رفع الإصبع أو
    إغلاق الشيت.
 4. راقب «الإطارات المتساقطة» بعد دقائق: يجب أن يبقى قريباً من الصفر.
+
+
+## 6. الفحص الثاني (بعد الإصلاح الأول)
+
+مراجعة الملفات المتبقية كشفت المشاكل التالية، وقد صُلحت كلها:
+
+| # | الملف | المشكلة | الخطورة | الإصلاح |
+| --- | --- | --- | --- | --- |
+| 1 | `PlaybackService.enhancementAnalyticsListener` | عند burst إطارات متساقطة كان يستدعي `applyVideoEnhancements()` مباشرة، وقد يُنفَّذ ليس على `applicationLooper`. `AssOverlayManager.setAdditionalEffects` يرفض أي looper آخر، فالفشل يُسجَّل كـ«خطأ GPU» وقد يظهر في التشخيص بلا سبب حقيقي. | متوسط | `runOnPlayerLooper { }` لكل من مسار الإطارات المتساقطة والحرارة |
+| 2 | `PlaybackService` | نفس السبب: `performanceQualityCap` وعدّادات التليمتري تُقرأ/تُكتب من خيوط مختلفة | متوسط | `@Volatile` على الحقول المشتركة |
+| 3 | `PlaybackService.resolveEnhancementDisplaySize` | فرع `Build.VERSION_CODES.R` غير لازم؛ `defaultDisplay` متاح من API 17 والحد الأدنى 23 (لا خطأ وظيفي، لكنه التباس) | منخفض | تصحيح الشرط والوصول مرة واحدة |
+| 4 | `GoogleMediaEnhancementPlayerBridge.installModule` | زر «تنزيل النموذج» كان يُهمَل إذا لم يكن هناك backend بعد (فحص الدعم/النموذج ما زال جارياً): `scheduleStart()` ثم لا شيء → **التنزيل لا يبدأ أبداً** حتى يعيد المستخدم المحاولة. | **مرتفع** (وظيفي) | `moduleInstallApproved` يُحفظ ويُطبَّق عند `onModuleInstallRequired` |
+| 5 | `VideoPlayerScreen` | مغادرة الشاشة لا تُغلق `GoogleMediaEnhancementPlayerBridge`: يبقى مالك سطح العرض حياً وقد يستمر استهلاك إطارات على surface غير صالح في الخلفية | مرتفع (بطارية/تسريب) | `DisposableEffect` يغلق الجسر ويُرجع السطح |
+| 6 | `VideoPlayerScreen` | الدخول في PiP لا يوقف أي تحسين: نافذة صغيرة + GPU كامل | متوسط (بطارية) | عند `inPip` تُعطَّل مراحل GPU ويُغلق جسر Google AI |
+| 7 | `VideoEnhancementEffects.kt` | 312 سطراً من شيدرات قديمة غير مستخدمة (`SpatialNoiseReductionEffect` / `VideoDetailEnhancementEffect`) | منخفض (صيانة) | حُذف الملف بعد التأكد أنه بلا مراجع |
+| 8 | التشخيص | «وقت آخر تأكيد إطار (ms)» كان يعرض `SystemClock.uptimeMillis` كأنه طابع زمني (قيمة ضخمة بلا معنى) | منخفض | يُعرض الآن «منذ الإقلاع» بصيغة ساعات:دقائق:ثوانٍ |
+
+### ما تم التحقق منه ولم يحتج تعديلاً
+
+- `VideoEnhancementMetrics` كله ذرّي/`@Volatile`، والقراءة أثناء الرسم آمنة.
+- `AssOverlayManager` يرفض bind على looper خاطئ ويحافظ على آخر سلسلة ناجحة عند الرفض — سلوك صحيح ومقصود.
+- `GoogleMediaEnhancementSurfaceBackend` يستخدم `generation` + `closed` لمنع التسريبات عند إعادة الإنشاء، ويحرر الجلسة عند أي فشل.
+- مسار Google AI محدود عمداً (ملفات/`content://` فقط، بلا DRM، بلا دوران) ويتراجع تلقائياً إلى GPU الداخلي.
+- التفعيل يبقى يدوياً: لا شيء في الدورة الجديدة (PiP، مغادرة الشاشة، تغيير الفيديو، انتهاء القائمة) يشغّل التحسين من تلقاء نفسه.
