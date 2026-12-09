@@ -97,15 +97,6 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var localExoPlayer: ExoPlayer? = null
     private var assHandler: AssHandler? = null
-    /**
-     * Looper behind [assHandler]. The Media3 render pipeline is created on the
-     * ExoPlayer application looper, which is *not* necessarily the main looper
-     * (the ASS renderer factory may build its own). Recovery has to post back to
-     * exactly that looper: `AssOverlayManager.setAdditionalEffects` refuses to
-     * run anywhere else, and the previous main-looper post silently detached
-     * the effects on such builds.
-     */
-    private var assHandlerLooper: Looper? = null
     // ExoPlayer is application-looper confined; every enhancement toggle is read
     // and written on that same thread so a burst of dropped frames or a thermal
     // event cannot race a user command.
@@ -230,7 +221,7 @@ class PlaybackService : MediaSessionService() {
                 renderType = AssRenderType.EFFECTS_OPEN_GL,
                 dataSourceFactory = sharedPlaybackDataSourceFactory,
                 renderersFactory = renderersFactory,
-                assHandlerCallback = { handler -> assHandler = handler; assHandlerLooper = handler.looper }
+                assHandlerCallback = { handler -> assHandler = handler }
             )
 
         // CastPlayer wraps the existing ASS-capable ExoPlayer. MediaController,
@@ -382,7 +373,6 @@ class PlaybackService : MediaSessionService() {
         val finalSave = saveCurrentProgress() ?: lastProgressSaveJob
         assHandler?.release()
         assHandler = null
-        assHandlerLooper = null
         mediaSession?.run {
             activePlaybackDeletionBridge.detach(player)
             player.removeListener(progressListener)
@@ -1196,13 +1186,13 @@ class PlaybackService : MediaSessionService() {
     /**
      * The looper the player/renderer pipeline lives on.
      *
-     * Media3 objects must be touched from their application looper only. Falling
-     * back to the main looper is correct on every build where ExoPlayer was built
-     * on the main thread, and the ASS handler is the authoritative source when
-     * the render factory chose otherwise.
+     * Media3 objects must be touched from their application looper only, and
+     * `AssOverlayManager.setAdditionalEffects` hard-fails on any other thread.
+     * ExoPlayer reports that looper directly; the main-looper fallback only
+     * covers the moment after release.
      */
     private fun recoveryHandler(): Handler =
-        Handler(localExoPlayer?.applicationLooper ?: assHandlerLooper ?: Looper.getMainLooper())
+        Handler(localExoPlayer?.applicationLooper ?: Looper.getMainLooper())
 
     /**
      * Schedules the one-shot GPU recovery after an effect-pipeline failure.
