@@ -267,6 +267,15 @@ class PlayerViewModel @Inject constructor(
     private val _playerError = MutableStateFlow<String?>(null)
     val playerError: StateFlow<String?> = _playerError.asStateFlow()
 
+    /**
+     * The last message produced by the *playback* error listener.
+     *
+     * `_playerError` is shared with subtitle and kids-mode messages, which must
+     * survive a READY transition. Comparing against this field lets the recovery
+     * path clear only the playback banner it owns.
+     */
+    private var playbackFailureMessage: String? = null
+
     private val _onlineSubtitleResults = MutableStateFlow<List<OnlineSubtitle>>(emptyList())
     val onlineSubtitleResults: StateFlow<List<OnlineSubtitle>> = _onlineSubtitleResults.asStateFlow()
     private val _onlineSubtitleEpisodeGuide = MutableStateFlow<TvEpisodeGuide?>(null)
@@ -400,6 +409,10 @@ class PlayerViewModel @Inject constructor(
                     _isPlaying.value = connected.isPlaying
                     publishPlayerSnapshot(connected)
                     publishQueueNavigationAvailability(connected)
+                    // A reconnected session may be a brand-new service whose recovery
+                    // counter restarts at zero; compare against zero from now on.
+                    lastGpuRecoveryCount = 0
+                    _gpuRecoveryMessage.value = null
                     refreshVideoEffectState()
                     if (connected.isPlaying) startTicker()
                 } else {
@@ -431,7 +444,11 @@ class PlayerViewModel @Inject constructor(
                 // Once it reaches READY again the player is demonstrably alive, so
                 // the "could not play this video" banner from the original error
                 // is no longer true and must not outlive the recovery.
-                if (_playerError.value != null) _playerError.value = null
+                val stalePlaybackFailure = playbackFailureMessage
+                if (stalePlaybackFailure != null && _playerError.value == stalePlaybackFailure) {
+                    _playerError.value = null
+                }
+                playbackFailureMessage = null
                 refreshTracks()
                 refreshStats()
                 // Lanczos graph rebuilds call prepare(); pull the service's fresh
@@ -482,6 +499,7 @@ class PlayerViewModel @Inject constructor(
             // An error belongs to the item that produced it: carrying the banner
             // into the next episode made a healthy video look broken.
             _playerError.value = null
+            playbackFailureMessage = null
             _currentIndex.value = _controller.value?.currentMediaItemIndex ?: 0
             _queueSize.value = _controller.value?.mediaItemCount ?: 0
             refreshQueueNavigationAvailability()
@@ -533,8 +551,10 @@ class PlayerViewModel @Inject constructor(
                 LOG_TAG,
                 "Playback failed: code=${error.errorCodeName}, causes=${causeTypes.ifBlank { "none" }}"
             )
-            _playerError.value =
+            val playbackFailure =
                 "تعذّر تشغيل هذا الفيديو. قد تكون الصيغة أو وحدة فك الترميز غير متوافقة؛ حاول تشغيله مرة أخرى."
+            playbackFailureMessage = playbackFailure
+            _playerError.value = playbackFailure
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
