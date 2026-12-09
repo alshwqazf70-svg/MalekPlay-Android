@@ -411,6 +411,7 @@ fun VideoPlayerScreen(
         }
     }
 
+
     // -------------------------------------------------------------- ui state
     var chromeVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
@@ -751,6 +752,29 @@ fun VideoPlayerScreen(
     var showGoogleAiInstallDialog by remember { mutableStateOf(false) }
     var googleAiBridge by remember {
         mutableStateOf<GoogleMediaEnhancementPlayerBridge?>(null)
+    }
+    // The Google AI bridge owns the player's output Surface. Leaving the player
+    // must hand the SurfaceView surface back and stop the enhancement session,
+    // otherwise a background audio session could keep a hidden GPU pipeline
+    // alive (battery) and a re-entry would race two owners of the same surface.
+    // Hold the latest bridge in a state holder so disposing reads the live value
+    // instead of the one captured when this effect was first composed.
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { googleAiBridge?.close() }
+            googleAiBridge = null
+            googleAiEnabled = false
+        }
+    }
+
+    // Entering picture-in-picture is not a user request for GPU processing.
+    // Hand the shaders and the Google AI surface back so the small window runs
+    // on the zero-copy hardware path; the user can re-enable it explicitly.
+    LaunchedEffect(inPip) {
+        if (!inPip) return@LaunchedEffect
+        viewModel.setInternalGpuEnhancementEnabled(false)
+        runCatching { googleAiBridge?.close() }
+        googleAiBridge = null
     }
 
     LaunchedEffect(internalAiFallback) {
@@ -1613,7 +1637,21 @@ fun VideoPlayerScreen(
                         Text("نجاح رسم OpenGL: ${diagnostics.drawFrameSuccesses}")
                         Text("تأكيد Media3 لوصول أول إطار للمخرج: ${diagnostics.renderedFirstFrames}")
                         Text("نوع مخرج العرض: ${diagnostics.lastRenderedOutput}")
-                        Text("وقت آخر تأكيد إطار (ms): ${diagnostics.lastRenderedFirstFrameTimeMs}")
+                        // onRenderedFirstFrame reports an uptime millis value, not a
+                        // wall clock, so show it as "since boot" to avoid a nonsense
+                        // timestamp in diagnostics.
+                        Text(
+                            "وقت آخر تأكيد إطار (منذ الإقلاع): " +
+                                if (diagnostics.lastRenderedFirstFrameTimeMs < 0L) "—"
+                                else {
+                                    val seconds = diagnostics.lastRenderedFirstFrameTimeMs / 1000L
+                                    "${seconds / 3600}:${
+                                        ((seconds % 3600) / 60).toString().padStart(2, '0')
+                                    }:${
+                                        (seconds % 60).toString().padStart(2, '0')
+                                    }"
+                                }
+                        )
                         Text("آخر أبعاد مهيأة: ${diagnostics.configuredWidth}×${diagnostics.configuredHeight}")
                         Text("آخر مرحلة في المسار: ${diagnostics.pipelineStage}")
                         Text(stringResource(R.string.player_diag_renderer_frames, diagnostics.rendererFrames))

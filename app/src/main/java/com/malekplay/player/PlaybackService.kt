@@ -96,12 +96,15 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var localExoPlayer: ExoPlayer? = null
     private var assHandler: AssHandler? = null
-    private var videoUpscalingEnabled = false
-    private var videoNoiseReductionEnabled = false
-    private var videoVibranceEnabled = false
-    private var videoAiBoostEnabled = false
-    private var videoEnhancementBypassed = false
-    private var videoCustomTuning = false
+    // ExoPlayer is application-looper confined; every enhancement toggle is read
+    // and written on that same thread so a burst of dropped frames or a thermal
+    // event cannot race a user command.
+    @Volatile private var videoUpscalingEnabled = false
+    @Volatile private var videoNoiseReductionEnabled = false
+    @Volatile private var videoVibranceEnabled = false
+    @Volatile private var videoAiBoostEnabled = false
+    @Volatile private var videoEnhancementBypassed = false
+    @Volatile private var videoCustomTuning = false
     private var customDenoiseStrength = VideoEnhancementProfile.BALANCED.denoiseStrength
     private var customDetailStrength = VideoEnhancementProfile.BALANCED.detailStrength
     private var customContrastBoost = VideoEnhancementProfile.BALANCED.contrastBoost
@@ -127,7 +130,7 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var lastAverageProcessingOffsetUs = 0L
     @Volatile private var droppedVideoFramesTotal = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
-    private var performanceQualityCap: VideoEnhancementProfile? = null
+    @Volatile private var performanceQualityCap: VideoEnhancementProfile? = null
     private var thermalPowerManager: PowerManager? = null
     private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
     private var castMediaHttpServer: CastMediaHttpServer? = null
@@ -256,7 +259,9 @@ class PlaybackService : MediaSessionService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(PowerManager::class.java)?.let { powerManager ->
                 val listener = PowerManager.OnThermalStatusChangedListener {
-                    if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
+                    runOnPlayerLooper {
+                        if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
+                    }
                 }
                 thermalPowerManager = powerManager
                 thermalStatusListener = listener
@@ -598,7 +603,13 @@ class PlaybackService : MediaSessionService() {
                 if (currentCap == null || suggestedCap.ordinal < currentCap.ordinal) {
                     performanceQualityCap = suggestedCap
                     Log.w(TAG, "Video effects capped after dropped-frame burst: $droppedFrames")
-                    applyVideoEnhancements()
+                    // Analytics callbacks are not guaranteed to run on ExoPlayer's
+                    // application looper, and applyVideoEnhancements() mutates the
+                    // effect graph (AssOverlayManager requires that looper). Post
+                    // instead of calling it inline from the playback thread.
+                    runOnPlayerLooper {
+                        if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
+                    }
                 }
             }
         }
@@ -821,14 +832,14 @@ class PlaybackService : MediaSessionService() {
      * the frames are actually stretched onto.
      */
     private fun resolveEnhancementDisplaySize(): Pair<Int, Int> {
-        runCatching {
-            val windowManager = getSystemService(WindowManager::class.java) ?: return@runCatching
-            @Suppress("DEPRECATION")
-            val display = windowManager.defaultDisplay ?: return@runCatching
-            val metrics = android.util.DisplayMetrics()
-            @Suppress("DEPRECATION")
-            display.getRealMetrics(metrics)
-            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val display = getSystemService(WindowManager::class.java)?.defaultDisplay
+                    ?: return@runCatching
+                val metrics = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                display.getRealMetrics(metrics)
                 return metrics.widthPixels to metrics.heightPixels
             }
         }
@@ -852,6 +863,17 @@ class PlaybackService : MediaSessionService() {
             thermalStatus = thermalStatus,
             performanceCap = performanceQualityCap
         )
+    }
+
+    /** Runs [block] on ExoPlayer's application looper, inline when already there. */
+    private fun runOnPlayerLooper(block: () -> Unit) {
+        val player = localExoPlayer
+        val looper = player?.applicationLooper
+        if (looper == null) {
+            block()
+            return
+        }
+        if (Looper.myLooper() == looper) block() else Handler(looper).post(Runnable { block() })
     }
 
     private fun hasAnyVideoEnhancementEnabled(): Boolean =
