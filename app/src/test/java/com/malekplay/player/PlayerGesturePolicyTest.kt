@@ -76,8 +76,9 @@ class PlayerGesturePolicyTest {
                 durationMs = 60_000L
             )
         )
+        // 5s - 1s = 4s: a small rewind is applied exactly, not rounded away.
         assertEquals(
-            5_000L,
+            4_000L,
             PlayerGesturePolicy.clampSeekPreview(
                 positionMs = 5_000L,
                 pendingDeltaMs = -1_000L,
