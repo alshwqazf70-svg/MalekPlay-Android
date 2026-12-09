@@ -8,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /**
  * Home shelf decisions.
@@ -17,6 +19,7 @@ import org.junit.Test
  * "recently added" rail, and an "empty library" card shown over a populated
  * library while Room was still emitting.
  */
+@RunWith(RobolectricTestRunner::class)
 class HomeShelfPolicyTest {
 
     private fun item(
