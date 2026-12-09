@@ -94,16 +94,33 @@ class HomeShelfPolicyTest {
     }
 
     @Test fun aOneVideoLibraryEmptiesTheRailAfterHeroDedup() {
-        // The rail must become empty rather than show the hero a second time;
-        // the caller then renders the "no more recent videos" state.
+        // The rail must become empty rather than show the hero a second time.
         val videos = listOf(item("only"))
 
         val rail = HomeShelfPolicy.recentItems(videos, heroId = "only")
 
         assertTrue(rail.isEmpty())
+    }
+
+    @Test fun aOneVideoLibraryDoesNotClaimThereAreNoVideos() {
+        // Regression: the rail is empty only because the single poster went to
+        // the hero. Saying "no recent videos" while that poster is on screen
+        // right above the card was simply wrong.
+        val only = item("only")
+        val shelf = HomeShelfPolicy.buildShelf(
+            continueWatching = emptyList(),
+            videos = listOf(only),
+            audioRows = 0,
+            videoCount = 1,
+            audioCount = 0,
+            libraryIsEmpty = false
+        )
+
+        assertEquals("only", shelf.heroItem?.media?.id)
+        assertTrue(shelf.recentItems.isEmpty())
         assertEquals(
-            HomeShelfPolicy.RecentEmptyState.EMPTY_VIDEOS,
-            HomeShelfPolicy.recentEmptyState(rail, libraryIsEmpty = false)
+            HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY_HAS_VIDEO,
+            shelf.recentEmptyState
         )
     }
 
@@ -126,6 +143,7 @@ class HomeShelfPolicyTest {
             HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY,
             HomeShelfPolicy.recentEmptyState(emptyList(), libraryIsEmpty = true)
         )
+        // No videos, but the library is not empty: an audio-only library.
         assertEquals(
             HomeShelfPolicy.RecentEmptyState.EMPTY_VIDEOS,
             HomeShelfPolicy.recentEmptyState(emptyList(), libraryIsEmpty = false)
@@ -133,6 +151,24 @@ class HomeShelfPolicyTest {
         assertEquals(
             HomeShelfPolicy.RecentEmptyState.NONE,
             HomeShelfPolicy.recentEmptyState(listOf(item("x")), libraryIsEmpty = false)
+        )
+        // The hero carries the only video: neither "empty" message is true.
+        assertEquals(
+            HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY_HAS_VIDEO,
+            HomeShelfPolicy.recentEmptyState(
+                emptyList(),
+                libraryIsEmpty = false,
+                heroIsVideoInLibrary = true
+            )
+        )
+        // An empty library outranks the hero note: there is nothing at all.
+        assertEquals(
+            HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY,
+            HomeShelfPolicy.recentEmptyState(
+                emptyList(),
+                libraryIsEmpty = true,
+                heroIsVideoInLibrary = true
+            )
         )
     }
 

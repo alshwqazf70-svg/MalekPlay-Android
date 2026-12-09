@@ -1,5 +1,6 @@
 package com.malekplay.player
 
+import androidx.annotation.StringRes
 import android.app.ActivityManager
 import android.app.PendingIntent
 import android.os.Bundle
@@ -96,6 +97,15 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var localExoPlayer: ExoPlayer? = null
     private var assHandler: AssHandler? = null
+    /**
+     * Looper behind [assHandler]. The Media3 render pipeline is created on the
+     * ExoPlayer application looper, which is *not* necessarily the main looper
+     * (the ASS renderer factory may build its own). Recovery has to post back to
+     * exactly that looper: `AssOverlayManager.setAdditionalEffects` refuses to
+     * run anywhere else, and the previous main-looper post silently detached
+     * the effects on such builds.
+     */
+    private var assHandlerLooper: Looper? = null
     // ExoPlayer is application-looper confined; every enhancement toggle is read
     // and written on that same thread so a burst of dropped frames or a thermal
     // event cannot race a user command.
@@ -220,7 +230,7 @@ class PlaybackService : MediaSessionService() {
                 renderType = AssRenderType.EFFECTS_OPEN_GL,
                 dataSourceFactory = sharedPlaybackDataSourceFactory,
                 renderersFactory = renderersFactory,
-                assHandlerCallback = { handler -> assHandler = handler }
+                assHandlerCallback = { handler -> assHandler = handler; assHandlerLooper = handler.looper }
             )
 
         // CastPlayer wraps the existing ASS-capable ExoPlayer. MediaController,
@@ -261,8 +271,9 @@ class PlaybackService : MediaSessionService() {
                     Log.e(TAG, "Media3 video frame processing failed", error)
                     // Recording the failure was not enough: the renderer keeps the
                     // error, so the viewer was left on a dead picture until they
-                    // backed out. Recover on the next main-loop turn.
-                    scheduleGpuFailureRecovery(error.errorCode)
+                    // backed out. Stop dead on the *player* looper (delay 0 simply
+                    // queues it after the current dispatch) and then recover.
+                    runOnPlayerLooper { scheduleGpuFailureRecovery(error.errorCode) }
                 }
             }
         })
@@ -366,11 +377,12 @@ class PlaybackService : MediaSessionService() {
         }
         thermalStatusListener = null
         thermalPowerManager = null
-        gpuRecoveryRunnable?.let { pending -> Handler(Looper.getMainLooper()).removeCallbacks(pending) }
+        gpuRecoveryRunnable?.let { pending -> recoveryHandler().removeCallbacks(pending) }
         gpuRecoveryRunnable = null
         val finalSave = saveCurrentProgress() ?: lastProgressSaveJob
         assHandler?.release()
         assHandler = null
+        assHandlerLooper = null
         mediaSession?.run {
             activePlaybackDeletionBridge.detach(player)
             player.removeListener(progressListener)
@@ -1182,6 +1194,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
+     * The looper the player/renderer pipeline lives on.
+     *
+     * Media3 objects must be touched from their application looper only. Falling
+     * back to the main looper is correct on every build where ExoPlayer was built
+     * on the main thread, and the ASS handler is the authoritative source when
+     * the render factory chose otherwise.
+     */
+    private fun recoveryHandler(): Handler =
+        Handler(localExoPlayer?.applicationLooper ?: assHandlerLooper ?: Looper.getMainLooper())
+
+    /**
      * Schedules the one-shot GPU recovery after an effect-pipeline failure.
      *
      * Runs outside the listener callback because it stops/prepares the player,
@@ -1191,9 +1214,7 @@ class PlaybackService : MediaSessionService() {
         val player = localExoPlayer ?: return
         val mediaId = player.currentMediaItem?.mediaId
         if (mediaId == null) {
-            // Nothing to resume; leave the plain error to the UI.
-            gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = false)
-            gpuRecoveryCount += 1
+            // Nothing to resume; the ordinary error banner explains the failure.
             return
         }
         val alreadyRetried = gpuRecoveryRetriedMediaId == mediaId
@@ -1207,15 +1228,32 @@ class PlaybackService : MediaSessionService() {
                 alreadyRetriedForThisItem = alreadyRetried
             )
         ) {
-            gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = false)
-            gpuRecoveryCount += 1
+            // Retrying here would loop prepare/fail forever. If effects were
+            // active and this item already burned its retry, say so once; when no
+            // GPU chain was attached the failure is unrelated to enhancement and
+            // the normal playback error is the honest message.
+            if (gpuPipelineActive) publishGpuRecoveryMessage(GpuFailureRecoveryPolicy.userMessageRes(false))
+            else Log.i(TAG, "Playback error is not a GPU-pipeline failure; leaving it to the UI")
             return
         }
         gpuRecoveryRetriedMediaId = mediaId
-        gpuRecoveryRunnable?.let { pending -> Handler(Looper.getMainLooper()).removeCallbacks(pending) }
+        val handler = recoveryHandler()
+        gpuRecoveryRunnable?.let { pending -> handler.removeCallbacks(pending) }
         val runnable = Runnable { recoverFromGpuFailure(mediaId) }
         gpuRecoveryRunnable = runnable
-        Handler(Looper.getMainLooper()).post(runnable)
+        handler.post(runnable)
+    }
+
+    /**
+     * Publishes a localised recovery explanation and bumps the one-shot counter.
+     *
+     * The counter is what the UI watches: it re-reads the effect-state bundle on
+     * every READY transition and on each diagnostics poll, so the explanation is
+     * delivered even though a MediaSession cannot push a bundle on its own.
+     */
+    private fun publishGpuRecoveryMessage(@StringRes messageRes: Int) {
+        gpuRecoveryMessage = runCatching { getString(messageRes) }.getOrNull()
+        gpuRecoveryCount += 1
     }
 
     /**
@@ -1249,16 +1287,19 @@ class PlaybackService : MediaSessionService() {
             Log.w(TAG, "GPU effects could not be detached cleanly; continuing with a plain resume")
         }
         videoEffectsBridgeAttached = false
+        // Save the position *before* prepare(): a failed prepare must not leave the
+        // progress table pointing at the start of the item.
+        val positionForRestart = positionMs
+        val requestResume = resumePlaying
         val recovered = runCatching {
             player.prepare()
             val hasItem = player.mediaItemCount > 0 && player.currentMediaItemIndex >= 0
-            if (hasItem) player.seekTo(player.currentMediaItemIndex, positionMs)
-            player.playWhenReady = resumePlaying
+            if (hasItem) player.seekTo(player.currentMediaItemIndex, positionForRestart)
+            player.playWhenReady = requestResume
             true
         }.onFailure { error -> Log.e(TAG, "GPU failure recovery could not resume playback", error) }
             .getOrDefault(false)
-        gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = recovered)
-        gpuRecoveryCount += 1
+        publishGpuRecoveryMessage(GpuFailureRecoveryPolicy.userMessageRes(recovered))
         Log.i(
             TAG,
             "GPU failure recovery attempted; recovered=" + recovered +

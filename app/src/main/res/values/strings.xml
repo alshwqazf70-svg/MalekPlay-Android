@@ -816,4 +816,14 @@
     <string name="subtitle_error_file_too_large">The subtitle file exceeds the allowed size limit</string>
     <string name="subtitle_error_preview_failed">Could not preview this subtitle file</string>
 
+
+    <string name="home_recent_only_hero_title">That is everything for now</string>
+    <string name="home_recent_only_hero_body">Your only video is already featured above. Import more files to fill this row.</string>
+    <!-- Player queue navigation and GPU recovery explanations -->
+    <string name="player_gpu_recovery_success">Video enhancement was switched off automatically because the graphics processor could not run it, and playback resumed from the same position. You can turn it back on from the video enhancement panel.</string>
+    <string name="player_gpu_recovery_failed">This video could not continue after video enhancement was switched off. Try a different format, or leave enhancement off for this video.</string>
+    <string name="player_queue_not_ready">The player is not ready to move to another video yet.</string>
+    <string name="player_queue_empty">There is no video in the current queue.</string>
+    <string name="player_queue_no_next">This is the last video in the queue. Add more videos or turn on repeat to keep watching.</string>
+    <string name="player_queue_no_previous">This is the first video in the queue.</string>
 </resources>

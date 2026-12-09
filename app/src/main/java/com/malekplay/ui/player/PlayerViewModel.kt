@@ -427,6 +427,11 @@ class PlayerViewModel @Inject constructor(
         override fun onPlaybackStateChanged(playbackState: Int) {
             _isBuffering.value = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_READY) {
+                // A service-side GPU recovery resumes by re-preparing the item.
+                // Once it reaches READY again the player is demonstrably alive, so
+                // the "could not play this video" banner from the original error
+                // is no longer true and must not outlive the recovery.
+                if (_playerError.value != null) _playerError.value = null
                 refreshTracks()
                 refreshStats()
                 // Lanczos graph rebuilds call prepare(); pull the service's fresh
@@ -474,6 +479,9 @@ class PlayerViewModel @Inject constructor(
             }
             currentMediaId = nextMediaId
             _currentItemId.value = nextMediaId
+            // An error belongs to the item that produced it: carrying the banner
+            // into the next episode made a healthy video look broken.
+            _playerError.value = null
             _currentIndex.value = _controller.value?.currentMediaItemIndex ?: 0
             _queueSize.value = _controller.value?.mediaItemCount ?: 0
             refreshQueueNavigationAvailability()
@@ -1365,10 +1373,14 @@ class PlayerViewModel @Inject constructor(
      * repeat-one is active. Both made the buttons look broken, so navigation is
      * done with the explicit media-item calls and every rejected request gets
      * an explanation instead of an enabled no-op.
+     *
+     * The explanations are resources, not Kotlin literals: the app ships an
+     * Arabic and an English locale, and a hard-coded Arabic sentence would have
+     * been shown verbatim to English users.
      */
     private fun moveToAdjacentItem(forward: Boolean) {
         val player = _controller.value ?: run {
-            _queueNavigationMessage.value = QUEUE_NAVIGATION_NOT_READY
+            _queueNavigationMessage.value = app.getString(com.malekplay.R.string.player_queue_not_ready)
             return
         }
         val itemCount = player.mediaItemCount
@@ -1397,13 +1409,13 @@ class PlayerViewModel @Inject constructor(
                 publishQueueNavigationAvailability(player)
             }
             PlayerQueueNavigationPolicy.Status.UNAVAILABLE_EMPTY ->
-                _queueNavigationMessage.value = QUEUE_NAVIGATION_EMPTY
+                _queueNavigationMessage.value = app.getString(com.malekplay.R.string.player_queue_empty)
             PlayerQueueNavigationPolicy.Status.UNAVAILABLE_NO_NEXT ->
-                _queueNavigationMessage.value = QUEUE_NAVIGATION_NO_NEXT
+                _queueNavigationMessage.value = app.getString(com.malekplay.R.string.player_queue_no_next)
             PlayerQueueNavigationPolicy.Status.UNAVAILABLE_NO_PREVIOUS ->
-                _queueNavigationMessage.value = QUEUE_NAVIGATION_NO_PREVIOUS
+                _queueNavigationMessage.value = app.getString(com.malekplay.R.string.player_queue_no_previous)
             PlayerQueueNavigationPolicy.Status.UNAVAILABLE_COMMAND ->
-                _queueNavigationMessage.value = QUEUE_NAVIGATION_NOT_READY
+                _queueNavigationMessage.value = app.getString(com.malekplay.R.string.player_queue_not_ready)
         }
     }
 
@@ -2612,13 +2624,6 @@ class PlayerViewModel @Inject constructor(
         const val DLNA_FAILURES_BEFORE_DISCONNECT = 2
         const val DLNA_STOP_TIMEOUT_MS = 10_000L
 
-        // Plain explanations for a next/previous request that cannot be honoured.
-        // Silence was the reported bug, so every rejected tap says why.
-        const val QUEUE_NAVIGATION_NOT_READY = "المشغل غير جاهز بعد للانتقال إلى فيديو آخر."
-        const val QUEUE_NAVIGATION_EMPTY = "لا يوجد فيديو في قائمة التشغيل الحالية."
-        const val QUEUE_NAVIGATION_NO_NEXT =
-            "هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة."
-        const val QUEUE_NAVIGATION_NO_PREVIOUS = "هذا أول فيديو في القائمة."
     }
 }
 

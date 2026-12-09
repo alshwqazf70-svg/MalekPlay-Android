@@ -1,6 +1,7 @@
 package com.malekplay.ui.home
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -222,13 +223,18 @@ fun HomeScreen(
     // firstOrNull/take calls that could disagree with each other.
     // One cohesive derivation keeps the rails, the hero and the counters from
     // drifting apart: they are all computed from the same inputs in one place.
-    val shelf = remember(continueWatching, videos, audio, stats, libraryIsEmpty, dataSettled) {
+    // Keyed on the counters that are actually read, not on the whole stats
+    // object: stats is a data class that will equal-compare on every library
+    // change, and keying on it rebuilt the shelf for fields it never used.
+    val videoCount = stats.videoCount
+    val audioCountStat = stats.audioCount
+    val shelf = remember(continueWatching, videos, audio, videoCount, audioCountStat, libraryIsEmpty, dataSettled) {
         HomeShelfPolicy.buildShelf(
             continueWatching = continueWatching,
             videos = videos,
             audioRows = audio.size,
-            videoCount = stats.videoCount,
-            audioCount = stats.audioCount,
+            videoCount = videoCount,
+            audioCount = audioCountStat,
             libraryIsEmpty = libraryIsEmpty,
             dataSettled = dataSettled
         )
@@ -381,10 +387,6 @@ fun HomeScreen(
                 )
             }
             when (recentEmptyState) {
-                HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY ->
-                    item(key = "empty-library") { EmptyLibrary(onOpenLibrary) }
-                HomeShelfPolicy.RecentEmptyState.EMPTY_VIDEOS ->
-                    item(key = "empty-videos") { EmptyVideos() }
                 HomeShelfPolicy.RecentEmptyState.NONE ->
                     item(key = "recent-rail") {
                         MediaRail(
@@ -394,6 +396,18 @@ fun HomeScreen(
                             portrait = true
                         )
                     }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY ->
+                    item(key = "empty-library") { EmptyLibrary(onOpenLibrary) }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_LIBRARY_HAS_VIDEO ->
+                    item(key = "empty-recent-single-video") {
+                        EmptyRailNote(
+                            icon = Icons.Filled.Movie,
+                            titleRes = R.string.home_recent_only_hero_title,
+                            bodyRes = R.string.home_recent_only_hero_body
+                        )
+                    }
+                HomeShelfPolicy.RecentEmptyState.EMPTY_VIDEOS ->
+                    item(key = "empty-videos") { EmptyVideos() }
             }
 
             if (showAudioSection) {
@@ -1007,6 +1021,50 @@ private fun NeonProgress(
                         colors = listOf(deepStop, primary, secondary)
                     )
                 )
+        )
+    }
+}
+
+/**
+ * A neutral note for an empty rail whose reason is "there is nothing else to
+ * show", as opposed to an empty library.
+ */
+@Composable
+private fun EmptyRailNote(
+    icon: ImageVector,
+    @StringRes titleRes: Int,
+    @StringRes bodyRes: Int
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(rememberGlassBrush())
+            .border(1.dp, rememberGlassBorder(), shape)
+            .padding(horizontal = 22.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(26.dp)
+        )
+        Text(
+            text = stringResource(titleRes),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = stringResource(bodyRes),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center
         )
     }
 }

@@ -1,5 +1,8 @@
 package com.malekplay.player
 
+import androidx.annotation.StringRes
+import com.malekplay.R
+
 /**
  * Guard-rail for the GPU (video frame processor) failure path.
  *
@@ -63,15 +66,15 @@ internal object GpuFailureRecoveryPolicy {
     const val REWIND_BEFORE_RETRY_MS = 750L
 
     /**
-     * User-facing explanation. Never include codec/renderer internals or file
-     * paths: the viewer only needs to know playback continued without the GPU
-     * effect and that they can switch it back on.
+     * User-facing explanation, as a string resource so it follows the app locale.
+     * Never include codec/renderer internals or file paths: the viewer only needs
+     * to know playback continued without the GPU effect and that they can switch
+     * it back on. (A Kotlin literal here would have shown Arabic to every user.)
      */
-    fun userMessage(playbackRecovered: Boolean): String = if (playbackRecovered) {
-        "تعذّر تشغيل تحسين الصورة بالمعالج الرسومي، فأُوقف تلقائياً واستُكمل الفيديو من نفس الموضع. " +
-            "يمكنك إعادة تشغيل التحسين من لوحة تحسين الفيديو."
+    @StringRes
+    fun userMessageRes(playbackRecovered: Boolean): Int = if (playbackRecovered) {
+        R.string.player_gpu_recovery_success
     } else {
-        "تعذّر تشغيل هذا الفيديو بعد إيقاف تحسين الصورة بالمعالج الرسومي. " +
-            "جرّب صيغة أخرى أو أوقف التحسين لهذا الفيديو."
+        R.string.player_gpu_recovery_failed
     }
 }

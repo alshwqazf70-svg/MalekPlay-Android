@@ -1,9 +1,13 @@
 package com.malekplay.player
 
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /**
  * GPU (video frame processor) failure recovery guards.
@@ -13,6 +17,9 @@ import org.junit.Test
  * tests pin the safety rails around the new one-shot recovery so it can never
  * turn into a prepare/fail loop or a battery drain.
  */
+// Robolectric is required by the localisation test: it resolves the string
+// resources of both shipped locales instead of trusting the Kotlin source.
+@RunWith(RobolectricTestRunner::class)
 class GpuFailureRecoveryPolicyTest {
 
     @Test fun recognisesOnlyGpuPipelineErrors() {
@@ -84,15 +91,36 @@ class GpuFailureRecoveryPolicyTest {
         )
     }
 
-    @Test fun recoveryMessageNeverLeaksInternals() {
-        val recovered = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = true)
-        val failed = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = false)
+    @Test fun eachOutcomeMapsToItsOwnLocalisedResource() {
+        // The explanation must come from resources so it follows the app locale
+        // (a Kotlin literal showed Arabic to English users as well).
+        assertNotEquals(
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = true),
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = false)
+        )
+        assertEquals(
+            com.malekplay.R.string.player_gpu_recovery_success,
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = true)
+        )
+        assertEquals(
+            com.malekplay.R.string.player_gpu_recovery_failed,
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = false)
+        )
+    }
 
-        assertTrue(recovered.isNotBlank())
-        assertTrue(failed.isNotBlank())
-        assertFalse(recovered.contains("7000"))
-        assertFalse(recovered.contains("MediaCodec"))
-        assertFalse(recovered.contains("content://"))
-        assertFalse(failed.contains("content://"))
+    @Test fun bothExplanationsExistInEveryDeclaredLocale() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        listOf(
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = true),
+            GpuFailureRecoveryPolicy.userMessageRes(playbackRecovered = false)
+        ).forEach { resId ->
+            val text = context.getString(resId)
+            assertTrue("resource $resId is blank", text.isNotBlank())
+            // No renderer internals, error codes or private paths in user copy.
+            assertFalse(text.contains("7000"))
+            assertFalse(text.contains("MediaCodec"))
+            assertFalse(text.contains("content://"))
+            assertFalse(text.contains("/storage/"))
+        }
     }
 }

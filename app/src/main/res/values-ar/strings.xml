@@ -820,4 +820,14 @@
     <string name="subtitle_error_file_too_large">حجم ملف الترجمة يتجاوز الحد المسموح</string>
     <string name="subtitle_error_preview_failed">تعذرت معاينة ملف الترجمة هذا</string>
 
+
+    <string name="home_recent_only_hero_title">هذا كل ما لديك الآن</string>
+    <string name="home_recent_only_hero_body">فيديوك الوحيد معروض في الأعلى. أضف ملفات أخرى لتمتلئ هذه القائمة.</string>
+    <!-- Player queue navigation and GPU recovery explanations -->
+    <string name="player_gpu_recovery_success">تعذّر تشغيل تحسين الصورة بالمعالج الرسومي، فأُوقف تلقائياً واستُكمل الفيديو من نفس الموضع. يمكنك إعادة تشغيل التحسين من لوحة تحسين الفيديو.</string>
+    <string name="player_gpu_recovery_failed">تعذّر تشغيل هذا الفيديو بعد إيقاف تحسين الصورة بالمعالج الرسومي. جرّب صيغة أخرى أو أوقف التحسين لهذا الفيديو.</string>
+    <string name="player_queue_not_ready">المشغل غير جاهز بعد للانتقال إلى فيديو آخر.</string>
+    <string name="player_queue_empty">لا يوجد فيديو في قائمة التشغيل الحالية.</string>
+    <string name="player_queue_no_next">هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة.</string>
+    <string name="player_queue_no_previous">هذا أول فيديو في القائمة.</string>
 </resources>

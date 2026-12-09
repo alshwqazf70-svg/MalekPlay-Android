@@ -68,15 +68,37 @@ internal object HomeShelfPolicy {
      * @param railItems what [recentItems] returned.
      * @param libraryIsEmpty taken from the same snapshot as the rails, so the
      *   message can never claim an empty library while rows exist.
+     * @param heroIsVideoInLibrary true when the hero is itself a library video.
+     *   A one-video library hands its only poster to the hero and leaves the rail
+     *   empty; saying "no recent videos" *next to a visible video poster* was a
+     *   second, quieter version of the same lie.
      */
-    fun recentEmptyState(railItems: List<LibraryItem>, libraryIsEmpty: Boolean): RecentEmptyState =
-        when {
-            railItems.isNotEmpty() -> RecentEmptyState.NONE
-            libraryIsEmpty -> RecentEmptyState.EMPTY_LIBRARY
-            else -> RecentEmptyState.EMPTY_VIDEOS
-        }
+    fun recentEmptyState(
+        railItems: List<LibraryItem>,
+        libraryIsEmpty: Boolean,
+        heroIsVideoInLibrary: Boolean = false
+    ): RecentEmptyState = when {
+        railItems.isNotEmpty() -> RecentEmptyState.NONE
+        libraryIsEmpty -> RecentEmptyState.EMPTY_LIBRARY
+        heroIsVideoInLibrary -> RecentEmptyState.EMPTY_LIBRARY_HAS_VIDEO
+        else -> RecentEmptyState.EMPTY_VIDEOS
+    }
 
-    enum class RecentEmptyState { NONE, EMPTY_LIBRARY, EMPTY_VIDEOS }
+    enum class RecentEmptyState {
+        NONE,
+
+        /** Nothing at all in the library: offer the import action. */
+        EMPTY_LIBRARY,
+
+        /**
+         * Videos exist but the only one is already in the hero. Neither "empty
+         * library" nor "no recent videos" is true here, so the copy changes.
+         */
+        EMPTY_LIBRARY_HAS_VIDEO,
+
+        /** Media exists but no videos at all (audio-only library). */
+        EMPTY_VIDEOS
+    }
 
     /** Everything the home screen needs, derived once from one set of inputs. */
     data class Shelf(
@@ -107,10 +129,13 @@ internal object HomeShelfPolicy {
     ): Shelf {
         val hero = heroItem(continueWatching, videos)
         val recent = recentItems(videos, hero?.media?.id)
+        // The hero counts as library content only when it is one of the library
+        // videos we were handed, not when it came from "continue watching".
+        val heroIsVideoInLibrary = hero != null && videos.any { it.media.id == hero.media.id }
         val emptyState = if (!dataSettled && recent.isEmpty()) {
             RecentEmptyState.NONE
         } else {
-            recentEmptyState(recent, libraryIsEmpty)
+            recentEmptyState(recent, libraryIsEmpty, heroIsVideoInLibrary)
         }
         return Shelf(
             heroItem = hero,
