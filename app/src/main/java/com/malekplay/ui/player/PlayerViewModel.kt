@@ -46,6 +46,7 @@ import com.malekplay.player.cast.WebCastRemoteCommand
 import com.malekplay.player.PlaybackVideoEffects
 import com.malekplay.player.effects.VideoEnhancementProfile
 import com.malekplay.player.PlaybackValuePolicy
+import com.malekplay.player.PlayerQueueNavigationPolicy
 import com.malekplay.player.mediaItemFromUri
 import com.malekplay.player.audio.AudioEffectsController
 import com.malekplay.player.toMedia3Item
@@ -199,6 +200,25 @@ class PlayerViewModel @Inject constructor(
     private val _currentIndex = MutableStateFlow(0)
     val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
 
+    /**
+     * Honest next/previous availability.
+     *
+     * These are read from the live player instead of being derived in the UI
+     * from the domain queue: `_queue` is empty for single-file and cast
+     * playback while the player can still hold several media items, and it is
+     * stale after a transition. Deriving the buttons from the same facts the
+     * action uses is what stops an enabled button from doing nothing.
+     */
+    private val _canSeekToNextItem = MutableStateFlow(false)
+    val canSeekToNextItem: StateFlow<Boolean> = _canSeekToNextItem.asStateFlow()
+
+    private val _canSeekToPreviousItem = MutableStateFlow(false)
+    val canSeekToPreviousItem: StateFlow<Boolean> = _canSeekToPreviousItem.asStateFlow()
+
+    /** One-shot user explanation when a next/previous tap cannot be honoured. */
+    private val _queueNavigationMessage = MutableStateFlow<String?>(null)
+    val queueNavigationMessage: StateFlow<String?> = _queueNavigationMessage.asStateFlow()
+
     private val _queueSize = MutableStateFlow(0)
     val queueSize: StateFlow<Int> = _queueSize.asStateFlow()
 
@@ -233,6 +253,12 @@ class PlayerViewModel @Inject constructor(
     private val _videoDowngradeReason = MutableStateFlow<String?>(null)
     val videoDowngradeReason: StateFlow<String?> = _videoDowngradeReason.asStateFlow()
     private val _videoUpscalingError = MutableStateFlow<String?>(null)
+    // GPU-pipeline recovery report from PlaybackService. Exposed as one-shot
+    // text so the player can tell the viewer that playback continued without the
+    // shader chain instead of leaving them on a frozen picture.
+    private val _gpuRecoveryMessage = MutableStateFlow<String?>(null)
+    val gpuRecoveryMessage: StateFlow<String?> = _gpuRecoveryMessage.asStateFlow()
+    private var lastGpuRecoveryCount = 0
     private val _videoEnhancementDiagnostics = MutableStateFlow(VideoEnhancementDiagnostics())
     val videoEnhancementDiagnostics: StateFlow<VideoEnhancementDiagnostics> = _videoEnhancementDiagnostics.asStateFlow()
     val videoUpscalingError: StateFlow<String?> = _videoUpscalingError.asStateFlow()
@@ -337,8 +363,8 @@ class PlayerViewModel @Inject constructor(
                     WebCastRemoteCommand.Play -> player.play()
                     WebCastRemoteCommand.Pause -> player.pause()
                     is WebCastRemoteCommand.Seek -> player.seekTo(command.positionMs.coerceAtLeast(0L))
-                    WebCastRemoteCommand.Next -> player.seekToNext()
-                    WebCastRemoteCommand.Previous -> player.seekToPrevious()
+                    WebCastRemoteCommand.Next -> seekToNext()
+                    WebCastRemoteCommand.Previous -> seekToPrevious()
                     is WebCastRemoteCommand.SelectIndex -> {
                         if (command.index in 0 until player.mediaItemCount) {
                             player.seekTo(command.index, 0L)
@@ -373,6 +399,7 @@ class PlayerViewModel @Inject constructor(
                     _connectionError.value = false
                     _isPlaying.value = connected.isPlaying
                     publishPlayerSnapshot(connected)
+                    publishQueueNavigationAvailability(connected)
                     refreshVideoEffectState()
                     if (connected.isPlaying) startTicker()
                 } else {
@@ -408,6 +435,15 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
+        /**
+         * Queue shape changes (playlist replaced, item replaced for a subtitle,
+         * cast session switch) move the boundary of "next"/"previous". Refresh
+         * the honest button state instead of letting it go stale.
+         */
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            refreshQueueNavigationAvailability()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -440,6 +476,7 @@ class PlayerViewModel @Inject constructor(
             _currentItemId.value = nextMediaId
             _currentIndex.value = _controller.value?.currentMediaItemIndex ?: 0
             _queueSize.value = _controller.value?.mediaItemCount ?: 0
+            refreshQueueNavigationAvailability()
             refreshVideoEffectState()
             if (WebCastRegistry.state.value.running) syncWebCastQueue()
             // Favourite state is already observed as a single StateFlow above;
@@ -586,6 +623,12 @@ class PlayerViewModel @Inject constructor(
                     state.getString(PlaybackVideoEffects.KEY_STATE_EFFECTIVE_PROFILE)
                 )
                 val downgradeReason = state.getString(PlaybackVideoEffects.KEY_STATE_DOWNGRADE_REASON)
+                val gpuRecoveryCount = state.getInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT, 0)
+                if (gpuRecoveryCount > lastGpuRecoveryCount) {
+                    lastGpuRecoveryCount = gpuRecoveryCount
+                    _gpuRecoveryMessage.value =
+                        state.getString(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_MESSAGE)
+                }
                 _videoUpscalingEnabled.value = upscaling
                 _videoNoiseReductionEnabled.value = denoise
                 _videoVibranceEnabled.value = vibrance
@@ -805,6 +848,10 @@ class PlayerViewModel @Inject constructor(
 
     fun clearVideoUpscalingError() {
         _videoUpscalingError.value = null
+    }
+
+    fun clearGpuRecoveryMessage() {
+        _gpuRecoveryMessage.value = null
     }
 
     // ------------------------------------------------------------ playback
@@ -1305,8 +1352,91 @@ class PlayerViewModel @Inject constructor(
         seekTo(PlaybackValuePolicy.addSeekDelta(player.currentPosition, deltaMs))
     }
 
-    fun seekToNext() = _controller.value?.seekToNext()
-    fun seekToPrevious() = _controller.value?.seekToPrevious()
+    fun seekToNext() = moveToAdjacentItem(forward = true)
+
+    fun seekToPrevious() = moveToAdjacentItem(forward = false)
+
+    /**
+     * Moves to the adjacent media item, deliberately.
+     *
+     * `Player.seekToPrevious()` is not "previous video": Media3 restarts the
+     * current item when the position is past `maxSeekToPreviousPosition`, and
+     * `seekToNext()` silently does nothing at the end of the queue or while
+     * repeat-one is active. Both made the buttons look broken, so navigation is
+     * done with the explicit media-item calls and every rejected request gets
+     * an explanation instead of an enabled no-op.
+     */
+    private fun moveToAdjacentItem(forward: Boolean) {
+        val player = _controller.value ?: run {
+            _queueNavigationMessage.value = QUEUE_NAVIGATION_NOT_READY
+            return
+        }
+        val itemCount = player.mediaItemCount
+        val commandAvailable = if (forward) {
+            player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        } else {
+            player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        }
+        val status = if (forward) {
+            PlayerQueueNavigationPolicy.decideNext(
+                itemCount = itemCount,
+                hasNextMediaItem = player.hasNextMediaItem(),
+                canSeekToNextMediaItem = commandAvailable
+            )
+        } else {
+            PlayerQueueNavigationPolicy.decidePrevious(
+                itemCount = itemCount,
+                hasPreviousMediaItem = player.hasPreviousMediaItem(),
+                canSeekToPreviousMediaItem = commandAvailable
+            )
+        }
+        when (status) {
+            PlayerQueueNavigationPolicy.Status.MOVE -> {
+                _queueNavigationMessage.value = null
+                if (forward) player.seekToNextMediaItem() else player.seekToPreviousMediaItem()
+                publishQueueNavigationAvailability(player)
+            }
+            PlayerQueueNavigationPolicy.Status.UNAVAILABLE_EMPTY ->
+                _queueNavigationMessage.value = QUEUE_NAVIGATION_EMPTY
+            PlayerQueueNavigationPolicy.Status.UNAVAILABLE_NO_NEXT ->
+                _queueNavigationMessage.value = QUEUE_NAVIGATION_NO_NEXT
+            PlayerQueueNavigationPolicy.Status.UNAVAILABLE_NO_PREVIOUS ->
+                _queueNavigationMessage.value = QUEUE_NAVIGATION_NO_PREVIOUS
+            PlayerQueueNavigationPolicy.Status.UNAVAILABLE_COMMAND ->
+                _queueNavigationMessage.value = QUEUE_NAVIGATION_NOT_READY
+        }
+    }
+
+    fun clearQueueNavigationMessage() {
+        _queueNavigationMessage.value = null
+    }
+
+    private fun refreshQueueNavigationAvailability() {
+        _controller.value?.let(::publishQueueNavigationAvailability)
+            ?: run {
+                _canSeekToNextItem.value = false
+                _canSeekToPreviousItem.value = false
+            }
+    }
+
+    /**
+     * Refreshes the two button states from the live player. Called on every
+     * event that can change them: queue transitions, timeline changes and the
+     * moment a controller first connects.
+     */
+    private fun publishQueueNavigationAvailability(player: Player) {
+        val itemCount = player.mediaItemCount
+        _canSeekToNextItem.value = PlayerQueueNavigationPolicy.canMoveNext(
+            itemCount = itemCount,
+            hasNextMediaItem = player.hasNextMediaItem(),
+            commandAvailable = player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        )
+        _canSeekToPreviousItem.value = PlayerQueueNavigationPolicy.canMovePrevious(
+            itemCount = itemCount,
+            hasPreviousMediaItem = player.hasPreviousMediaItem(),
+            commandAvailable = player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        )
+    }
 
     fun setSpeed(value: Float) {
         val safeSpeed = PlaybackValuePolicy.normalizeSpeed(value)
@@ -2481,6 +2611,14 @@ class PlayerViewModel @Inject constructor(
         const val DLNA_RETRY_INTERVAL_MS = 3_000L
         const val DLNA_FAILURES_BEFORE_DISCONNECT = 2
         const val DLNA_STOP_TIMEOUT_MS = 10_000L
+
+        // Plain explanations for a next/previous request that cannot be honoured.
+        // Silence was the reported bug, so every rejected tap says why.
+        const val QUEUE_NAVIGATION_NOT_READY = "المشغل غير جاهز بعد للانتقال إلى فيديو آخر."
+        const val QUEUE_NAVIGATION_EMPTY = "لا يوجد فيديو في قائمة التشغيل الحالية."
+        const val QUEUE_NAVIGATION_NO_NEXT =
+            "هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة."
+        const val QUEUE_NAVIGATION_NO_PREVIOUS = "هذا أول فيديو في القائمة."
     }
 }
 

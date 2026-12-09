@@ -131,6 +131,14 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var droppedVideoFramesTotal = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
     @Volatile private var performanceQualityCap: VideoEnhancementProfile? = null
+    // GPU (video frame processor) failure recovery. A Media3 effect-pipeline
+    // failure kills the whole player even though the plain hardware surface is
+    // healthy, so the shader chain is torn down once per item and playback is
+    // resumed from the same position. The id guard prevents a retry loop.
+    private var gpuRecoveryRetriedMediaId: String? = null
+    @Volatile private var gpuRecoveryCount = 0
+    @Volatile private var gpuRecoveryMessage: String? = null
+    private var gpuRecoveryRunnable: Runnable? = null
     private var thermalPowerManager: PowerManager? = null
     private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
     private var castMediaHttpServer: CastMediaHttpServer? = null
@@ -241,16 +249,20 @@ class PlaybackService : MediaSessionService() {
                 // Player.Listener after PlaybackVideoGraphWrapper -> VideoSink. Capture only
                 // these GPU-path failures so diagnostics do not mislabel unrelated playback
                 // or decoder errors as enhancement failures.
-                if (error.errorCode ==
+                val gpuFailure = error.errorCode ==
                     androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
                     error.errorCode ==
                     androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
-                ) {
+                if (gpuFailure) {
                     VideoEnhancementMetrics.recordFailure(
                         "media3_video_frame_processing",
                         error
                     )
                     Log.e(TAG, "Media3 video frame processing failed", error)
+                    // Recording the failure was not enough: the renderer keeps the
+                    // error, so the viewer was left on a dead picture until they
+                    // backed out. Recover on the next main-loop turn.
+                    scheduleGpuFailureRecovery(error.errorCode)
                 }
             }
         })
@@ -354,6 +366,8 @@ class PlaybackService : MediaSessionService() {
         }
         thermalStatusListener = null
         thermalPowerManager = null
+        gpuRecoveryRunnable?.let { pending -> Handler(Looper.getMainLooper()).removeCallbacks(pending) }
+        gpuRecoveryRunnable = null
         val finalSave = saveCurrentProgress() ?: lastProgressSaveJob
         assHandler?.release()
         assHandler = null
@@ -490,6 +504,10 @@ class PlaybackService : MediaSessionService() {
         putString(PlaybackVideoEffects.KEY_STATE_PROFILE, videoEnhancementProfile.wireValue)
         putString(PlaybackVideoEffects.KEY_STATE_EFFECTIVE_PROFILE, lastEffectiveProfile.wireValue)
         putString(PlaybackVideoEffects.KEY_STATE_DOWNGRADE_REASON, lastDowngradeReason)
+        // One-shot GPU recovery report: the counter changes exactly when a
+        // recovery happened, so the UI can show the message once.
+        putInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT, gpuRecoveryCount)
+        putString(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_MESSAGE, gpuRecoveryMessage)
         putFloat(PlaybackVideoEffects.KEY_STATE_DETAIL_STRENGTH, if (videoCustomTuning) customDetailStrength else lastEffectiveProfile.detailStrength)
         putFloat(PlaybackVideoEffects.KEY_STATE_DENOISE_STRENGTH, if (videoCustomTuning) customDenoiseStrength else lastEffectiveProfile.denoiseStrength)
         putFloat(PlaybackVideoEffects.KEY_STATE_CONTRAST_BOOST, if (videoCustomTuning) customContrastBoost else lastEffectiveProfile.contrastBoost)
@@ -619,6 +637,9 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             performanceQualityCap = null
             lastObservedVideoTrackSignature = null
+            // A new item gets its own single GPU-recovery attempt.
+            gpuRecoveryRetriedMediaId = null
+            gpuRecoveryMessage = null
             VideoEnhancementMetrics.resetPlaybackSession()
             lastRendererFrameCount = 0L
             lastAverageProcessingOffsetUs = 0L
@@ -1158,6 +1179,92 @@ class PlaybackService : MediaSessionService() {
                 "; downgrade=" + (tuning.downgradeReason ?: "none")
         )
         return true
+    }
+
+    /**
+     * Schedules the one-shot GPU recovery after an effect-pipeline failure.
+     *
+     * Runs outside the listener callback because it stops/prepares the player,
+     * and re-entering ExoPlayer from inside its own error dispatch is unsafe.
+     */
+    private fun scheduleGpuFailureRecovery(errorCode: Int) {
+        val player = localExoPlayer ?: return
+        val mediaId = player.currentMediaItem?.mediaId
+        if (mediaId == null) {
+            // Nothing to resume; leave the plain error to the UI.
+            gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = false)
+            gpuRecoveryCount += 1
+            return
+        }
+        val alreadyRetried = gpuRecoveryRetriedMediaId == mediaId
+        // The GPU chain is only a suspect while it is actually installed. A plain
+        // hardware-path decoding failure must not be "recovered" by tearing down
+        // effects that were never attached.
+        val gpuPipelineActive = videoEnhancementPipelineAttached || videoEffectsBridgeAttached
+        if (!GpuFailureRecoveryPolicy.shouldAttemptRecovery(
+                errorCode = errorCode,
+                gpuPipelineWasActive = gpuPipelineActive,
+                alreadyRetriedForThisItem = alreadyRetried
+            )
+        ) {
+            gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = false)
+            gpuRecoveryCount += 1
+            return
+        }
+        gpuRecoveryRetriedMediaId = mediaId
+        gpuRecoveryRunnable?.let { pending -> Handler(Looper.getMainLooper()).removeCallbacks(pending) }
+        val runnable = Runnable { recoverFromGpuFailure(mediaId) }
+        gpuRecoveryRunnable = runnable
+        Handler(Looper.getMainLooper()).post(runnable)
+    }
+
+    /**
+     * Drops the shader chain, returns to the plain hardware surface and resumes.
+     *
+     * Every step is defensive: an exception here would turn a recoverable effect
+     * failure into a crash, which is worse than the original bug.
+     */
+    private fun recoverFromGpuFailure(mediaId: String) {
+        gpuRecoveryRunnable = null
+        val player = localExoPlayer ?: return
+        if (player.currentMediaItem?.mediaId != mediaId) return
+        val positionMs = GpuFailureRecoveryPolicy.recoveryPositionMs(
+            positionMs = player.currentPosition,
+            durationMs = player.duration
+        )
+        val resumePlaying = player.playWhenReady
+        // Detach the optional GPU chain first: Media3 keeps the failing effect
+        // list in its renderer, so re-preparing without this repeats the failure.
+        disableAllVideoEnhancements()
+        val detached = runCatching {
+            applyEffectChain(
+                player,
+                emptyList(),
+                hasLanczos = false,
+                allowRebind = false
+            )
+        }.onFailure { error -> Log.e(TAG, "Could not detach GPU effects during recovery", error) }
+            .getOrDefault(false)
+        if (!detached) {
+            Log.w(TAG, "GPU effects could not be detached cleanly; continuing with a plain resume")
+        }
+        videoEffectsBridgeAttached = false
+        val recovered = runCatching {
+            player.prepare()
+            val hasItem = player.mediaItemCount > 0 && player.currentMediaItemIndex >= 0
+            if (hasItem) player.seekTo(player.currentMediaItemIndex, positionMs)
+            player.playWhenReady = resumePlaying
+            true
+        }.onFailure { error -> Log.e(TAG, "GPU failure recovery could not resume playback", error) }
+            .getOrDefault(false)
+        gpuRecoveryMessage = GpuFailureRecoveryPolicy.userMessage(playbackRecovered = recovered)
+        gpuRecoveryCount += 1
+        Log.i(
+            TAG,
+            "GPU failure recovery attempted; recovered=" + recovered +
+                "; effectsDetached=" + detached +
+                "; positionMs=" + positionMs
+        )
     }
 
     /**

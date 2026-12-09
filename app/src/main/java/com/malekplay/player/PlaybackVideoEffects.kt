@@ -29,6 +29,11 @@ object PlaybackVideoEffects {
     const val KEY_STATE_PROFILE = "state_profile"
     const val KEY_STATE_EFFECTIVE_PROFILE = "state_effective_profile"
     const val KEY_STATE_DOWNGRADE_REASON = "state_downgrade_reason"
+    // GPU failure recovery: a monotonically increasing counter plus the exact
+    // message to show once. The counter lets the UI react exactly once per
+    // recovery instead of re-showing a toast on every state refresh.
+    const val KEY_STATE_GPU_RECOVERY_COUNT = "state_gpu_recovery_count"
+    const val KEY_STATE_GPU_RECOVERY_MESSAGE = "state_gpu_recovery_message"
     const val KEY_STATE_DETAIL_STRENGTH = "state_detail_strength"
     const val KEY_STATE_DENOISE_STRENGTH = "state_denoise_strength"
     const val KEY_STATE_CONTRAST_BOOST = "state_contrast_boost"

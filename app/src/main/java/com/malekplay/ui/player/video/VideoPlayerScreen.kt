@@ -243,6 +243,13 @@ fun VideoPlayerScreen(
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
+    // Honest availability from the live player, not from the domain queue:
+    // queue.lastIndex was -1 for single-file/cast playback and stale after a
+    // transition, which produced an enabled "next" that did nothing.
+    val canSeekToNextItem by viewModel.canSeekToNextItem.collectAsStateWithLifecycle()
+    val canSeekToPreviousItem by viewModel.canSeekToPreviousItem.collectAsStateWithLifecycle()
+    val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
+    val gpuRecoveryMessage by viewModel.gpuRecoveryMessage.collectAsStateWithLifecycle()
     val audioTracks by viewModel.audioTracks.collectAsStateWithLifecycle()
     val textTracks by viewModel.textTracks.collectAsStateWithLifecycle()
     val textTrackDisabled by viewModel.textTrackDisabled.collectAsStateWithLifecycle()
@@ -285,7 +292,17 @@ fun VideoPlayerScreen(
     // ------------------------------------------------------------ media load
     var media by remember { mutableStateOf<DomainMedia?>(null) }
     var title by remember { mutableStateOf("") }
-    val currentVideo = if (queue.any { it.id == mediaId }) queue.getOrNull(currentIndex) else media
+    // The screen keeps the *opened* media id from the nav argument for the whole
+    // session, but after a queue transition a different item is playing. Prefer
+    // the item the player actually reports so the title, bookmarks, subtitle
+    // query and enhancement state never describe the wrong episode.
+    val playingItemId by viewModel.currentItemId.collectAsStateWithLifecycle()
+    val currentVideo = when {
+        playingItemId != null && queue.any { it.id == playingItemId } ->
+            queue.first { it.id == playingItemId }
+        queue.any { it.id == mediaId } -> queue.firstOrNull { it.id == mediaId }
+        else -> media
+    }
     val currentVideoId = currentVideo?.id ?: mediaId
     val currentVideoTitle = currentVideo?.displayTitle ?: title
     val bookmarkFlow = remember(currentVideoId) { viewModel.observeBookmarks(currentVideoId) }
@@ -521,9 +538,26 @@ fun VideoPlayerScreen(
         }
     }
 
+    // A GPU-pipeline failure now recovers itself; tell the viewer what happened
+    // instead of leaving a frozen picture with no explanation.
+    LaunchedEffect(gpuRecoveryMessage) {
+        gpuRecoveryMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.clearGpuRecoveryMessage()
+        }
+    }
+
     LaunchedEffect(subtitleTranslationError) {
         subtitleTranslationError?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // A rejected next/previous tap now explains itself instead of doing nothing.
+    LaunchedEffect(queueNavigationMessage) {
+        queueNavigationMessage?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearQueueNavigationMessage()
         }
     }
 
@@ -1376,8 +1410,8 @@ fun VideoPlayerScreen(
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     PlayerMainControls(
                         isPlaying = if (activeDlnaDevice != null) remoteDlnaPlaying else isPlaying,
-                        hasNext = currentIndex < queue.lastIndex,
-                        hasPrevious = currentIndex > 0,
+                        hasNext = canSeekToNextItem,
+                        hasPrevious = canSeekToPreviousItem,
                         onPrevious = {
                             if (activeDlnaDevice != null) {
                                 viewModel.stopDlnaPlayback(resumeLocal = true) {

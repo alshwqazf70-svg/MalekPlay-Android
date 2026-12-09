@@ -1,6 +1,7 @@
 package com.malekplay.ui.player.audio
 
 import android.util.Size
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -134,6 +135,11 @@ fun AudioPlayerScreen(
     val shuffle by viewModel.shuffleEnabled.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
+    // Same honest availability as the video player: the music queue is built by
+    // the service, so the domain list and the player's playlist can disagree.
+    val canSeekToNextItem by viewModel.canSeekToNextItem.collectAsStateWithLifecycle()
+    val canSeekToPreviousItem by viewModel.canSeekToPreviousItem.collectAsStateWithLifecycle()
+    val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
     val favouriteIds by viewModel.favouriteIds.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val sleepEndsAt by viewModel.sleepTimerEndsAtMs.collectAsStateWithLifecycle()
@@ -204,6 +210,13 @@ fun AudioPlayerScreen(
             }
         } else {
             viewModel.playExternalUri(android.net.Uri.parse(mediaId), resumeMs, settings.defaultSpeed)
+        }
+    }
+
+    LaunchedEffect(queueNavigationMessage) {
+        queueNavigationMessage?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearQueueNavigationMessage()
         }
     }
 
@@ -626,7 +639,7 @@ fun AudioPlayerScreen(
                         tint = if (shuffle) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = viewModel::seekToPrevious, enabled = currentIndex > 0) {
+                IconButton(onClick = viewModel::seekToPrevious, enabled = canSeekToPreviousItem) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.player_previous))
                 }
                 Surface(
@@ -653,7 +666,7 @@ fun AudioPlayerScreen(
                         )
                     }
                 }
-                IconButton(onClick = viewModel::seekToNext, enabled = currentIndex < queue.lastIndex) {
+                IconButton(onClick = viewModel::seekToNext, enabled = canSeekToNextItem) {
                     Icon(Icons.Filled.SkipNext, contentDescription = stringResource(R.string.player_next))
                 }
                 IconButton(onClick = viewModel::cycleRepeatMode) {
