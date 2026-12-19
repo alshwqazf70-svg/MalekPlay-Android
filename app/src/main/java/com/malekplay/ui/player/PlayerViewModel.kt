@@ -177,6 +177,7 @@ class PlayerViewModel @Inject constructor(
 
     private val _controller = MutableStateFlow<MediaController?>(null)
     private val _dlnaPlayback = MutableStateFlow(DlnaPlaybackState())
+    private val dlnaDeviceAnnouncements = DlnaDeviceAnnouncements()
     val dlnaPlayback: StateFlow<DlnaPlaybackState> = _dlnaPlayback.asStateFlow()
     val controller: StateFlow<MediaController?> = _controller.asStateFlow()
 
@@ -1041,7 +1042,7 @@ class PlayerViewModel @Inject constructor(
                         dlnaPollingJob?.cancel()
                         dlnaPollingJob = null
                         dlnaSessionGeneration++
-                        _dlnaPlayback.value = DlnaPlaybackState()
+                        publishDlnaSelection(DlnaPlaybackState())
                     }
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(isConnecting = true, errorMessage = null)
                     dlnaPlaybackController.play(
@@ -1055,7 +1056,7 @@ class PlayerViewModel @Inject constructor(
                     val initialMute = runCatching { dlnaPlaybackController.getMute(device) }.getOrNull() ?: false
                     val caps = runCatching { dlnaPlaybackController.inspectCapabilities(device) }
                         .getOrElse { dlnaPlaybackController.capabilitiesFor(device) }
-                    _dlnaPlayback.value = DlnaPlaybackState(
+                    publishDlnaSelection(DlnaPlaybackState(
                         activeDevice = device,
                         isPlaying = true,
                         isConnecting = false,
@@ -1063,7 +1064,7 @@ class PlayerViewModel @Inject constructor(
                         volumePercent = initialVolume,
                         isMuted = initialMute,
                         capabilities = caps
-                    )
+                    ))
                     startDlnaPolling(device)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -1071,12 +1072,12 @@ class PlayerViewModel @Inject constructor(
                     val previousStillActive = previous?.takeIf {
                         it.id == device.id || !previousStopped
                     }
-                    _dlnaPlayback.value = DlnaPlaybackState(
+                    publishDlnaSelection(DlnaPlaybackState(
                         activeDevice = previousStillActive,
                         isConnected = previousStillActive != null,
                         errorMessage = error.message?.takeIf { it.isNotBlank() }
                             ?: "تعذر إرسال الفيديو إلى التلفزيون."
-                    )
+                    ))
                 }
             }
         }
@@ -1309,7 +1310,7 @@ class PlayerViewModel @Inject constructor(
                             local.play()
                         }
                     }
-                    _dlnaPlayback.value = DlnaPlaybackState()
+                    publishDlnaSelection(DlnaPlaybackState())
                     onStopped?.invoke()
                 } else {
                     // Keep the device identity so the user can retry stopping it;
@@ -1328,6 +1329,14 @@ class PlayerViewModel @Inject constructor(
     fun clearDlnaError() {
         _dlnaPlayback.value = _dlnaPlayback.value.copy(errorMessage = null)
     }
+
+    private fun publishDlnaSelection(state: DlnaPlaybackState) {
+        dlnaDeviceAnnouncements.select(state.activeDevice?.id)
+        _dlnaPlayback.value = state
+    }
+
+    fun consumeDlnaDeviceAnnouncement(deviceId: String): Boolean =
+        _dlnaPlayback.value.activeDevice?.id == deviceId && dlnaDeviceAnnouncements.consume(deviceId)
 
     private fun startDlnaPolling(device: DiscoveredNetworkDevice) {
         dlnaPollingJob?.cancel()

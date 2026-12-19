@@ -494,7 +494,12 @@ fun VideoPlayerScreen(
 
     LaunchedEffect(dlnaPlayback.activeDevice?.id) {
         dlnaPlayback.activeDevice?.let { device ->
-            Toast.makeText(context, "تم إرسال أمر التشغيل إلى ${device.name}", Toast.LENGTH_LONG).show()
+            if (viewModel.consumeDlnaDeviceAnnouncement(device.id)) {
+                Toast.makeText(
+                    context, context.getString(R.string.player_dlna_play_command_sent, device.name),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
     val currentFolderName = currentVideo?.folderName.orEmpty()
