@@ -1,22 +1,19 @@
 package com.malekplay.ui.player.video
 
-import android.content.ContentValues
 import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -156,9 +153,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -937,17 +934,36 @@ fun VideoPlayerScreen(
         }
     }
 
-    fun takeScreenshot() {
+    fun saveScreenshot() {
         val view = playerView ?: return
         scope.launch {
             val saved = captureAndSave(context, view, currentVideoTitle)
             val message = if (saved) {
                 context.getString(R.string.player_screenshot_saved)
             } else {
-                context.getString(R.string.player_screenshot_failed)
+                context.getString(if (Build.VERSION.SDK_INT == Build.VERSION_CODES.M) {
+                    R.string.player_screenshot_legacy_failed
+                } else R.string.player_screenshot_failed)
             }
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    val screenshotPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) saveScreenshot()
+        else Toast.makeText(context, R.string.player_screenshot_permission_denied, Toast.LENGTH_SHORT).show()
+    }
+
+    fun takeScreenshot() {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            screenshotPermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else saveScreenshot()
     }
 
     fun activateInternalAiFallback() {
@@ -2539,72 +2555,54 @@ private suspend fun PointerInputScope.detectPlayerGestures(
  * Grabs the current frame and stores it in Pictures/MalekPlayer.
  *
  * SurfaceView content is not part of the view hierarchy, so PixelCopy is used
- * on API 26+; a plain draw is the fallback and works for TextureView surfaces.
+ * on API 24+. API 23 can capture TextureView; a SurfaceView fails truthfully.
  */
 @UnstableApi
 private suspend fun captureAndSave(
     context: Context,
     playerView: PlayerView,
     title: String
-): Boolean = withContext(Dispatchers.IO) {
-    val target = runCatching { playerView.videoSurfaceView }.getOrNull() ?: playerView
+): Boolean = withContext(Dispatchers.Main.immediate) {
+    val target = playerView.videoSurfaceView ?: return@withContext false
     val width = target.width
     val height = target.height
     if (width <= 0 || height <= 0) return@withContext false
 
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val copied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target is SurfaceView) {
-        suspendCancellableCoroutine { continuation ->
-            try {
-                PixelCopy.request(
-                    target,
-                    bitmap,
-                    { result -> continuation.resume(result == PixelCopy.SUCCESS) },
-                    Handler(Looper.getMainLooper())
-                )
-            } catch (t: Throwable) {
-                continuation.resume(false)
-            }
-        }
-    } else {
-        runCatching {
-            target.draw(Canvas(bitmap))
-            true
-        }.getOrDefault(false)
-    }
-    if (!copied) return@withContext false
-
-    val safeTitle = title.replace(Regex("[^A-Za-z0-9\\-_ ]"), "").take(48).ifBlank { "frame" }
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "$safeTitle-${System.currentTimeMillis()}.png")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MalekPlayer")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
-    }
-    val uri = runCatching {
-        context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+    // Drawing a SurfaceView into Canvas cannot capture its video pixels.
+    if (target !is TextureView &&
+        (target !is SurfaceView || Build.VERSION.SDK_INT < Build.VERSION_CODES.N)
+    ) return@withContext false
+    val bitmap = runCatching {
+        if (target is TextureView) target.bitmap
+        else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     }.getOrNull() ?: return@withContext false
-
-    val written = runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { stream ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        } == true
-    }.getOrDefault(false)
-    if (!written) {
-        // Remove the unpublished row so a failed screenshot never leaves a
-        // permanently pending item in the user's Pictures collection.
-        runCatching { context.contentResolver.delete(uri, null, null) }
-        return@withContext false
+    try {
+        val copied = if (target is SurfaceView && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // PixelCopy cannot be cancelled. Wait for its callback before recycling its destination.
+            kotlin.coroutines.suspendCoroutine { continuation ->
+                try {
+                    PixelCopy.request(
+                        target, bitmap,
+                        { result -> continuation.resume(result == PixelCopy.SUCCESS) },
+                        Handler(Looper.getMainLooper())
+                    )
+                } catch (_: Exception) {
+                    continuation.resume(false)
+                }
+            }
+        } else true
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!copied) return@withContext false
+        withContext(Dispatchers.IO) save@{
+            if (isEmptyScreenshot(bitmap)) return@save false
+            val safeTitle = title.replace(Regex("[^A-Za-z0-9\\-_ ]"), "").take(48).ifBlank { "frame" }
+            storeScreenshot(context.contentResolver, bitmap, safeTitle)
+        }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    } finally {
+        bitmap.recycle()
     }
-
-    values.clear()
-    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-    val published = runCatching {
-        context.contentResolver.update(uri, values, null, null) > 0
-    }.getOrDefault(false)
-    if (!published) {
-        runCatching { context.contentResolver.delete(uri, null, null) }
-        return@withContext false
-    }
-    true
 }

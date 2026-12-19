@@ -320,6 +320,8 @@
     <string name="player_volume">الصوت</string>
     <string name="player_screenshot_saved">تم حفظ الصورة في Pictures/MalekPlayer</string>
     <string name="player_screenshot_failed">تعذر التقاط الصورة</string>
+    <string name="player_screenshot_legacy_failed">تعذّر التقاط إطار الفيديو على هذا الإصدار من أندرويد. لم تُحفظ أي صورة.</string>
+    <string name="player_screenshot_permission_denied">يلزم منح إذن التخزين لحفظ لقطات الشاشة على هذا الإصدار من أندرويد.</string>
     <string name="player_aspect_fit">ملاءمة</string>
     <string name="player_aspect_fill">تمديد</string>
     <string name="player_aspect_crop">قص</string>
