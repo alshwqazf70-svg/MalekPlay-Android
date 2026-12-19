@@ -30,6 +30,36 @@ class AuditResourcesTest(unittest.TestCase):
                          Path("/data/user/0/com.malekplay/files/secret")):
             self.assertFalse(rejected.resolve().is_relative_to(cache))
 
+    def test_release_jobs_require_both_validation_jobs(self):
+        workflow = (ROOT / ".github/workflows/android.yml").read_text()
+        for name in ("release-apks", "release-aab"):
+            job = re.search(r"^  " + name + r":\n(.*?)(?=^  [\w-]+:|\Z)",
+                            workflow, re.M | re.S).group(1)
+            self.assertIn("needs: [unit-tests, android-lint]", job)
+            # No job-level condition can override GitHub's default success gate.
+            self.assertNotRegex(job, r"(?m)^    if:")
+
+    def test_xml_translation_keys_and_argument_types(self):
+        for path in RES.rglob("*.xml"):
+            ET.parse(path)
+        locales = []
+        for folder in ("values", "values-ar"):
+            entries = list(ET.parse(RES / folder / "strings.xml").getroot())
+            resources = {e.attrib["name"]: e for e in entries}
+            self.assertEqual(len(entries), len(resources), "Duplicate resource names")
+            locales.append(resources)
+        en, ar = locales
+        self.assertEqual(en.keys(), ar.keys())
+        placeholder = re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z%]")
+        for name in en:
+            left = placeholder.findall("".join(en[name].itertext()))
+            right = placeholder.findall("".join(ar[name].itertext()))
+            if en[name].tag == "plurals":
+                # Arabic one/two spell out the count; preserve those CLDR forms.
+                self.assertEqual(set(left), set(right), name)
+            else:
+                self.assertEqual(sorted(left), sorted(right), name)
+
 
 if __name__ == "__main__":
     unittest.main()
