@@ -330,6 +330,7 @@ class PlayerViewModel @Inject constructor(
     private var pendingExternalSubtitleLabel: String? = null
     private var onlineSubtitleSearchJob: Job? = null
     private var onlineSubtitleSearchGeneration: Long = 0L
+    private val onlineSubtitleDownload = MediaScopedJob(viewModelScope) { currentMediaId }
     private var onlineSubtitlePreviewJob: Job? = null
     private var onlineSubtitlePreviewGeneration: Long = 0L
     private var playbackGeneration: Long = 0L
@@ -1812,6 +1813,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun clearOnlineSubtitleState() {
+        onlineSubtitleDownload.cancel()
         onlineSubtitleSearchGeneration++
         onlineSubtitleSearchJob?.cancel()
         onlineSubtitleSearchJob = null
@@ -1889,6 +1891,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun cancelSubtitleTranslation() {
+        if (_subtitleTranslationLoading.value) onlineSubtitleDownload.cancel()
         subtitleTranslationGeneration++
         subtitleTranslationJob?.cancel()
         subtitleTranslationJob = null
@@ -2504,19 +2507,27 @@ class PlayerViewModel @Inject constructor(
                     app.getString(com.malekplay.R.string.subtitle_no_active_video)
                 return
             }
-        viewModelScope.launch {
-            _onlineSubtitleLoading.value = true
-            _onlineSubtitleError.value = null
-            _subtitleTranslationError.value = null
-            try {
+        onlineSubtitleDownload.launch(
+            mediaId = targetMediaId,
+            onStart = {
+                _onlineSubtitleLoading.value = true
+                _onlineSubtitleError.value = null
+                _subtitleTranslationError.value = null
+            },
+            onFailure = { error ->
+                SubtitleErrorMapper.logFailure(
+                    SubtitlePipelineStage.DOWNLOAD, error, subtitle.provider, "downloadOnlineSubtitle"
+                )
+                _onlineSubtitleError.value = SubtitleErrorMapper.toUserMessage(
+                    app, SubtitlePipelineStage.DOWNLOAD, error, subtitle.provider
+                )
+            },
+            onFinish = { _onlineSubtitleLoading.value = false }
+        ) { isCurrent ->
                 val uri = withContext(Dispatchers.IO) { onlineSubtitleRepository.download(subtitle) }
                 // A subtitle download may finish after an automatic/manual
                 // queue transition. Keep it scoped to the item it was requested for.
-                if (currentMediaId != null && currentMediaId != targetMediaId) {
-                    _onlineSubtitleError.value =
-                        app.getString(com.malekplay.R.string.subtitle_video_changed_download)
-                    return@launch
-                }
+                if (!isCurrent()) return@launch
                 val normalizedLang = SubtitleQueryCleaner.normalizeLanguage(subtitle.language)
                     .takeIf { it.isNotBlank() } ?: "und"
                 if (!addExternalSubtitleForMedia(
@@ -2535,25 +2546,6 @@ class PlayerViewModel @Inject constructor(
                     app.getString(com.malekplay.R.string.subtitle_download_apply_success),
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                SubtitleErrorMapper.logFailure(
-                    stage = SubtitlePipelineStage.DOWNLOAD,
-                    error = error,
-                    provider = subtitle.provider,
-                    detail = "downloadOnlineSubtitle"
-                )
-                currentCoroutineContext().ensureActive()
-                _onlineSubtitleError.value = SubtitleErrorMapper.toUserMessage(
-                    context = app,
-                    stage = SubtitlePipelineStage.DOWNLOAD,
-                    error = error,
-                    provider = subtitle.provider
-                )
-            } finally {
-                _onlineSubtitleLoading.value = false
-            }
         }
     }
 
@@ -2574,38 +2566,52 @@ class PlayerViewModel @Inject constructor(
                 return
             }
         val generation = ++subtitleTranslationGeneration
-        subtitleTranslationJob = viewModelScope.launch {
-            _onlineSubtitleLoading.value = true
-            _subtitleTranslationLoading.value = true
-            _onlineSubtitleError.value = null
-            _subtitleTranslationError.value = null
-            _subtitleTranslationCompletedCues.value = 0
-            _subtitleTranslationTotalCues.value = 0
-            var stage = SubtitlePipelineStage.DOWNLOAD
-            try {
+        var stage = SubtitlePipelineStage.DOWNLOAD
+        subtitleTranslationJob = onlineSubtitleDownload.launch(
+            mediaId = targetMediaId,
+            onStart = {
+                _onlineSubtitleLoading.value = true
+                _subtitleTranslationLoading.value = true
+                _onlineSubtitleError.value = null
+                _subtitleTranslationError.value = null
+                _subtitleTranslationCompletedCues.value = 0
+                _subtitleTranslationTotalCues.value = 0
+            },
+            onFailure = { error ->
+                SubtitleErrorMapper.logFailure(
+                    stage, error, subtitle.provider, "downloadAndTranslateOnlineSubtitleToArabic"
+                )
+                _subtitleTranslationError.value = SubtitleErrorMapper.toUserMessage(
+                    app, stage, error, subtitle.provider
+                )
+            },
+            onFinish = {
+                if (generation == subtitleTranslationGeneration) {
+                    _onlineSubtitleLoading.value = false
+                    _subtitleTranslationLoading.value = false
+                    subtitleTranslationJob = null
+                }
+            }
+        ) { isCurrent ->
                 val downloaded = withContext(Dispatchers.IO) {
                     onlineSubtitleRepository.download(subtitle)
                 }
-                if (currentMediaId != null && currentMediaId != targetMediaId) {
-                    _onlineSubtitleError.value =
-                        app.getString(com.malekplay.R.string.subtitle_video_changed_download)
-                    return@launch
-                }
+                if (!isCurrent()) return@launch
                 stage = SubtitlePipelineStage.TRANSLATION
                 val translated = withContext(Dispatchers.IO) {
                     subtitleTranslationEngine.translateSrtToArabic(
                         downloaded,
                         sourceLanguage
                     ) { completed, total ->
-                        _subtitleTranslationCompletedCues.value = completed
-                        _subtitleTranslationTotalCues.value = total
+                        viewModelScope.launch {
+                            if (isCurrent()) {
+                                _subtitleTranslationCompletedCues.value = completed
+                                _subtitleTranslationTotalCues.value = total
+                            }
+                        }
                     }
                 }
-                if (currentMediaId != null && currentMediaId != targetMediaId) {
-                    _subtitleTranslationError.value =
-                        app.getString(com.malekplay.R.string.subtitle_video_changed_translate)
-                    return@launch
-                }
+                if (!isCurrent()) return@launch
                 stage = SubtitlePipelineStage.PLAYER_BINDING
                 if (!addExternalSubtitleForMedia(
                         uri = translated,
@@ -2627,33 +2633,11 @@ class PlayerViewModel @Inject constructor(
                     app.getString(com.malekplay.R.string.subtitle_download_translate_success),
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                SubtitleErrorMapper.logFailure(
-                    stage = stage,
-                    error = error,
-                    provider = subtitle.provider,
-                    detail = "downloadAndTranslateOnlineSubtitleToArabic"
-                )
-                currentCoroutineContext().ensureActive()
-                _subtitleTranslationError.value = SubtitleErrorMapper.toUserMessage(
-                    context = app,
-                    stage = stage,
-                    error = error,
-                    provider = subtitle.provider
-                )
-            } finally {
-                if (generation == subtitleTranslationGeneration) {
-                    _onlineSubtitleLoading.value = false
-                    _subtitleTranslationLoading.value = false
-                    subtitleTranslationJob = null
-                }
-            }
         }
     }
 
     override fun onCleared() {
+        onlineSubtitleDownload.cancel()
         tickerJob?.cancel()
         videoDiagnosticsPollingJob?.cancel()
         sleepTimerJob?.cancel()
