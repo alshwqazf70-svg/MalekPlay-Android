@@ -1120,11 +1120,31 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekDlnaBy(deltaMs: Long) {
-        val state = _dlnaPlayback.value
-        if (state.activeDevice == null) return
-        val target = (state.positionMs + deltaMs).coerceAtLeast(0L)
-            .let { if (state.durationMs > 0L) it.coerceAtMost(state.durationMs) else it }
-        seekDlnaTo(target)
+        seekDlnaByWithFeedback(deltaMs) {}
+    }
+
+    fun seekDlnaByWithFeedback(deltaMs: Long, onApplied: (Long) -> Unit) {
+        val requested = _dlnaPlayback.value.activeDevice ?: return
+        viewModelScope.launch {
+            dlnaCommandMutex.withLock {
+                val state = _dlnaPlayback.value
+                if (state.activeDevice?.id != requested.id) return@withLock
+                val target = PlaybackValuePolicy.addSeekDelta(state.positionMs, deltaMs)
+                    .coerceAtMost(state.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+                try {
+                    dlnaPlaybackController.seek(requested, target)
+                    _dlnaPlayback.value = _dlnaPlayback.value.copy(positionMs = target, errorMessage = null)
+                    onApplied(target - state.positionMs)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    _dlnaPlayback.value = _dlnaPlayback.value.copy(
+                        capabilities = dlnaPlaybackController.capabilitiesFor(requested)
+                    )
+                    publishDlnaCommandFailure(error, "تعذر تغيير موضع الفيديو على التلفزيون.")
+                }
+            }
+        }
     }
 
     fun stepDlnaVolume(up: Boolean) {
@@ -1393,6 +1413,13 @@ class PlayerViewModel @Inject constructor(
     fun seekBy(deltaMs: Long) {
         val player = _controller.value ?: return
         seekTo(PlaybackValuePolicy.addSeekDelta(player.currentPosition, deltaMs))
+    }
+
+    fun seekByWithFeedback(deltaMs: Long): Long {
+        val player = _controller.value ?: return 0L
+        val applied = com.malekplay.player.seekWithFeedback(player, deltaMs)
+        _positionMs.value = player.currentPosition
+        return applied
     }
 
     fun seekToNext() = moveToAdjacentItem(forward = true)

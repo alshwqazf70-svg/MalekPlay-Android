@@ -616,14 +616,15 @@ fun VideoPlayerScreen(
     var speedBoostLocked by remember { mutableStateOf(false) }
     var boostLockedAfterRelease by remember { mutableStateOf(false) }
     var unlockPromptVisible by remember { mutableStateOf(false) }
-    var doubleTapRippleSeconds by remember { mutableIntStateOf(0) }
+    var doubleTapRippleMs by remember { mutableLongStateOf(0L) }
+    val doubleTapRippleSeconds = (doubleTapRippleMs / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     var doubleTapRippleForward by remember { mutableStateOf(true) }
     var doubleTapRippleSeq by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(doubleTapRippleSeq) {
         if (doubleTapRippleSeq > 0) {
             delay(850L)
-            doubleTapRippleSeconds = 0
+            doubleTapRippleMs = 0L
         }
     }
 
@@ -745,24 +746,22 @@ fun VideoPlayerScreen(
                             )
                             // Only announce the distance the player can actually
                             // move; at the media edges the old badge kept counting.
-                            val appliedMs = PlayerGesturePolicy.effectiveDoubleTapSeekMs(
-                                positionMs = positionMs,
-                                durationMs = durationMs,
-                                stepMs = stepMs,
-                                forward = forward
-                            )
-                            if (appliedMs != 0L) seekByPlayback(appliedMs)
-                            val appliedSeconds = (abs(appliedMs) / 1000L).toInt()
-                            if (appliedSeconds > 0) {
-                                doubleTapRippleSeconds =
-                                    if (doubleTapRippleSeconds > 0 && doubleTapRippleForward == forward) {
-                                        doubleTapRippleSeconds + appliedSeconds
-                                    } else {
-                                        appliedSeconds
-                                    }
-                                doubleTapRippleForward = forward
-                                doubleTapRippleSeq++
+                            val announce: (Long) -> Unit = { appliedMs ->
+                                if (appliedMs != 0L) {
+                                    val movedForward = appliedMs > 0L
+                                    doubleTapRippleMs =
+                                        if (doubleTapRippleMs > 0L && doubleTapRippleForward == movedForward) {
+                                            doubleTapRippleMs + abs(appliedMs)
+                                        } else {
+                                            abs(appliedMs)
+                                        }
+                                    doubleTapRippleForward = movedForward
+                                    doubleTapRippleSeq++
+                                }
                             }
+                            val delta = if (forward) stepMs else -stepMs
+                            if (activeDlnaDevice == null) announce(viewModel.seekByWithFeedback(delta))
+                            else viewModel.seekDlnaByWithFeedback(delta, announce)
                         }
                         GestureAction.PLAY_PAUSE -> togglePlayback()
                         else -> Unit
