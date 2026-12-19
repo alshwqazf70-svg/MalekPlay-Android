@@ -320,6 +320,7 @@
     <string name="player_volume">Volume</string>
     <string name="player_screenshot_saved">Screenshot saved to Pictures/MalekPlayer</string>
     <string name="player_screenshot_failed">Screenshot failed</string>
+    <string name="player_seek_seconds">%1$ss</string>
     <string name="player_screenshot_legacy_failed">This Android version could not capture the video frame. No screenshot was saved.</string>
     <string name="player_screenshot_permission_denied">Storage permission is required to save screenshots on this Android version.</string>
     <string name="player_aspect_fit">Fit</string>

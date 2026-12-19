@@ -514,10 +514,16 @@ fun SeekPulse(
 /** Side ripple pill shown on single or consecutive double-tap seek jumps. */
 @Composable
 fun DoubleTapSeekPulse(
-    secondsDelta: Int,
+    millisecondsDelta: Long,
     isForward: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val locale = androidx.core.os.ConfigurationCompat.getLocales(
+        androidx.compose.ui.platform.LocalConfiguration.current
+    )[0] ?: java.util.Locale.getDefault()
+    val seconds = androidx.compose.runtime.remember(millisecondsDelta, locale) {
+        formatSeekSeconds(millisecondsDelta, locale)
+    }
     Surface(
         modifier = modifier.shadow(
             18.dp,
@@ -541,7 +547,10 @@ fun DoubleTapSeekPulse(
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                text = if (isForward) "+${secondsDelta}s" else "-${secondsDelta}s",
+                text = androidx.compose.ui.res.stringResource(
+                    com.malekplay.R.string.player_seek_seconds,
+                    if (isForward) "+$seconds" else "−$seconds"
+                ),
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold

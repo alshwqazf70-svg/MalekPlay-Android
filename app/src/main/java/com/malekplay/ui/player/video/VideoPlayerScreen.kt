@@ -641,7 +641,6 @@ fun VideoPlayerScreen(
     var boostLockedAfterRelease by remember { mutableStateOf(false) }
     var unlockPromptVisible by remember { mutableStateOf(false) }
     var doubleTapRippleMs by remember { mutableLongStateOf(0L) }
-    val doubleTapRippleSeconds = (doubleTapRippleMs / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     var doubleTapRippleForward by remember { mutableStateOf(true) }
     var doubleTapRippleSeq by remember { mutableIntStateOf(0) }
 
@@ -1282,7 +1281,7 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = doubleTapRippleSeconds > 0,
+            visible = doubleTapRippleMs > 0L,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1290,7 +1289,7 @@ fun VideoPlayerScreen(
                 .padding(horizontal = 28.dp)
         ) {
             DoubleTapSeekPulse(
-                secondsDelta = doubleTapRippleSeconds,
+                millisecondsDelta = doubleTapRippleMs,
                 isForward = doubleTapRippleForward
             )
         }
