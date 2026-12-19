@@ -137,8 +137,6 @@ zero failures/errors/skips, exit **0**. This is Robolectric/JVM coverage, not an
 instrumentation or physical-storage test. API 23, API 28, and API 29 Android
 devices remain untested.
 
-## Remaining Part 3 items
-
 ## 4. Player lifecycle and focused performance review
 
 **Status: fixed one reproducible resource leak; targeted JVM regressions passed.**
@@ -170,8 +168,11 @@ accumulation. The targeted controller/lifecycle JVM command passed three tests,
 zero failures/errors/skips, exit **0**.
 
 **Focused performance observations (static/source evidence only):** the PCM
-energy display is computed only when capture is enabled, is throttled to 10 Hz,
-and samples at most 256 frames per input buffer; the player UI ticker runs only
+energy display is computed only when capture is enabled. Its actual throttle is
+28 ms (at most approximately 35.7 updates/second), not the unused legacy
+`VISUALIZER_CAPTURE_RATE_HZ = 10` constant. Sampling uses a stride of
+`max(1, frameCount / 256)`: it targets roughly 256 samples for large buffers but
+can inspect up to 511 frames because of integer division. The player UI ticker runs only
 during active playback at one-second intervals; the video diagnostics poller is
 scoped to the visible diagnostics sheet. No performance, battery, thermal, or
 allocation benchmark was run; no claim about measured runtime cost is made.
