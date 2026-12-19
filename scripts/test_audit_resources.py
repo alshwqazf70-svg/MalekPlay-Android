@@ -18,6 +18,18 @@ class AuditResourcesTest(unittest.TestCase):
                               ("sharedpref", "malekplay_external_progress.xml")}, set(includes))
             self.assertNotIn(("sharedpref", "malekplay_family.xml"), includes)
 
+    def test_file_provider_only_exposes_cache(self):
+        paths = list(ET.parse(RES / "xml/file_paths.xml").getroot())
+        self.assertEqual([("cache-path", "shared", ".")],
+                         [(p.tag, p.get("name"), p.get("path")) for p in paths])
+        # The canonical root excludes files/, external files and shared storage.
+        cache = Path("/data/user/0/com.malekplay/cache")
+        self.assertTrue((cache / "subtitle.srt").is_relative_to(cache))
+        for rejected in (cache / "../shared_prefs/malekplay_family.xml",
+                         Path("/storage/emulated/0/movie.mp4"),
+                         Path("/data/user/0/com.malekplay/files/secret")):
+            self.assertFalse(rejected.resolve().is_relative_to(cache))
+
 
 if __name__ == "__main__":
     unittest.main()
