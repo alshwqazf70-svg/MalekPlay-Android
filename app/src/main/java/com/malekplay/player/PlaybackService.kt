@@ -17,7 +17,6 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.util.Log
-import android.view.WindowManager
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Effect
 import androidx.media3.common.DeviceInfo
@@ -133,6 +132,7 @@ class PlaybackService : MediaSessionService() {
     /** Latest width/height reported by the video decoder; survives a 0x0 player.videoSize. */
     @Volatile private var decodedVideoSize: Pair<Int, Int>? = null
     private var displayRotationCallback: ComponentCallbacks? = null
+    private var enhancementSurfaceSize: Pair<Int, Int>? = null
     @Volatile private var lastAverageProcessingOffsetUs = 0L
     @Volatile private var droppedVideoFramesTotal = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
@@ -712,6 +712,16 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val localVideoEffectListener = object : Player.Listener {
+        override fun onSurfaceSizeChanged(width: Int, height: Int) {
+            val next = EnhancementDisplaySize.validSize(width, height)
+            if (next == enhancementSurfaceSize) return
+            enhancementSurfaceSize = next
+            lastResolvedLanczosTarget = null
+            if (hasAnyVideoEnhancementEnabled()) {
+                runOnPlayerLooper { applyVideoEnhancements() }
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             performanceQualityCap = null
             lastObservedVideoTrackSignature = null
@@ -967,40 +977,24 @@ class PlaybackService : MediaSessionService() {
     /**
      * Pixel size of the surface the video frame is actually presented on.
      *
-     * [android.content.res.Resources.getDisplayMetrics] reports the *compatibility*
-     * display: with density scaling, display-size overrides or a cutout inset it
-     * can be smaller than the panel, which previously rounded low-resolution
-     * portrait sources down to "no upscaling needed".
-     *
-     * `Display.getRealMetrics` reports the panel in its *natural* orientation
-     * (1080x2340 on a portrait phone) regardless of how the window is rotated.
-     * Comparing a landscape 16:9 frame against that box made every axis ratio
-     * wrong by the aspect mismatch, so a 640x360 clip looked "as big as the
-     * display" and Lanczos was skipped with `source_already_fills_display`.
-     *
-     * The window's *current* bounds are what the frame is scaled into, so they
-     * are preferred; the real metrics remain the fallback for the first frames
-     * before a window exists.
+     * Media3 reports the actual output surface, including embedded and rotated
+     * playback. Until it exists, use display-based metrics without a window token.
      */
     private fun resolveEnhancementDisplaySize(): Pair<Int, Int> {
+        enhancementSurfaceSize?.let { return it }
         runCatching {
-            val windowManager = getSystemService(WindowManager::class.java) ?: return@runCatching
-            val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                windowManager.currentWindowMetrics.bounds
-            } else {
-                @Suppress("DEPRECATION")
-                val metrics = android.util.DisplayMetrics()
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.getRealMetrics(metrics)
-                android.graphics.Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
-            }
-            if (bounds.width() > 0 && bounds.height() > 0) {
-                return bounds.width() to bounds.height()
-            }
+            // A Service has no window token. DisplayManager works on API 23+;
+            // this is only the initial fallback before Media3 reports its surface.
+            val display = getSystemService(android.hardware.display.DisplayManager::class.java)
+                ?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return@runCatching
+            val size = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            EnhancementDisplaySize.validSize(size.x, size.y)?.let { return it }
         }
         @Suppress("DEPRECATION")
         val metrics = resources.displayMetrics
-        return metrics.widthPixels to metrics.heightPixels
+        return EnhancementDisplaySize.validSize(metrics.widthPixels, metrics.heightPixels) ?: (0 to 0)
     }
 
     private fun resolveVideoEnhancementTuning() = run {
