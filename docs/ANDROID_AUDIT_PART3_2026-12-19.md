@@ -181,8 +181,60 @@ allocation benchmark was run; no claim about measured runtime cost is made.
 process death, lifecycle/device rotation on hardware, GL resource behavior on
 OEM drivers, and profiler traces remain device/instrumentation checks.
 
-## Remaining Part 3 items
+## 5. Final validation, security status and remaining limits
 
-Items 1–4 are documented above. The required full unit-test, lint, and debug APK
-build validations remain pending and will be run as separate commands. Final
-commit SHAs and exact exit codes will be recorded after those commands complete.
+All three required Gradle tasks were run as separate invocations against the final
+production source revision (commit `7c1700ae`). They used the offline dependency
+cache, a single Gradle worker and a 1 GiB heap after an initial unconstrained lint
+daemon disappeared. The final lint run reached analysis, found the missing
+Media3 `@UnstableApi` opt-in, and failed once; adding the annotation to
+`GoogleMediaEnhancementPlayerBridge` fixed that specific diagnostic. The final
+lint run then passed with no errors (336 warnings and 2 hints).
+
+| Final task | Exit | Result |
+|---|---:|---|
+| `:app:testDebugUnitTest` | **0** | 1,107 tests; 0 failures/errors; 2 skipped. |
+| Resource-backed `PlayerView` tests, included by the unit-test task | **0** | 3 additional tests; 0 failures/errors/skips. |
+| Combined JVM/Robolectric test result | **0** | 1,110 tests; 0 failures/errors; 2 skipped. |
+| `:app:lint` | **0** | No errors; 336 warnings and 2 hints. |
+| `:app:assembleDebug` | **0** | Debug APK assembled successfully (about 110 MiB). |
+
+The two skips are `UltraShareBatchEndToEndTest` Python↔Kotlin TCP cases, which
+require `ULTRASHARE_CROSS_LANG=1`; they were not enabled here. The separately run
+`python3 -B -m unittest discover -s scripts -p test_audit_resources.py -v`
+passed all four tests (exit **0**). English/Arabic resource-key and placeholder
+parity passed (exit **0**). A host SQLite smoke check of the escaped sibling-path
+selection passed (exit **0**); this is not Android MediaProvider execution.
+
+**Security/storage status:** both SFTP paths continue to require a nonempty
+known_hosts file and load it before connecting; no trust bypass, provider surgery,
+algorithm downgrade, or additional broad-storage permission was introduced.
+Legacy sidecar discovery queries MediaStore only with the existing read permission
+and returns a content URI. Android 10+ scoped-storage lookup remains
+`RELATIVE_PATH` based.
+Existing backup exclusions and cache-only FileProvider exposure remain unchanged.
+
+**Runtime evidence limits:** `adb devices` listed no attached device and no
+emulator was available. Gradle unit tests here run on the JVM with Robolectric;
+they are not Android instrumentation. No instrumentation suite, physical device,
+emulator, API 23–25/API 29 provider test, real filesystem/MediaProvider sidecar
+test, live OpenSSH negotiation, or device audio/GL/performance measurement ran.
+SSH negotiation/provider behavior and actual hardware performance remain follow-up
+checks, not verified claims.
+
+### Part 3 commits
+
+Starting HEAD was `065756fe0ecafb4a16e87226dc2394f314b4f2ca`; the ordered Part 3
+implementation commits before this final audit update are:
+
+| Commit | Change |
+|---|---|
+| `98e11af72825309bce4d7d41fd064d8082bde754` | Record SSHJ/provider compatibility and known_hosts audit. |
+| `c5b57eb617389312847f5536bf7cd22399cedfef` | Label approximate PCM energy visualization accurately. |
+| `be94be27e5b8a42527ab9986a0de6447954abb30` | Restore permission-bounded legacy MediaStore sidecar lookup. |
+| `a92e09dd0dd0162ecb7fcf2d5b8b31f588cb2e75` | Release platform virtualizer after setup failure. |
+| `92ba5e9afaf5fa2aed1fb0e4040c333a797ec4c5` | Clarify lifecycle/performance audit evidence. |
+| `7c1700ae236c11eaf66815e1a4e9b77d55fd0ad0` | Fix the Media3 unstable-API lint diagnostic. |
+
+The final audit-document commit SHA and final remote/working-tree equality are
+recorded in the repository history and the accompanying completion report.
