@@ -578,8 +578,8 @@ fun VideoPlayerScreen(
 
     // ------------------------------------------------- brightness and volume
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val maxVolume = remember(audioManager) {
-        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    var maxVolume by remember(audioManager) {
+        mutableIntStateOf(audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15)
     }
     var brightness by remember {
         val initial = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -820,10 +820,21 @@ fun VideoPlayerScreen(
                         speedBoostLocked = false
                     }
                 },
-                onDragStart = {
+                onDragStart = { axis, startXFraction ->
                     chromeVisible = false
                     seekGestureActive = false
                     brightnessGestureActive = false
+                    val action = if (startXFraction < 0.5f) {
+                        settings.gestureVerticalLeft
+                    } else settings.gestureVerticalRight
+                    if (axis == DragAxis.VERTICAL && action == GestureAction.VOLUME) {
+                        audioManager?.let { manager ->
+                            runCatching { readMusicVolume(manager) }.getOrNull()?.let { snapshot ->
+                                maxVolume = snapshot.max
+                                volume = snapshot.fraction
+                            }
+                        }
+                    }
                 },
                 onDrag = { axis, startXFraction, dxFraction, dyFraction ->
                     if (axis == DragAxis.HORIZONTAL) {
@@ -2364,7 +2375,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
     onLongPressEnd: () -> Unit,
     onPinch: (Float, Float, Float) -> Unit,
     onPinchEnd: () -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (DragAxis, Float) -> Unit,
     onDrag: (DragAxis, Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) = coroutineScope {
@@ -2473,7 +2484,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 // Keep the original touch origin for left/right zone detection and
                 // include the movement that crossed touch slop in the first update.
                 previous = down.position
-                onDragStart()
+                onDragStart(lockedAxis ?: DragAxis.VERTICAL, origin.x / width)
             }
             if (dragging) {
                 val dx = change.position.x - previous.x
