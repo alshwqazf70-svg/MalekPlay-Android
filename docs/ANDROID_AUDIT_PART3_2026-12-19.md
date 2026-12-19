@@ -1,0 +1,84 @@
+# Android compatibility, audio and lifecycle audit — 19 December 2026
+
+Repository: `alshwqazf70-svg/MalekPlay-Android`\
+Branch: `arena/b1fc4fe7-malekplay-android`\
+Starting HEAD: `065756fe0ecafb4a16e87226dc2394f314b4f2ca`
+
+This dated follow-up records Part 3 work separately from the earlier Android
+audit. It distinguishes static/source or JVM evidence from Android runtime and
+server interoperability evidence. No claim of a physical-device, instrumentation,
+performance, thermal, PSNR or SSIM measurement is made unless explicitly recorded.
+
+## 1. SSHJ, BouncyCastle and Android provider compatibility
+
+**Status: audited statically; no provider or SSH algorithm change made.**
+
+### Verified from this checkout
+
+- `debugRuntimeClasspath` resolves SSHJ `0.40.0`, BouncyCastle `bcprov-jdk18on`
+  `1.80.2` (selected over transitive `1.80`/`1.79`), `bcpkix-jdk18on` `1.80`,
+  and `bcutil-jdk18on` `1.80.2`. `app/build.gradle.kts` enables core-library
+  desugaring `2.1.5`. The dependency graph command was `:app:dependencies
+  --configuration debugRuntimeClasspath`; exit code **0**.
+- The app calls `new SSHClient()` and does not supply a custom SSHJ `Config`.
+  SSHJ bytecode confirms this selects `DefaultConfig`. The configuration source
+  offers KEX families including Curve25519, ECDH/NIST and finite-field DH;
+  host-key families including Ed25519, ECDSA, RSA/SHA-2 and legacy RSA/DSA
+  entries; AES-GCM/CTR/CBC and OpenSSH ChaCha20-Poly1305 cipher candidates; and
+  several legacy cipher/MAC candidates. This is a **library candidate/default
+  configuration list**, not a measured or guaranteed negotiated set. SSHJ
+  conditionally filters cipher factories when its runtime initialization probe
+  fails. The actual offer and selected KEX, host-key signature, cipher and MAC
+  depend on provider availability and the server proposal.
+- SSHJ `SecurityUtils` attempts to register the bundled BouncyCastle provider
+  under its own provider name. It does not replace an already registered
+  same-name provider. Its registration path probes algorithms, records a provider
+  name, and later obtains JCA/JCE services by provider name. Android's built-in
+  `BC` may therefore be the provider used if it is present; inspecting desktop
+  JDK services or the bundled BouncyCastle jar cannot establish Android's
+  API/OEM-specific algorithm support. Blindly removing or replacing Android's
+  provider would alter process-wide crypto behavior and was not done.
+- Both `SftpClient.list` and `NetworkMediaDataSource.openSftp` check a non-empty,
+  app-private `known_hosts` file, call `ssh.loadKnownHosts(...)`, and only then
+  connect. SSHJ bytecode shows `loadKnownHosts(File)` installs an
+  `OpenSSHKnownHosts` verifier. No permissive verifier or host-key bypass is
+  installed. Credentials remain app-private; password character arrays are
+  cleared in `finally`; timeouts are configured; disconnect/close paths are
+  present.
+- Existing `LegacyNetworkApisInstrumentedTest` exercises SSHJ Base64 and SMBJ
+  `Instant` desugaring. It does not execute SSH negotiation or test actual
+  providers/servers.
+
+### Not verified / required follow-up
+
+- API 23–25 and API 29 Android runtime provider inventories, provider precedence,
+  and real SSHJ operations were not executed here. JVM unit tests and an APK build
+  cannot establish them.
+- No live OpenSSH server test captured client/server proposals or the negotiated
+  algorithms, checked mismatch/unknown-host rejection, or exercised known-host
+  rotation. Add device tests against a controlled OpenSSH server before claiming
+  those properties. Cover modern RSA-SHA2/Ed25519/ECDSA keys where supported and
+  document any server compatibility constraints; do not silently re-enable weak
+  suites to make an endpoint connect.
+- No provider surgery, SSH algorithm filtering, SSHJ/BouncyCastle version upgrade,
+  or fallback trust policy change was justified by static inspection alone.
+  Security review: known-host verification paths retained; algorithm negotiation
+  and API compatibility remain **unverified at runtime**.
+
+### Files, tests and commit
+
+- Production files audited: `app/src/main/java/com/malekplay/network/SftpClient.kt`,
+  `app/src/main/java/com/malekplay/player/NetworkMediaDataSource.kt`,
+  `app/src/main/java/com/malekplay/network/NetworkClientTimeouts.kt`,
+  `app/build.gradle.kts`.
+- Existing test inspected: `app/src/androidTest/java/com/malekplay/network/LegacyNetworkApisInstrumentedTest.kt`;
+  not run in this environment.
+- Static dependency/bytecode inspection only; no new tests or production code
+  changes for this item. The dependency graph command exited **0**.
+- Documentation commit SHA: recorded below after push.
+
+## Remaining Part 3 items
+
+Items 2–5 (PCM visualization accuracy, legacy subtitle discovery, resource and
+lifecycle audit, and full validation) are pending and will be recorded here only
+after investigation and their required validation.
