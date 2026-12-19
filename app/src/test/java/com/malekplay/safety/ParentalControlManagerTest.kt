@@ -78,6 +78,37 @@ class ParentalControlManagerTest {
         assertTrue(manager.remainingLockoutSeconds() > 0)
     }
 
+    @Test fun lockoutProgressesAcrossExpiryAndProcessRecreationAndResetsOnSuccess() {
+        manager.setPin("4826")
+        val prefs = context.getSharedPreferences("malekplay_family", Context.MODE_PRIVATE)
+        listOf(60, 300, 1800, 1800).forEach { seconds ->
+            repeat(5) { assertFalse(manager.verifyPin("1111")) }
+            manager = ParentalControlManager(context)
+            assertTrue(manager.remainingLockoutSeconds() in (seconds - 2)..seconds)
+            assertFalse(manager.verifyPin("4826"))
+            // Simulate expiry without clearing persisted failure history.
+            prefs.edit().putLong("pin_lock_until", System.currentTimeMillis() - 1).commit()
+        }
+        assertTrue(manager.verifyPin("4826"))
+        assertEquals(0, prefs.getInt("pin_failures", -1))
+        repeat(5) { assertFalse(manager.verifyPin("1111")) }
+        assertTrue(manager.remainingLockoutSeconds() in 58..60)
+    }
+
+    @Test fun legacyExpiredLockoutRetainsFirstThresholdAndHash() {
+        manager.setPin("4826")
+        val prefs = context.getSharedPreferences("malekplay_family", Context.MODE_PRIVATE)
+        val hash = prefs.getString("pin_hash", null)
+        val salt = prefs.getString("pin_salt", null)
+        prefs.edit().putInt("pin_failures", 0)
+            .putLong("pin_lock_until", System.currentTimeMillis() - 1).commit()
+        manager = ParentalControlManager(context)
+        repeat(5) { assertFalse(manager.verifyPin("1111")) }
+        assertTrue(manager.remainingLockoutSeconds() in 298..300)
+        assertEquals(hash, prefs.getString("pin_hash", null))
+        assertEquals(salt, prefs.getString("pin_salt", null))
+    }
+
     @Test
     fun arabicIndicPinDigitsAreAcceptedConsistently() {
         manager.setPin("٤٨٢٦")
