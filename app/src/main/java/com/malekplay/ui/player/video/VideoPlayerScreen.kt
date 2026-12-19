@@ -2618,7 +2618,7 @@ private suspend fun captureAndSave(
         if (!copied) return@withContext false
         withContext(Dispatchers.IO) save@{
             if (isEmptyScreenshot(bitmap)) return@save false
-            val safeTitle = title.replace(Regex("[^A-Za-z0-9\\-_ ]"), "").take(48).ifBlank { "frame" }
+            val safeTitle = screenshotSafeTitle(title)
             storeScreenshot(context.contentResolver, bitmap, safeTitle)
         }
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
