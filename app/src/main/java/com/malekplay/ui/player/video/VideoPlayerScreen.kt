@@ -3,14 +3,11 @@ package com.malekplay.ui.player.video
 import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
-import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
@@ -111,7 +108,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.malekplay.MainActivity
 import com.malekplay.R
@@ -438,6 +434,7 @@ fun VideoPlayerScreen(
     val aspectMode = AspectMode.entries[aspect]
     var videoZoom by remember { mutableFloatStateOf(1f) }
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
+    val playerViewUpdates = remember { PlayerViewUpdateState() }
     var videoPanX by remember { mutableFloatStateOf(0f) }
     var videoPanY by remember { mutableFloatStateOf(0f) }
     val latestVideoZoom by rememberUpdatedState(videoZoom)
@@ -1252,18 +1249,20 @@ fun VideoPlayerScreen(
                 }
             },
             update = { view ->
-                view.player = controller
-                view.resizeMode = aspectMode.resizeMode
+                playerViewUpdates.update(
+                    view, controller, aspectMode.resizeMode, settings,
+                    googleSurfaceRouted = googleAiBridge != null && !internalAiFallback
+                )
                 view.videoSurfaceView?.let { surface ->
                     applyVideoSurfaceTransform(surface, videoZoom, videoPanX, videoPanY)
                 }
-                applySubtitleStyle(view, settings)
-                playerView = view
+                if (playerView !== view) playerView = view
             },
             onRelease = { view ->
                 view.videoSurfaceView?.let { applyVideoSurfaceTransform(it, 1f, 0f, 0f) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                 googleAiBridge = null
+                playerViewUpdates.clear()
                 view.player = null
                 playerView = null
             }
@@ -2301,25 +2300,6 @@ fun VideoPlayerScreen(
     LaunchedEffect(currentVideoId) {
         boostLockedAfterRelease = false
     }
-}
-
-/** Pushes the saved subtitle look onto the platform SubtitleView. */
-@UnstableApi
-private fun applySubtitleStyle(view: PlayerView, settings: com.malekplay.domain.model.PlayerSettings) {
-    val subtitles = view.subtitleView ?: return
-    subtitles.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleSizeSp.toFloat())
-    subtitles.setBottomPaddingFraction(settings.subtitleBottomPadding / 100f)
-    subtitles.setStyle(
-        CaptionStyleCompat(
-            settings.subtitleColorInt,
-            if (settings.subtitleBackground) AndroidColor.BLACK else AndroidColor.TRANSPARENT,
-            AndroidColor.TRANSPARENT,
-            if (settings.subtitleBackground) CaptionStyleCompat.EDGE_TYPE_OUTLINE
-            else CaptionStyleCompat.EDGE_TYPE_NONE,
-            AndroidColor.BLACK,
-            if (settings.subtitleBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        )
-    )
 }
 
 // ------------------------------------------------------------------- sheets
