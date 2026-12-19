@@ -157,7 +157,6 @@ fun AudioPlayerScreen(
         processingMetrics.processedFrames > 0L -> "مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد."
         else -> "لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن."
     }
-    val waveform by viewModel.audioEffects.waveform.collectAsStateWithLifecycle()
     val pcmSpectrum by viewModel.audioEffects.pcmSpectrum.collectAsStateWithLifecycle()
 
     var media by remember { mutableStateOf<DomainMedia?>(null) }
@@ -250,7 +249,6 @@ fun AudioPlayerScreen(
         viewModel.audioEffects.setPcmSpectrumEnabled(true)
         onDispose {
             viewModel.audioEffects.setPcmSpectrumEnabled(false)
-            viewModel.audioEffects.stopVisualizer()
         }
     }
 
@@ -290,9 +288,7 @@ fun AudioPlayerScreen(
         label = "audio-ambient-secondary"
     )
 
-    val activeSpectrum = remember(pcmSpectrum, waveform) {
-        if (pcmSpectrum.any { it > 0.005f }) pcmSpectrum else waveform
-    }
+    val activeSpectrum = pcmSpectrum
     val bassEnergy = remember(activeSpectrum, isPlaying) {
         if (!isPlaying) 0f
         else (activeSpectrum.take(6).sum() / 6f).coerceIn(0f, 1f)
@@ -849,7 +845,7 @@ fun AudioPlayerScreen(
     }
 }
 
-/** Mirrored live spectrum powered directly by the PCM equalizer tap (with platform Visualizer fallback). */
+/** Mirrored live spectrum powered directly by the PCM equalizer tap. */
 @Composable
 private fun VisualizerBars(
     waveform: FloatArray,
