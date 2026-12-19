@@ -134,6 +134,32 @@ android {
     }
 }
 
+// Only real PlayerView tests need the merged app manifest and resource APK. Keep
+// ordinary Robolectric tests on their existing no-manifest SDK/application defaults.
+// AGP registers variant test tasks after evaluation, so capture their configured
+// classpaths here before removing the Build System API metadata from the main task.
+afterEvaluate {
+    listOf("Debug", "Release").forEach { variant ->
+        val unitTest = tasks.named<Test>("test${variant}UnitTest").get()
+        val resourceClasspath = unitTest.classpath
+        val resourceTests = tasks.register<Test>("test${variant}PlayerViewWithResources") {
+            group = "verification"
+            description = "Runs real PlayerView tests with the $variant Android resources."
+            testClassesDirs = unitTest.testClassesDirs
+            classpath = resourceClasspath
+            systemProperties(unitTest.systemProperties)
+            filter.includeTestsMatching("com.malekplay.player.PlayerViewUpdateStateTest")
+            dependsOn(resourceClasspath, testClassesDirs)
+        }
+        unitTest.filter.excludeTestsMatching("com.malekplay.player.PlayerViewUpdateStateTest")
+        unitTest.classpath = resourceClasspath.filter {
+            !it.resolve("com/android/tools/test_config.properties").isFile
+        }
+        // Full and targeted unit-test invocations must retain real-view coverage.
+        unitTest.dependsOn(resourceTests)
+    }
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
     arg("room.incremental", "true")

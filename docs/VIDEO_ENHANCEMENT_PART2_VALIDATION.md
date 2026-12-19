@@ -40,9 +40,30 @@ subtitle styling, Android 14 synchronization and finite shader uniforms.
 
 Targeted validation after each improvement uses `:app:testDebugUnitTest --tests
 'com.malekplay.player.*'`. Full unit and resource-audit checks are also required
-before handoff. Resource-backed Robolectric tests run at SDK 28 by default because
-Robolectric 4.14.1 cannot use the app's target SDK 36; explicit SDK annotations still
-take precedence. App minimum/target SDK and release versions are unchanged.
+before handoff. The unit-test task also runs `testDebugPlayerViewWithResources`
+(or the Release equivalent), isolating real `PlayerView` coverage with AGP's merged
+manifest and resource APK. That class explicitly selects SDK 28 because Robolectric
+4.14.1 cannot use the app's target SDK 36. Ordinary tests retain the previous
+no-manifest defaults (SDK/target 21), with explicit SDK annotations still taking
+precedence. `RobolectricIsolationTest` guards this boundary. App minimum/target SDK
+and release versions are unchanged.
+
+The initial full-suite run failed with 18 vault-browser test failures after globally
+enabling resource-backed SDK 28 testing. In particular, Robolectric's legacy
+`ShadowContentResolver.query` called a newer `DocumentsProvider` overload that
+rejects pre-Android-O query arguments. Isolating the resource-backed task restores
+the existing tests' environment without modifying vault functionality or assertions.
+
+Final corrected validation (2026-12-19):
+
+| Check | Result | Exit code |
+| --- | --- | --- |
+| Targeted player, affected vault-browser and isolation tests | Passed, including all three resource-backed PlayerView tests | 0 |
+| Full unit suite plus resource-backed PlayerView task | 1,095 tests across 140 classes; zero failures/errors; two skipped | 0 |
+| Resource audit | Four tests passed | 0 |
+| Production GLSL compilation and software-rendered source equivalence | Passed, including the mediump fragment variant | 0 |
+| Software GLES rendering | Passed; evidence below | 0 |
+| `git diff --check` | Passed | 0 |
 
 ### Software GLES evidence (2026-12-19)
 
