@@ -238,3 +238,14 @@ implementation commits before this final audit update are:
 
 The final audit-document commit SHA and final remote/working-tree equality are
 recorded in the repository history and the accompanying completion report.
+
+
+## Follow-up fixes on branch `arena/b1fc4fe7-malekplay-android`
+
+The follow-up review at branch head `b8590d6467f3fafdf852a321b250250b2ae99114` found and corrected two player defects:
+- Screenshot capture no longer rejects successful black or transparent frames based on pixel color. PixelCopy/TextureView capture success and storage success are the validity checks; regression coverage now saves black and transparent bitmap frames.
+- Google spatial processing is not started when vibrance is requested, because that backend has no vibrance control. The existing `ADAPTIVE_IDLE` transition deliberately activates the internal GPU path with all requested stages, avoiding silent loss of color processing. A policy regression covers combined spatial + vibrance requests.
+
+The follow-up also moved remaining player diagnostics, remote-output labels, GPU fallback messages, and Google bridge user-facing errors into matched English/Arabic resources.
+
+CI evidence for the pre-follow-up head `b8590d6467f3fafdf852a321b250250b2ae99114`: Android lint, JVM unit tests, universal Debug APK, universal Release APK, Google Play AAB, and desktop companion protocol tests all completed successfully in workflow run [50520243278](https://github.com/alshwqazf70-svg/MalekPlay-Android/actions/runs/50520243278). These results do not validate this follow-up source until a new workflow run passes. Physical-device tests, real low-resolution footage quality comparisons, and thermal/performance measurements remain required.

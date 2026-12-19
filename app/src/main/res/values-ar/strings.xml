@@ -842,4 +842,38 @@
     <string name="player_queue_empty">لا يوجد فيديو في قائمة التشغيل الحالية.</string>
     <string name="player_queue_no_next">هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة.</string>
     <string name="player_queue_no_previous">هذا أول فيديو في القائمة.</string>
+
+    <!-- تشخيصات المشغل والإخراج البعيد ورسائل Google AI -->
+    <string name="player_google_ai_gpu_active">يعالج محرك GPU المدمج إطارات الفيديو مع تحسين التفاصيل وتقليل الضوضاء.</string>
+    <string name="player_google_ai_gpu_waiting">تم تجهيز مسار GPU؛ ننتظر أول إطار تتم معالجته.</string>
+    <string name="player_google_ai_gpu_unavailable">تعذر تشغيل محرك GPU على مسار الإخراج الحالي. لم يتم تغيير سطح الفيديو الأصلي.</string>
+    <string name="player_google_ai_internal_banner">تحسين الفيديو يعمل عبر محرك GPU المدمج (الوضع الذكي).</string>
+    <string name="player_google_ai_remote_playback">تحسين الفيديو بالذكاء الاصطناعي غير متاح أثناء التشغيل عن بُعد.</string>
+    <string name="player_google_ai_android_requirement">يتطلب تحسين Google AI نظام Android 11 أو أحدث.</string>
+    <string name="player_google_ai_surface_routing_unavailable">المشغل الحالي لا يدعم توجيه سطح إخراج الفيديو.</string>
+    <string name="player_google_ai_local_only">يتوفر تحسين Google AI للتشغيل المحلي فقط.</string>
+    <string name="player_google_ai_clear_source_required">يتطلب Google AI مصدراً واضحاً غير محمي بإدارة الحقوق الرقمية (DRM).</string>
+    <string name="player_google_ai_source_scheme_unsupported">لا يدعم مسار Google AI نوع هذا المصدر (%1$s). سيُستخدم محرك GPU المدمج.</string>
+    <string name="player_google_ai_unknown_scheme">غير معروف</string>
+    <string name="player_google_ai_geometry_unsupported">يتطلب هذا الفيديو تصحيحاً للدوران أو نسبة أبعاد البكسل لا يدعمه مسار Google.</string>
+    <string name="player_google_ai_original_surface_lost">تم فقدان سطح إخراج الفيديو الأصلي.</string>
+    <string name="player_google_ai_input_surface_invalid">أعاد Google AI سطح إدخال غير صالح.</string>
+    <string name="player_google_ai_route_failed">تعذر توجيه إطارات الفيديو إلى Google AI. ستتم استعادة الإخراج الأصلي.</string>
+    <string name="player_google_ai_device_unsupported">هذا الجهاز لا يدعم تحسين الفيديو عبر Google AI.</string>
+    <string name="player_google_ai_initialization_failed">تعذر تهيئة تحسين الفيديو عبر Google AI.</string>
+    <string name="player_diag_shader_programs">برامج Shader المنشأة: %1$d</string>
+    <string name="player_diag_configure_calls">مرات تهيئة الأبعاد: %1$d</string>
+    <string name="player_diag_draw_calls">مرات استدعاء drawFrame: %1$d</string>
+    <string name="player_diag_draw_successes">عمليات رسم OpenGL الناجحة: %1$d</string>
+    <string name="player_diag_rendered_frames">إطارات الإخراج التي أكدها Media3: %1$d</string>
+    <string name="player_diag_output_type">نوع مخرج الفيديو: %1$s</string>
+    <string name="player_diag_last_dimensions">آخر أبعاد مهيأة: %1$d×%2$d</string>
+    <string name="player_diag_pipeline_stage">آخر مرحلة في مسار المعالجة: %1$s</string>
+    <string name="player_remote_tv">جهاز تلفزيون</string>
+    <string name="player_remote_volume_percent">الصوت: %1$d%%</string>
+    <string name="player_remote_volume">صوت التلفزيون</string>
+    <string name="player_remote_capabilities">قدرات الجهاز: %1$s.</string>
+    <string name="player_remote_change_output">تغيير التلفزيون أو الإخراج إلى الكمبيوتر</string>
+    <string name="player_remote_stop_cast">إيقاف الإرسال والعودة إلى الهاتف</string>
+    <string name="player_remote_continue_tv">متابعة التشغيل على التلفزيون</string>
 </resources>

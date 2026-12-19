@@ -838,4 +838,38 @@
     <string name="player_queue_empty">There is no video in the current queue.</string>
     <string name="player_queue_no_next">This is the last video in the queue. Add more videos or turn on repeat to keep watching.</string>
     <string name="player_queue_no_previous">This is the first video in the queue.</string>
+
+    <!-- Player diagnostics, remote output and Google AI fallback -->
+    <string name="player_google_ai_gpu_active">The built-in GPU engine is processing video frames with detail enhancement and noise reduction.</string>
+    <string name="player_google_ai_gpu_waiting">The GPU path is ready; waiting for the first processed frame.</string>
+    <string name="player_google_ai_gpu_unavailable">The GPU engine could not start on this output path. The original video surface was left unchanged.</string>
+    <string name="player_google_ai_internal_banner">Built-in GPU video enhancement is active (Smart mode).</string>
+    <string name="player_google_ai_remote_playback">AI enhancement is unavailable during remote playback.</string>
+    <string name="player_google_ai_android_requirement">Google AI enhancement requires Android 11 or newer.</string>
+    <string name="player_google_ai_surface_routing_unavailable">The current player does not support video surface routing.</string>
+    <string name="player_google_ai_local_only">Google AI enhancement is available only for local playback.</string>
+    <string name="player_google_ai_clear_source_required">Google AI requires a clear, non-DRM video source.</string>
+    <string name="player_google_ai_source_scheme_unsupported">Google AI surface routing does not support this source type (%1$s). The built-in GPU engine will be used.</string>
+    <string name="player_google_ai_unknown_scheme">unknown</string>
+    <string name="player_google_ai_geometry_unsupported">This video requires rotation or pixel-aspect correction that the Google surface path does not support.</string>
+    <string name="player_google_ai_original_surface_lost">The original video output surface was destroyed.</string>
+    <string name="player_google_ai_input_surface_invalid">Google AI returned an invalid input surface.</string>
+    <string name="player_google_ai_route_failed">Could not route decoded video into Google AI. The original output will be restored.</string>
+    <string name="player_google_ai_device_unsupported">This device does not support Google AI video enhancement.</string>
+    <string name="player_google_ai_initialization_failed">Could not initialize Google AI video enhancement.</string>
+    <string name="player_diag_shader_programs">Shader programs created: %1$d</string>
+    <string name="player_diag_configure_calls">Dimension configuration calls: %1$d</string>
+    <string name="player_diag_draw_calls">drawFrame calls: %1$d</string>
+    <string name="player_diag_draw_successes">Successful OpenGL draws: %1$d</string>
+    <string name="player_diag_rendered_frames">Media3-confirmed output frames: %1$d</string>
+    <string name="player_diag_output_type">Video output type: %1$s</string>
+    <string name="player_diag_last_dimensions">Last configured dimensions: %1$d×%2$d</string>
+    <string name="player_diag_pipeline_stage">Last pipeline stage: %1$s</string>
+    <string name="player_remote_tv">TV device</string>
+    <string name="player_remote_volume_percent">Volume: %1$d%%</string>
+    <string name="player_remote_volume">TV volume</string>
+    <string name="player_remote_capabilities">Device capabilities: %1$s.</string>
+    <string name="player_remote_change_output">Change TV or computer output</string>
+    <string name="player_remote_stop_cast">Stop casting and return to phone</string>
+    <string name="player_remote_continue_tv">Continue on TV</string>
 </resources>

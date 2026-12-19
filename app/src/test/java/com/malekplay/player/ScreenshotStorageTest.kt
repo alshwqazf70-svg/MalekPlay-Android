@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
-import com.malekplay.ui.player.video.isEmptyScreenshot
 import com.malekplay.ui.player.video.storeScreenshot
 import java.io.File
 import java.io.FileNotFoundException
@@ -43,8 +42,8 @@ class ScreenshotStorageTest {
         ShadowContentResolver.registerProviderInternal("media", provider)
     }
 
-    private suspend fun save(title: String = "frame"): Boolean {
-        val bitmap = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+    private suspend fun save(title: String = "frame", color: Int = Color.RED): Boolean {
+        val bitmap = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         return try {
             storeScreenshot(resolver, bitmap, title) { File(folder.root, "Pictures") }
         } finally { bitmap.recycle() }
@@ -86,16 +85,10 @@ class ScreenshotStorageTest {
         assertEquals(2, provider.deletes)
     }
 
-    @Test fun blackAndTransparentFramesAreRejected() {
-        val image = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888)
-        try {
-            image.eraseColor(Color.RED)
-            assertFalse(isEmptyScreenshot(image))
-            image.eraseColor(Color.BLACK)
-            assertTrue(isEmptyScreenshot(image))
-            image.eraseColor(Color.TRANSPARENT)
-            assertTrue(isEmptyScreenshot(image))
-        } finally { image.recycle() }
+    @Test fun validBlackAndTransparentFramesAreSaved() = runBlocking {
+        assertTrue("A fully black video frame is valid content", save("black", Color.BLACK))
+        assertTrue("A transparent frame must not be rejected by a color heuristic", save("transparent", Color.TRANSPARENT))
+        assertEquals(0, provider.deletes)
     }
 
     class ImageProvider(private val file: File) : ContentProvider() {

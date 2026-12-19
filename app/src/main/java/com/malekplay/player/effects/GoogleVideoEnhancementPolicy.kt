@@ -10,14 +10,14 @@ data class GoogleVideoEnhancementPlan(val upscaleVideo: Boolean = false, val den
     val needsSession: Boolean get() = upscaleVideo || denoiseVideo
 }
 
-/** Google's binary options cannot express light filter strengths; skip unnecessary sessions. */
+/** Vibrance is not exposed by Google's spatial session. Combined color/spatial requests use the internal GPU pipeline so no requested stage is silently dropped. */
 object GoogleVideoEnhancementPolicy {
     fun resolve(
         adaptive: AdaptiveVideoEnhancement,
         request: VideoEnhancementRequest,
         tuning: VideoEnhancementTuning
     ): GoogleVideoEnhancementPlan {
-        if (!adaptive.validSource || !tuning.spatialProcessingAllowed || tuning.workloadScale < 0.6f) {
+        if (request.vibrance || !adaptive.validSource || !tuning.spatialProcessingAllowed || tuning.workloadScale < 0.6f) {
             return GoogleVideoEnhancementPlan()
         }
         return GoogleVideoEnhancementPlan(

@@ -12,16 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** SurfaceView.draw() commonly returns transparent/black pixels, not the video frame. */
-internal fun isEmptyScreenshot(bitmap: Bitmap): Boolean {
-    val row = IntArray(bitmap.width)
-    for (y in 0 until bitmap.height) {
-        bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
-        if (row.any { (it ushr 24) != 0 && (it and 0x00ffffff) != 0 }) return false
-    }
-    return true
-}
-
 /** Every unsuccessful exit removes its row and legacy file. */
 internal suspend fun storeScreenshot(
     resolver: ContentResolver,

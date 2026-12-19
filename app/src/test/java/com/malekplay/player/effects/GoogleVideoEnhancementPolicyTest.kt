@@ -29,6 +29,23 @@ class GoogleVideoEnhancementPolicyTest {
         assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(360), VideoEnhancementRequest(false, false), cool).needsSession)
     }
 
+    @Test fun vibranceRequestsUseInternalPipelineInsteadOfDroppingColorProcessing() {
+        val source = adaptive(360)
+        val combined = GoogleVideoEnhancementPolicy.resolve(
+            source, VideoEnhancementRequest(upscale = true, denoise = true, vibrance = true), cool
+        )
+        assertFalse(combined.needsSession)
+        assertFalse(combined.upscaleVideo)
+        assertFalse(combined.denoiseVideo)
+
+        val spatialOnly = GoogleVideoEnhancementPolicy.resolve(
+            source, VideoEnhancementRequest(upscale = true, denoise = true, vibrance = false), cool
+        )
+        assertTrue(spatialOnly.needsSession)
+        assertTrue(spatialOnly.upscaleVideo)
+        assertTrue(spatialOnly.denoiseVideo)
+    }
+
     @Test fun missingSourceAndSevereHeatNeverCreateAnUnnecessaryGoogleSession() {
         assertFalse(GoogleVideoEnhancementPolicy.resolve(AdaptiveVideoEnhancement(), VideoEnhancementRequest(), cool).needsSession)
         listOf(3, 4, 5, 6).forEach { heat ->

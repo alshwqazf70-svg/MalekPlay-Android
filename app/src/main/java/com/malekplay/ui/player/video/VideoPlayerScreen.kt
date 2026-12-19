@@ -1032,15 +1032,15 @@ fun VideoPlayerScreen(
                     GoogleMediaEnhancementState.INTERNAL_GPU_WAITING_FOR_FIRST_FRAME
                 }
                 googleAiProgress = 0
-                googleAiMessage = if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
-                    "محرك GPU يعالج إطارات الفيديو فعلياً مع تحسين التفاصيل وتقليل الضوضاء"
+                googleAiMessage = context.getString(if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
+                    R.string.player_google_ai_gpu_active
                 } else {
-                    "تم تجهيز مسار GPU؛ ننتظر أول إطار تتم معالجته قبل تأكيد عمل التحسين"
-                }
+                    R.string.player_google_ai_gpu_waiting
+                })
             } else {
                 internalAiFallback = false
                 googleAiState = GoogleMediaEnhancementState.UNSUPPORTED
-                googleAiMessage = "تعذر تشغيل محرك GPU على مسار الإخراج الحالي؛ لم يتم تغيير سطح الفيديو."
+                googleAiMessage = context.getString(R.string.player_google_ai_gpu_unavailable)
             }
         }
     }
@@ -1049,10 +1049,10 @@ fun VideoPlayerScreen(
         if (!internalAiFallback) return@LaunchedEffect
         if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
             googleAiState = GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE
-            googleAiMessage = "محرك GPU يعالج إطارات الفيديو فعلياً مع تحسين التفاصيل وتقليل الضوضاء"
+            googleAiMessage = context.getString(R.string.player_google_ai_gpu_active)
         } else if (googleAiState == GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE) {
             googleAiState = GoogleMediaEnhancementState.INTERNAL_GPU_WAITING_FOR_FIRST_FRAME
-            googleAiMessage = "ننتظر أول إطار تتم معالجته بعد تغيير مسار الفيديو"
+            googleAiMessage = context.getString(R.string.player_google_ai_gpu_waiting)
         }
     }
 
@@ -1225,7 +1225,7 @@ fun VideoPlayerScreen(
         }
         if (showInternalAiBanner) {
             Text(
-                text = "يعمل محرك الذكاء البصري الداخلي عبر GPU (الوضع الذكي)",
+                text = stringResource(R.string.player_google_ai_internal_banner),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 72.dp)
@@ -1918,12 +1918,12 @@ fun VideoPlayerScreen(
                         Text(stringResource(R.string.player_diag_denoise_draws, diagnostics.denoiseDraws))
                         Text(stringResource(R.string.player_diag_detail_draws, diagnostics.detailDraws))
                         Text(stringResource(R.string.player_diag_total_draws, diagnostics.totalShaderDraws))
-                        Text("إنشاء برنامج Shader: ${diagnostics.programCreations}")
-                        Text("استدعاءات تهيئة الأبعاد: ${diagnostics.configureCalls}")
-                        Text("دخول drawFrame: ${diagnostics.drawFrameCalls}")
-                        Text("نجاح رسم OpenGL: ${diagnostics.drawFrameSuccesses}")
-                        Text("تأكيد Media3 لوصول أول إطار للمخرج: ${diagnostics.renderedFirstFrames}")
-                        Text("نوع مخرج العرض: ${diagnostics.lastRenderedOutput}")
+                        Text(stringResource(R.string.player_diag_shader_programs, diagnostics.programCreations))
+                        Text(stringResource(R.string.player_diag_configure_calls, diagnostics.configureCalls))
+                        Text(stringResource(R.string.player_diag_draw_calls, diagnostics.drawFrameCalls))
+                        Text(stringResource(R.string.player_diag_draw_successes, diagnostics.drawFrameSuccesses))
+                        Text(stringResource(R.string.player_diag_rendered_frames, diagnostics.renderedFirstFrames))
+                        Text(stringResource(R.string.player_diag_output_type, diagnostics.lastRenderedOutput))
                         // onRenderedFirstFrame reports an uptime millis value, not a
                         // wall clock, so show it as "since boot" to avoid a nonsense
                         // timestamp in diagnostics.
@@ -1939,8 +1939,8 @@ fun VideoPlayerScreen(
                                     }"
                                 }
                         )
-                        Text("آخر أبعاد مهيأة: ${diagnostics.configuredWidth}×${diagnostics.configuredHeight}")
-                        Text("آخر مرحلة في المسار: ${diagnostics.pipelineStage}")
+                        Text(stringResource(R.string.player_diag_last_dimensions, diagnostics.configuredWidth, diagnostics.configuredHeight))
+                        Text(stringResource(R.string.player_diag_pipeline_stage, diagnostics.pipelineStage))
                         Text(stringResource(R.string.player_diag_renderer_frames, diagnostics.rendererFrames))
                         Text(stringResource(R.string.player_diag_processing_offset, diagnostics.averageProcessingOffsetUs))
                         Text(stringResource(R.string.player_diag_dropped_frames, diagnostics.droppedFrames))
@@ -2192,7 +2192,7 @@ fun VideoPlayerScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = remote?.name ?: "جهاز تلفزيون",
+                            text = remote?.name ?: stringResource(R.string.player_remote_tv),
                             style = MaterialTheme.typography.titleSmall
                         )
                         val isRokuDevice = remote != null &&
@@ -2208,7 +2208,7 @@ fun VideoPlayerScreen(
                                     Icon(Icons.Filled.VolumeDown, contentDescription = "خفض صوت التلفزيون")
                                 }
                                 Text(
-                                    text = dlnaPlayback.volumePercent?.let { "الصوت: $it%" } ?: "صوت التلفزيون",
+                                    text = dlnaPlayback.volumePercent?.let { stringResource(R.string.player_remote_volume_percent, it) } ?: stringResource(R.string.player_remote_volume),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 IconButton(onClick = { viewModel.stepDlnaVolume(true) }) {
@@ -2242,7 +2242,7 @@ fun VideoPlayerScreen(
                         }
                         if (capNotes.isNotEmpty()) {
                             Text(
-                                text = "قدرات هذا الجهاز: ${capNotes.joinToString(" • ")}.",
+                                text = stringResource(R.string.player_remote_capabilities, capNotes.joinToString(" • ")),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2254,7 +2254,7 @@ fun VideoPlayerScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("تغيير التلفزيون أو البث للكمبيوتر")
+                            Text(stringResource(R.string.player_remote_change_output))
                         }
                     }
                 },
@@ -2264,10 +2264,10 @@ fun VideoPlayerScreen(
                             showRemoteOutputDialog = false
                             if (remote != null) viewModel.stopDlnaPlayback(resumeLocal = true)
                         }
-                    ) { Text("إيقاف الإرسال والعودة للهاتف") }
+                    ) { Text(stringResource(R.string.player_remote_stop_cast)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showRemoteOutputDialog = false }) { Text("متابعة على التلفزيون") }
+                    TextButton(onClick = { showRemoteOutputDialog = false }) { Text(stringResource(R.string.player_remote_continue_tv)) }
                 }
             )
         }
@@ -2648,7 +2648,6 @@ private suspend fun captureAndSave(
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (!copied) return@withContext false
         withContext(Dispatchers.IO) save@{
-            if (isEmptyScreenshot(bitmap)) return@save false
             val safeTitle = screenshotSafeTitle(title)
             storeScreenshot(context.contentResolver, bitmap, safeTitle)
         }

@@ -8,6 +8,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.annotation.RequiresApi
+import com.malekplay.R
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
@@ -162,7 +163,7 @@ class GoogleMediaEnhancementPlayerBridge(
             if (deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
                 retryBlocked = true
                 releaseBackend(restoreOutput = true)
-                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "AI enhancement is unavailable during remote playback")
+                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_remote_playback))
             } else {
                 retryBlocked = false
                 scheduleStart()
@@ -248,17 +249,17 @@ class GoogleMediaEnhancementPlayerBridge(
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "Google AI enhancement requires Android 11 or newer")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_android_requirement))
             return
         }
         if (!player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "The current player does not expose video surface routing")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_surface_routing_unavailable))
             return
         }
         if (player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "AI enhancement is available only for local playback")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_local_only))
             return
         }
 
@@ -270,7 +271,7 @@ class GoogleMediaEnhancementPlayerBridge(
             retryBlocked = true
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
-                message = "Google AI requires a clear, non-DRM video source"
+                message = appContext.getString(R.string.player_google_ai_clear_source_required)
             )
             return
         }
@@ -281,7 +282,7 @@ class GoogleMediaEnhancementPlayerBridge(
             retryBlocked = true
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
-                message = "Google AI surface routing does not support source scheme: ${sourceScheme ?: "unknown"}; internal GPU fallback will be used"
+                message = appContext.getString(R.string.player_google_ai_source_scheme_unsupported, sourceScheme ?: appContext.getString(R.string.player_google_ai_unknown_scheme))
             )
             return
         }
@@ -298,7 +299,7 @@ class GoogleMediaEnhancementPlayerBridge(
             kotlin.math.abs(videoSize.pixelWidthHeightRatio - 1f) > 0.001f
         ) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "This video requires rotation or pixel-aspect correction")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_geometry_unsupported))
             return
         }
 
@@ -340,15 +341,15 @@ class GoogleMediaEnhancementPlayerBridge(
                         mainHandler.post {
                             if (!isCurrent(request)) return@post
                             if (!output.isValid) {
-                                fail(request, "The original video output surface was destroyed")
+                                fail(request, appContext.getString(R.string.player_google_ai_original_surface_lost))
                                 return@post
                             }
                             if (!inputSurface.isValid) {
-                                fail(request, "Google AI returned an invalid input surface")
+                                fail(request, appContext.getString(R.string.player_google_ai_input_surface_invalid))
                                 return@post
                             }
                             if (!player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
-                                fail(request, "The player no longer allows video surface routing")
+                                fail(request, appContext.getString(R.string.player_google_ai_surface_routing_unavailable))
                                 return@post
                             }
                             // Register the routed surface before changing the player so
@@ -358,7 +359,7 @@ class GoogleMediaEnhancementPlayerBridge(
                                 player.setVideoSurface(inputSurface)
                                 publish(GoogleMediaEnhancementState.WAITING_FOR_FIRST_FRAME)
                             } catch (error: Throwable) {
-                                fail(request, error.message ?: "Could not route decoded video into Google AI")
+                                fail(request, appContext.getString(R.string.player_google_ai_route_failed))
                             }
                         }
                     }
@@ -411,7 +412,7 @@ class GoogleMediaEnhancementPlayerBridge(
                             if (isCurrent(request)) {
                                 retryBlocked = true
                                 releaseBackend(restoreOutput = true)
-                                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "This device does not support Google AI enhancement")
+                                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_device_unsupported))
                             }
                         }
                     }
@@ -423,7 +424,7 @@ class GoogleMediaEnhancementPlayerBridge(
             )
         } catch (error: Throwable) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.FAILED, message = error.message ?: "Could not initialize Google AI enhancement")
+            publish(GoogleMediaEnhancementState.FAILED, message = appContext.getString(R.string.player_google_ai_initialization_failed))
             return
         }
         if (!isCurrent(request)) {
