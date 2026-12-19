@@ -540,10 +540,12 @@ class PlayerViewModel @Inject constructor(
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             _repeatMode.value = repeatMode
+            refreshQueueNavigationAvailability()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _shuffleEnabled.value = shuffleModeEnabled
+            refreshQueueNavigationAvailability()
         }
 
         override fun onPlayerError(error: PlaybackException) {
