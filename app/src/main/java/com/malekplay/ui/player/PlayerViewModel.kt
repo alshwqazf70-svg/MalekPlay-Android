@@ -266,7 +266,7 @@ class PlayerViewModel @Inject constructor(
     // shader chain instead of leaving them on a frozen picture.
     private val _gpuRecoveryMessage = MutableStateFlow<String?>(null)
     val gpuRecoveryMessage: StateFlow<String?> = _gpuRecoveryMessage.asStateFlow()
-    private var lastGpuRecoveryCount = 0
+    private val gpuRecoveryCounter = GpuRecoveryCounter()
     private val _videoEnhancementDiagnostics = MutableStateFlow(VideoEnhancementDiagnostics())
     val videoEnhancementDiagnostics: StateFlow<VideoEnhancementDiagnostics> = _videoEnhancementDiagnostics.asStateFlow()
     val videoUpscalingError: StateFlow<String?> = _videoUpscalingError.asStateFlow()
@@ -417,9 +417,8 @@ class PlayerViewModel @Inject constructor(
                     _isPlaying.value = connected.isPlaying
                     publishPlayerSnapshot(connected)
                     publishQueueNavigationAvailability(connected)
-                    // A reconnected session may be a brand-new service whose recovery
-                    // counter restarts at zero; compare against zero from now on.
-                    lastGpuRecoveryCount = 0
+                    // The first snapshot synchronizes with the service without replaying old notices.
+                    gpuRecoveryCounter.reset()
                     _gpuRecoveryMessage.value = null
                     refreshVideoEffectState()
                     if (connected.isPlaying) startTicker()
@@ -661,9 +660,10 @@ class PlayerViewModel @Inject constructor(
                     state.getString(PlaybackVideoEffects.KEY_STATE_EFFECTIVE_PROFILE)
                 )
                 val downgradeReason = state.getString(PlaybackVideoEffects.KEY_STATE_DOWNGRADE_REASON)
-                val gpuRecoveryCount = state.getInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT, 0)
-                if (gpuRecoveryCount > lastGpuRecoveryCount) {
-                    lastGpuRecoveryCount = gpuRecoveryCount
+                val gpuRecoveryCount = if (state.containsKey(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)) {
+                    state.getInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)
+                } else null
+                if (gpuRecoveryCounter.update(gpuRecoveryCount)) {
                     _gpuRecoveryMessage.value =
                         state.getString(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_MESSAGE)
                 }
