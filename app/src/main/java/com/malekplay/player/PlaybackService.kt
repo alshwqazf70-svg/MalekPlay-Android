@@ -144,7 +144,7 @@ class PlaybackService : MediaSessionService() {
     private var gpuRecoveryRetriedMediaId: String? = null
     @Volatile private var gpuRecoveryCount = 0
     @Volatile private var gpuRecoveryMessage: String? = null
-    private var gpuRecoveryRunnable: Runnable? = null
+    private val gpuRecovery = PendingGpuRecovery()
     private var thermalPowerManager: PowerManager? = null
     private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
     private var castMediaHttpServer: CastMediaHttpServer? = null
@@ -399,8 +399,7 @@ class PlaybackService : MediaSessionService() {
         }
         thermalStatusListener = null
         thermalPowerManager = null
-        gpuRecoveryRunnable?.let { pending -> recoveryHandler().removeCallbacks(pending) }
-        gpuRecoveryRunnable = null
+        gpuRecovery.close()
         displayRotationCallback?.let { callback ->
             runCatching { unregisterComponentCallbacks(callback) }
         }
@@ -1369,17 +1368,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * The looper the player/renderer pipeline lives on.
-     *
-     * Media3 objects must be touched from their application looper only, and
-     * `AssOverlayManager.setAdditionalEffects` hard-fails on any other thread.
-     * ExoPlayer reports that looper directly; the main-looper fallback only
-     * covers the moment after release.
-     */
-    private fun recoveryHandler(): Handler =
-        Handler(localExoPlayer?.applicationLooper ?: Looper.getMainLooper())
-
-    /**
      * Schedules the one-shot GPU recovery after an effect-pipeline failure.
      *
      * Runs outside the listener callback because it stops/prepares the player,
@@ -1412,11 +1400,9 @@ class PlaybackService : MediaSessionService() {
             return
         }
         gpuRecoveryRetriedMediaId = mediaId
-        val handler = recoveryHandler()
-        gpuRecoveryRunnable?.let { pending -> handler.removeCallbacks(pending) }
-        val runnable = Runnable { recoverFromGpuFailure(mediaId) }
-        gpuRecoveryRunnable = runnable
-        handler.post(runnable)
+        // ExoPlayer is created on the service's main looper in onCreate().
+        check(player.applicationLooper == Looper.getMainLooper())
+        gpuRecovery.replace { recoverFromGpuFailure(mediaId) }
     }
 
     /**
@@ -1438,7 +1424,6 @@ class PlaybackService : MediaSessionService() {
      * failure into a crash, which is worse than the original bug.
      */
     private fun recoverFromGpuFailure(mediaId: String) {
-        gpuRecoveryRunnable = null
         val player = localExoPlayer ?: return
         if (player.currentMediaItem?.mediaId != mediaId) return
         val positionMs = GpuFailureRecoveryPolicy.recoveryPositionMs(
