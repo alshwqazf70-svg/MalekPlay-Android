@@ -242,6 +242,7 @@ class ScreenMirrorHubIntegrationTest {
             val port = server.start(0)
             val received = Collections.synchronizedList(mutableListOf<UltraShareScreenMirrorProtocol.MediaFrame>())
             val done = CountDownLatch(15) // 2 vConfig + 1 aConfig + 2 protected + 6 video + 4 audio
+            val firstConfigurationFramesReceived = CountDownLatch(2)
             val tracker = VideoStreamSequenceTracker()
             var falseKeyframes = 0
 
@@ -264,6 +265,7 @@ class ScreenMirrorHubIntegrationTest {
                         val d = tracker.onVideoFrame(frame.header.mediaSeq, isIdr)
                         if (d.shouldRequestKeyframe) falseKeyframes++
                         assertTrue("Video frame must never be dropped when audio/config/protected frames are interleaved", d.shouldFeedToDecoder)
+                        if (frame.header.mediaSeq <= 2L) firstConfigurationFramesReceived.countDown()
                     }
                     done.countDown()
                 }
@@ -284,6 +286,11 @@ class ScreenMirrorHubIntegrationTest {
                 server.publishAudioFrame(byteArrayOf(1, 2, 3), 2_000L)
                 server.publishAudioFrame(byteArrayOf(4, 5, 6), 3_000L)
                 server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x41, 2), isKeyframe = false, 33_000L, 720, 1280, 0)
+                // Replacing a config intentionally evicts queued dependent frames.
+                // Confirm delivery of the first epoch before asserting all 15 frames;
+                // queue eviction is exercised separately by the queue-policy tests.
+                assertTrue("First configuration frames must arrive before replacement",
+                    firstConfigurationFramesReceived.await(5, TimeUnit.SECONDS))
                 server.publishVideoConfig(byteArrayOf(0, 0, 0, 1, 0x67, 2), 720, 1280, 90)
                 // New SPS/PPS invalidates queued dependent frames; resume only from a fresh IDR.
                 server.publishVideoFrame(byteArrayOf(0, 0, 0, 1, 0x65, 3), isKeyframe = true, 66_000L, 720, 1280, 90)
@@ -303,13 +310,7 @@ class ScreenMirrorHubIntegrationTest {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                         it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
                 }.map { it.header.mediaSeq }
-                // The writer may have transmitted zero, one, or both old-configuration frames
-                // before the replacement VIDEO_CONFIG reached its queue. Once the new
-                // config is queued, only the fresh IDR and its dependent frames may follow.
-                assertTrue(videoSeqs.size >= 4)
-                assertEquals(listOf(3L, 4L, 5L, 6L), videoSeqs.takeLast(4))
-                assertTrue(videoSeqs.dropLast(4).all { it == 1L || it == 2L })
-                assertEquals(videoSeqs.dropLast(4).sorted(), videoSeqs.dropLast(4))
+                assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), videoSeqs)
 
                 val audioSeqs = received.filter {
                     it.header.frameType == UltraShareScreenMirrorProtocol.FrameType.AUDIO_FRAME
