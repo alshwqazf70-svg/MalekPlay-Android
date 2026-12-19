@@ -271,7 +271,7 @@ fun VideoPlayerScreen(
     val subtitleTranslationCompletedCues by viewModel.subtitleTranslationCompletedCues.collectAsStateWithLifecycle()
     val subtitleTranslationTotalCues by viewModel.subtitleTranslationTotalCues.collectAsStateWithLifecycle()
     val subtitleTranslationError by viewModel.subtitleTranslationError.collectAsStateWithLifecycle()
-    val sleepEndsAt by viewModel.sleepTimerEndsAtMs.collectAsStateWithLifecycle()
+    val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val inPip by viewModel.pipController.inPip.collectAsStateWithLifecycle()
     val dlnaPlayback by viewModel.dlnaPlayback.collectAsStateWithLifecycle()
 
@@ -1840,7 +1840,7 @@ fun VideoPlayerScreen(
 
         if (showSleep) {
             SleepTimerDialog(
-                active = sleepEndsAt > 0L,
+                active = sleepTimer.active,
                 onMinutes = viewModel::setSleepTimer,
                 onEndOfEpisode = viewModel::setSleepTimerEndOfEpisode,
                 onCancel = viewModel::cancelSleepTimer,

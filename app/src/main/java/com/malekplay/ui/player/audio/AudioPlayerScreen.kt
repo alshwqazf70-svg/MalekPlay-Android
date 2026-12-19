@@ -142,7 +142,7 @@ fun AudioPlayerScreen(
     val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
     val favouriteIds by viewModel.favouriteIds.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
-    val sleepEndsAt by viewModel.sleepTimerEndsAtMs.collectAsStateWithLifecycle()
+    val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val controller by viewModel.controller.collectAsStateWithLifecycle()
 
     val eqAvailable by viewModel.audioEffects.available.collectAsStateWithLifecycle()
@@ -707,7 +707,7 @@ fun AudioPlayerScreen(
                     Icon(
                         Icons.Filled.Timer,
                         contentDescription = stringResource(R.string.player_sleep_timer),
-                        tint = if (sleepEndsAt > 0L) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (sleepTimer.active) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = ::toggleVisualizer) {
@@ -773,7 +773,7 @@ fun AudioPlayerScreen(
 
         if (showSleep) {
             SleepTimerDialog(
-                active = sleepEndsAt > 0L,
+                active = sleepTimer.active,
                 onMinutes = viewModel::setSleepTimer,
                 onEndOfEpisode = viewModel::setSleepTimerEndOfEpisode,
                 onCancel = viewModel::cancelSleepTimer,

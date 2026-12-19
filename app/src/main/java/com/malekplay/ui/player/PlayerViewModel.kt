@@ -39,6 +39,8 @@ import com.malekplay.network.SubtitleQueryCleaner
 import com.malekplay.player.LocalSubtitleResolver
 import com.malekplay.player.PipController
 import com.malekplay.player.PlaybackService
+import com.malekplay.player.PlaybackSleepTimer
+import com.malekplay.player.SleepTimerState
 import com.malekplay.player.cast.DlnaPlaybackController
 import com.malekplay.player.cast.WebCastItem
 import com.malekplay.player.cast.WebCastRegistry
@@ -335,8 +337,8 @@ class PlayerViewModel @Inject constructor(
     private var onlineSubtitlePreviewGeneration: Long = 0L
     private var playbackGeneration: Long = 0L
 
-    private val _sleepTimerEndsAtMs = MutableStateFlow(0L)
-    val sleepTimerEndsAtMs: StateFlow<Long> = _sleepTimerEndsAtMs.asStateFlow()
+    private val _sleepTimerState = MutableStateFlow(SleepTimerState())
+    val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
 
     private val _abStartMs = MutableStateFlow<Long?>(null)
     val abStartMs: StateFlow<Long?> = _abStartMs.asStateFlow()
@@ -355,7 +357,6 @@ class PlayerViewModel @Inject constructor(
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var tickerJob: Job? = null
     private var videoDiagnosticsPollingJob: Job? = null
-    private var sleepTimerJob: Job? = null
     private var dlnaPollingJob: Job? = null
     private val dlnaCommandMutex = Mutex()
     private var dlnaSessionGeneration = 0L
@@ -404,7 +405,14 @@ class PlayerViewModel @Inject constructor(
 
         _connectionError.value = false
         val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-        val future = MediaController.Builder(app, token).buildAsync()
+        val future = MediaController.Builder(app, token)
+            .setListener(object : MediaController.Listener {
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                    if (_controller.value === controller) {
+                        _sleepTimerState.value = PlaybackSleepTimer.read(extras)
+                    }
+                }
+            }).buildAsync()
         controllerFuture = future
         future.addListener(
             {
@@ -413,6 +421,7 @@ class PlayerViewModel @Inject constructor(
                 if (connected != null) {
                     connected.addListener(playerListener)
                     _controller.value = connected
+                    _sleepTimerState.value = PlaybackSleepTimer.read(connected.sessionExtras)
                     currentMediaId = connected.currentMediaItem?.mediaId
                     _connectionError.value = false
                     _isPlaying.value = connected.isPlaying
@@ -479,11 +488,6 @@ class PlayerViewModel @Inject constructor(
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            // Stop at the end of the episode when that sleep-timer flavour is armed.
-            if (sleepTimerEndOfEpisode && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                _controller.value?.pause()
-                cancelSleepTimer()
-            }
             _positionMs.value = newPosition.positionMs
             applyAbBounds(newPosition.positionMs)
         }
@@ -2174,33 +2178,25 @@ class PlayerViewModel @Inject constructor(
 
     // ----------------------------------------------------------- sleep timer
 
-    private var sleepTimerEndOfEpisode = false
-
     fun setSleepTimer(minutes: Int) {
         require(minutes in 1..240) { "Sleep timer must be between 1 and 240 minutes" }
-        cancelSleepTimer()
-        sleepTimerEndOfEpisode = false
-        _sleepTimerEndsAtMs.value = System.currentTimeMillis() + minutes * 60_000L
-        sleepTimerJob = viewModelScope.launch {
-            delay(minutes * 60_000L)
-            _controller.value?.pause()
-            _sleepTimerEndsAtMs.value = 0L
-            sleepTimerJob = null
-        }
+        sendSleepTimerCommand(minutes = minutes)
     }
 
     /** Pauses when the current item ends instead of after a fixed delay. */
     fun setSleepTimerEndOfEpisode() {
-        cancelSleepTimer()
-        sleepTimerEndOfEpisode = true
-        _sleepTimerEndsAtMs.value = Long.MAX_VALUE
+        sendSleepTimerCommand(endOfItem = true)
     }
 
     fun cancelSleepTimer() {
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        sleepTimerEndOfEpisode = false
-        _sleepTimerEndsAtMs.value = 0L
+        sendSleepTimerCommand()
+    }
+
+    private fun sendSleepTimerCommand(minutes: Int = 0, endOfItem: Boolean = false) {
+        _controller.value?.sendCustomCommand(PlaybackSleepTimer.command, Bundle().apply {
+            putInt(PlaybackSleepTimer.KEY_MINUTES, minutes)
+            putBoolean(PlaybackSleepTimer.KEY_END_OF_ITEM, endOfItem)
+        })
     }
 
     // ------------------------------------------------------------ favourites
@@ -2640,7 +2636,6 @@ class PlayerViewModel @Inject constructor(
         onlineSubtitleDownload.cancel()
         tickerJob?.cancel()
         videoDiagnosticsPollingJob?.cancel()
-        sleepTimerJob?.cancel()
         dlnaPollingJob?.cancel()
         _dlnaPlayback.value.activeDevice?.let { remoteDevice ->
             // ViewModel scope is cancelled as this method returns. Use a bounded,

@@ -170,6 +170,19 @@ class PlaybackService : MediaSessionService() {
     // ExoPlayer is application-looper confined; read its state on Main and let
     // MediaRepository switch to IO for database/preferences work.
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val sleepTimer = ServiceSleepTimer(
+        serviceScope,
+        android.os.SystemClock::elapsedRealtime,
+        publish = { state ->
+            mediaSession?.let { session ->
+                session.setSessionExtras(Bundle(session.sessionExtras).apply {
+                    putLong(PlaybackSleepTimer.KEY_REMAINING_MS, state.remainingMs)
+                    putBoolean(PlaybackSleepTimer.KEY_END_OF_ITEM, state.endOfItem)
+                })
+            }
+        },
+        pause = { mediaSession?.player?.pause() }
+    )
     private var progressJob: Job? = null
     // Keep the newest queued checkpoint so service shutdown can drain pending writes.
     private var lastProgressSaveJob: Job? = null
@@ -391,6 +404,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        sleepTimer.close()
         progressJob?.cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             thermalStatusListener?.let { listener ->
@@ -459,7 +473,10 @@ class PlaybackService : MediaSessionService() {
             // surface-routing command required by the Google AI enhancement bridge.
             val trustedAppController = isTrustedAppController(controller)
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
-                if (trustedAppController) PlaybackVideoEffects.COMMANDS.forEach { add(it) }
+                if (trustedAppController) {
+                    PlaybackVideoEffects.COMMANDS.forEach { add(it) }
+                    add(PlaybackSleepTimer.command)
+                }
             }.build()
             // Preserve the existing media-control permissions for external controllers,
             // but never let them replace the app's active video output Surface.
@@ -483,6 +500,18 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (!isTrustedAppController(controller)) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            }
+            if (customCommand.customAction == PlaybackSleepTimer.ACTION_SET) {
+                val minutes = args.getInt(PlaybackSleepTimer.KEY_MINUTES, 0)
+                if (minutes !in 0..240) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                }
+                when {
+                    args.getBoolean(PlaybackSleepTimer.KEY_END_OF_ITEM, false) -> sleepTimer.setEndOfItem()
+                    minutes > 0 -> sleepTimer.setMinutes(minutes)
+                    else -> sleepTimer.cancel()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             if (customCommand.customAction == PlaybackVideoEffects.ACTION_GET_STATE) {
                 return Futures.immediateFuture(
@@ -1498,6 +1527,7 @@ class PlaybackService : MediaSessionService() {
             }
             // Replaying the same item after it reached the end is a new play.
             if (playbackState == Player.STATE_ENDED) {
+                sleepTimer.onItemEnded()
                 saveCurrentProgress()
                 lastCountedMediaId = null
             }
@@ -1542,6 +1572,7 @@ class PlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) sleepTimer.onItemEnded()
             val oldId = oldPosition.mediaItem?.mediaId
             val newId = newPosition.mediaItem?.mediaId
             if (!oldId.isNullOrBlank() && oldId != newId) {
