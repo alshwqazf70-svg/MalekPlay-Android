@@ -11,19 +11,19 @@ class GoogleVideoEnhancementPolicyTest {
     @Test fun bothBackendsShareTheSameSourceDisplayAndGpuDecision() {
         listOf(144, 240, 360, 480, 720, 1080, 1088, 1440, 2160, 4320).forEach { height ->
             val source = adaptive(height)
-            val google = GoogleVideoEnhancementPolicy.resolve(source, VideoEnhancementRequest(), cool)
+            val google = GoogleVideoEnhancementPolicy.resolve(source, VideoEnhancementRequest(vibrance = false), cool)
             assertEquals(source.upscaleTarget != null, google.upscaleVideo)
             assertEquals(source.denoiseScale >= 0.20f, google.denoiseVideo)
         }
-        assertTrue(GoogleVideoEnhancementPolicy.resolve(adaptive(1088), VideoEnhancementRequest(), cool).upscaleVideo)
-        assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(2160), VideoEnhancementRequest(), cool).needsSession)
+        assertTrue(GoogleVideoEnhancementPolicy.resolve(adaptive(1088), VideoEnhancementRequest(vibrance = false), cool).upscaleVideo)
+        assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(2160), VideoEnhancementRequest(vibrance = false), cool).needsSession)
     }
 
     @Test fun sessionOptionsRespectIndependentUserChoicesAndAvoidNativeSizeUpscaling() {
-        val denoise = GoogleVideoEnhancementPolicy.resolve(adaptive(360, 360), VideoEnhancementRequest(upscale = false), cool)
+        val denoise = GoogleVideoEnhancementPolicy.resolve(adaptive(360, 360), VideoEnhancementRequest(upscale = false, vibrance = false), cool)
         assertFalse(denoise.upscaleVideo)
         assertTrue(denoise.denoiseVideo)
-        val upscale = GoogleVideoEnhancementPolicy.resolve(adaptive(360), VideoEnhancementRequest(denoise = false), cool)
+        val upscale = GoogleVideoEnhancementPolicy.resolve(adaptive(360), VideoEnhancementRequest(denoise = false, vibrance = false), cool)
         assertTrue(upscale.upscaleVideo)
         assertFalse(upscale.denoiseVideo)
         assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(360), VideoEnhancementRequest(false, false), cool).needsSession)
@@ -47,10 +47,10 @@ class GoogleVideoEnhancementPolicyTest {
     }
 
     @Test fun missingSourceAndSevereHeatNeverCreateAnUnnecessaryGoogleSession() {
-        assertFalse(GoogleVideoEnhancementPolicy.resolve(AdaptiveVideoEnhancement(), VideoEnhancementRequest(), cool).needsSession)
+        assertFalse(GoogleVideoEnhancementPolicy.resolve(AdaptiveVideoEnhancement(), VideoEnhancementRequest(vibrance = false), cool).needsSession)
         listOf(3, 4, 5, 6).forEach { heat ->
             val tuning = VideoEnhancementPolicy.resolve(VideoEnhancementProfile.ULTRA, 35, false, 512, heat)
-            assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(360, tuning = tuning), VideoEnhancementRequest(), tuning).needsSession)
+            assertFalse(GoogleVideoEnhancementPolicy.resolve(adaptive(360, tuning = tuning), VideoEnhancementRequest(vibrance = false), tuning).needsSession)
         }
     }
 }
