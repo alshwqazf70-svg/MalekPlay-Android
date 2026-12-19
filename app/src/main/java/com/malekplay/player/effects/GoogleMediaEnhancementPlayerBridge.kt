@@ -11,6 +11,7 @@ import androidx.annotation.RequiresApi
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -39,6 +40,7 @@ enum class GoogleMediaEnhancementState {
 }
 
 @RequiresApi(Build.VERSION_CODES.R)
+@UnstableApi
 class GoogleMediaEnhancementPlayerBridge(
     context: Context,
     private val player: Player,
