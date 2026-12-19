@@ -1113,7 +1113,7 @@ class PlaybackService : MediaSessionService() {
         // when the shader receives decoded pixels, larger once Lanczos sits in
         // front of it. The detail taps use this so the reconstructed band stays
         // at the source-pixel scale instead of inside one interpolated pixel.
-        val detailStageAlreadyUpscaled = videoUpscalingEnabled && (
+        val resolvedLanczosTarget = if (videoUpscalingEnabled && canApplyLocalVideoEnhancement()) {
             VideoUpscaleTargetPolicy.resolve(
                 sourceWidth = sourceWidth,
                 sourceHeight = sourceHeight,
@@ -1121,13 +1121,11 @@ class PlaybackService : MediaSessionService() {
                 displayHeight = displayCfg.second,
                 maxLongEdge = profile.upscaleMaxLongEdge,
                 maxPixels = profile.upscaleMaxPixels
-            ) != null
+            ) ?: if (sourceWidth <= 0 || sourceHeight <= 0) lastResolvedLanczosTarget else null
+        } else null
+        val detailTexelScale = VideoUpscaleTargetPolicy.detailTexelScale(
+            sourceWidth, sourceHeight, resolvedLanczosTarget
         )
-        val detailTexelScale = if (detailStageAlreadyUpscaled) {
-            magnification.coerceIn(1f, 16f)
-        } else {
-            1f
-        }
         // Preset strengths are tuned for footage that is roughly display-sized.
         // The same preset has to work harder on a source the display stretches
         // several times over, otherwise the user's choice produced a change too
@@ -1241,21 +1239,9 @@ class PlaybackService : MediaSessionService() {
             val display = resolveEnhancementDisplaySize()
             // Keep older GPUs within a predictable texture budget rather than
             // allocating a native-resolution intermediate surface unconditionally.
-            val maxLongEdge = profile.upscaleMaxLongEdge
-            val resolved = VideoUpscaleTargetPolicy.resolve(
-                sourceWidth = videoWidth,
-                sourceHeight = videoHeight,
-                displayWidth = display.first,
-                displayHeight = display.second,
-                maxLongEdge = maxLongEdge,
-                maxPixels = profile.upscaleMaxPixels
-            )
-            // A 0x0 report only means Media3 has not re-published the format yet.
-            // Reuse the last valid target instead of tearing the upscale stage down.
-            val target = resolved ?: if (videoWidth <= 0 || videoHeight <= 0) {
-                lastResolvedLanczosTarget
-            } else null
-            if (resolved != null) lastResolvedLanczosTarget = resolved
+            // Use the same target for resampling and the detail shader's input texels.
+            val target = resolvedLanczosTarget
+            if (target != null) lastResolvedLanczosTarget = target
             lanczosTarget = target
             if (target != null) {
                 lanczosEffect = LanczosResample.scaleToFitWithFlexibleOrientation(

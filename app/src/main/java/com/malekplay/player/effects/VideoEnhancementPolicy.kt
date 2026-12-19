@@ -141,6 +141,18 @@ data class VideoUpscaleTarget(val longEdge: Int, val shortEdge: Int)
 
 object VideoUpscaleTargetPolicy {
 
+    /** Input texels per decoded source pixel, after the actual bounded Lanczos stage. */
+    fun detailTexelScale(sourceWidth: Int, sourceHeight: Int, target: VideoUpscaleTarget?): Float {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || target == null ||
+            target.longEdge <= 0 || target.shortEdge <= 0
+        ) return 1f
+        // Flexible-orientation Lanczos fits long/short edges with a uniform scale.
+        return minOf(
+            target.longEdge.toFloat() / maxOf(sourceWidth, sourceHeight),
+            target.shortEdge.toFloat() / minOf(sourceWidth, sourceHeight)
+        ).coerceIn(1f, 16f)
+    }
+
     /**
      * The uniform factor the display has to stretch the frame by.
      *
