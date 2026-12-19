@@ -277,10 +277,10 @@ fun VideoPlayerScreen(
     val outputRouteLabel by viewModel.audioEffects.outputRouteLabel.collectAsStateWithLifecycle()
     val processingMetrics by viewModel.audioEffects.processingMetrics.collectAsStateWithLifecycle()
     val processingStatus = when {
-        !processingMetrics.configured -> "مسار المعالجة ينتظر صوت PCM مدعوماً؛ قد لا تعمل المؤثرات مع إخراج الصوت المشفّر المباشر."
-        processingMetrics.effectFrames > 0L -> "تعمل المؤثرات فعلياً: تمت معالجة ${processingMetrics.effectFrames} إطاراً صوتياً."
-        processingMetrics.processedFrames > 0L -> "مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد."
-        else -> "لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن."
+        !processingMetrics.configured -> stringResource(R.string.player_audio_processing_waiting)
+        processingMetrics.effectFrames > 0L -> stringResource(R.string.player_audio_processing_active, processingMetrics.effectFrames)
+        processingMetrics.processedFrames > 0L -> stringResource(R.string.player_audio_processing_connected)
+        else -> stringResource(R.string.player_audio_processing_no_frames)
     }
 
     // ------------------------------------------------------------ media load
@@ -460,12 +460,12 @@ fun VideoPlayerScreen(
     var showStats by remember { mutableStateOf(false) }
     val displayHdrCapabilities = remember(showStats, activity) {
         if (!showStats) "—"
-        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) "غير متاح على هذا الإصدار"
+        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) stringResource(R.string.player_hdr_unavailable)
         else runCatching {
             HdrInfoPolicy.displayCapabilities(
                 activity?.window?.decorView?.display?.hdrCapabilities?.supportedHdrTypes
             )
-        }.getOrDefault("غير معروف")
+        }.getOrDefault(stringResource(R.string.player_hdr_unknown))
     }
     var showSubtitleStyle by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
@@ -1856,8 +1856,10 @@ fun VideoPlayerScreen(
                             )
                         }
                         Text(
-                            "تحسين GPU: " +
-                                if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) "مفعّل" else "متوقف"
+                            stringResource(
+                                if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) R.string.player_diag_gpu_enabled
+                                else R.string.player_diag_gpu_disabled
+                            )
                         )
                         Text(stringResource(if (diagnostics.bridgeAttached) R.string.player_diag_bridge_ready else R.string.player_diag_bridge_missing))
                         Text(
@@ -2185,8 +2187,8 @@ fun VideoPlayerScreen(
                 onDismissRequest = { showRemoteOutputDialog = false },
                 title = {
                     Text(
-                        if (dlnaPlayback.isConnected) "الفيديو يُعرض على التلفزيون"
-                        else "الاتصال بالتلفزيون غير مستقر"
+                        if (dlnaPlayback.isConnected) stringResource(R.string.player_remote_connected_title)
+                        else stringResource(R.string.player_remote_unstable_title)
                     )
                 },
                 text = {
@@ -2205,21 +2207,21 @@ fun VideoPlayerScreen(
                         ) {
                             if (isRokuDevice || caps.absoluteVolume != com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
                                 IconButton(onClick = { viewModel.stepDlnaVolume(false) }) {
-                                    Icon(Icons.Filled.VolumeDown, contentDescription = "خفض صوت التلفزيون")
+                                    Icon(Icons.Filled.VolumeDown, contentDescription = stringResource(R.string.player_remote_volume_down))
                                 }
                                 Text(
                                     text = dlnaPlayback.volumePercent?.let { stringResource(R.string.player_remote_volume_percent, it) } ?: stringResource(R.string.player_remote_volume),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 IconButton(onClick = { viewModel.stepDlnaVolume(true) }) {
-                                    Icon(Icons.Filled.VolumeUp, contentDescription = "رفع صوت التلفزيون")
+                                    Icon(Icons.Filled.VolumeUp, contentDescription = stringResource(R.string.player_remote_volume_up))
                                 }
                             }
                             if (caps.explicitMute != com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
                                 IconButton(onClick = { viewModel.toggleDlnaMute() }) {
                                     Icon(
                                         Icons.Filled.VolumeOff,
-                                        contentDescription = "كتم صوت التلفزيون",
+                                        contentDescription = stringResource(R.string.player_remote_mute),
                                         tint = if (dlnaPlayback.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
@@ -2227,17 +2229,17 @@ fun VideoPlayerScreen(
                         }
                         val capNotes = buildList {
                             when (caps.seek) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add("الانتقال الزمني غير مدعوم")
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add("الانتقال الزمني غير مؤكد")
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(stringResource(R.string.player_remote_seek_unsupported))
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(stringResource(R.string.player_remote_seek_unknown))
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             when (caps.explicitMute) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add("الكتم الصريح غير مدعوم")
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add("الكتم غير مؤكد")
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(stringResource(R.string.player_remote_mute_unsupported))
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(stringResource(R.string.player_remote_mute_unknown))
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             if (!isRokuDevice && caps.absoluteVolume == com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
-                                add("التحكم بالصوت غير مدعوم عبر DLNA")
+                                add(stringResource(R.string.player_remote_volume_unsupported))
                             }
                         }
                         if (capNotes.isNotEmpty()) {
