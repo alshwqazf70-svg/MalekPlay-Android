@@ -144,9 +144,9 @@ class PlayerGesturePolicyTest {
         assertEquals(10_000L, PlayerGesturePolicy.doubleTapStepMs(10))
         assertEquals(15_000L, PlayerGesturePolicy.doubleTapStepMs(15))
         assertEquals(30_000L, PlayerGesturePolicy.doubleTapStepMs(30))
-        // Out-of-range values fall back to the nearest supported step.
-        assertEquals(5_000L, PlayerGesturePolicy.doubleTapStepMs(1))
-        assertEquals(30_000L, PlayerGesturePolicy.doubleTapStepMs(120))
+        listOf(Int.MIN_VALUE, -1, 0, 1, 7, 20, 31, 120, Int.MAX_VALUE).forEach {
+            assertEquals(10_000L, PlayerGesturePolicy.doubleTapStepMs(it))
+        }
     }
 
     @Test fun doubleTapWindowIsMeasuredFromReleaseAndLongerThanMaterialDefault() {

@@ -71,7 +71,7 @@ data class PlayerSettings(
     val gestureLongPress: GestureAction = GestureAction.SPEED_BOOST,
     val gestureVerticalLeft: GestureAction = GestureAction.BRIGHTNESS,
     val gestureVerticalRight: GestureAction = GestureAction.VOLUME,
-    /** Seconds added or removed by one double tap; 0 keeps the default step. */
+    /** Seconds added or removed by one double tap: 5, 10 (default), 15 or 30. */
     val gestureDoubleTapSeekSeconds: Int = 10,
     /** True makes horizontal swipes cover the same range in half the distance. */
     val gestureQuickSwipeSeek: Boolean = false,

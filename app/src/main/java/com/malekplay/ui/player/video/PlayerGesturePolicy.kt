@@ -123,7 +123,7 @@ internal object PlayerGesturePolicy {
     }
 
     fun doubleTapStepMs(seconds: Int): Long =
-        (seconds.coerceIn(DOUBLE_TAP_SEEK_SECONDS.first(), DOUBLE_TAP_SEEK_SECONDS.last()) * 1000L)
+        if (seconds in DOUBLE_TAP_SEEK_SECONDS) seconds * 1000L else DEFAULT_DOUBLE_TAP_SEEK_MS
 
     fun sanitizeFullSwipeMs(value: Long): Long =
         value.coerceIn(MIN_FULL_SWIPE_MS, MAX_FULL_SWIPE_MS)

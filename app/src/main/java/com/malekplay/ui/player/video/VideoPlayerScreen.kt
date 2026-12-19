@@ -2467,7 +2467,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             dragging -> onDragEnd()
             longPressTriggered -> Unit
             else -> {
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.uptimeMillis()
                 if (isSecondTap &&
                     now - lastTapReleaseMs < PlayerGesturePolicy.DOUBLE_TAP_TIMEOUT_MS
                 ) {
