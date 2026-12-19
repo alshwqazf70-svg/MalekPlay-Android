@@ -30,14 +30,15 @@ class AuditResourcesTest(unittest.TestCase):
                          Path("/data/user/0/com.malekplay/files/secret")):
             self.assertFalse(rejected.resolve().is_relative_to(cache))
 
-    def test_release_jobs_require_both_validation_jobs(self):
+    def test_release_jobs_run_independently_of_validation_jobs(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
         self.assertIn("python -B -m unittest discover -s scripts -p test_audit_resources.py -v", workflow)
         for name in ("release-apks", "release-aab"):
-            job = re.search(r"^  " + name + r":\n(.*?)(?=^  [\w-]+:|\Z)",
+            job = re.search(r"^  " + name + r":\\n(.*?)(?=^  [\\w-]+:|\\Z)",
                             workflow, re.M | re.S).group(1)
-            self.assertIn("needs: [unit-tests, android-lint]", job)
-            # No job-level condition can override GitHub's default success gate.
+            # Release artifacts must start in parallel with validation jobs.
+            self.assertNotRegex(job, r"(?m)^    needs:")
+            # No job-level condition may reintroduce a success gate.
             self.assertNotRegex(job, r"(?m)^    if:")
 
     def test_xml_translation_keys_and_argument_types(self):
