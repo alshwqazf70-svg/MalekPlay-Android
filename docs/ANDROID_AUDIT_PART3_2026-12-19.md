@@ -139,6 +139,49 @@ devices remain untested.
 
 ## Remaining Part 3 items
 
-Items 1–3 are documented above. Lifecycle/performance inspection and the final
-three separate Gradle validations remain pending. Commit SHAs and final command
-exit codes will be listed in the final evidence section after all items.
+## 4. Player lifecycle and focused performance review
+
+**Status: fixed one reproducible resource leak; targeted JVM regressions passed.**
+
+The playback service owns the audio effects, player/session, thermal/display/audio
+callbacks, and cast HTTP bridge; its `onDestroy` path unregisters listeners,
+closes/releases owned objects, and cancels or drains progress work. The player
+ViewModel cancels its polling/download work and releases the controller future;
+Compose `DisposableEffect` owners remove surface/diagnostic callbacks and restore
+screen state. Network data sources close SFTP/SMB handles in `close`, and the cast
+HTTP handler closes each upstream source in `finally` while server shutdown closes
+sockets and stops its bounded executor.
+
+One concrete hole existed in `AudioEffectsController.attach`: native
+`Virtualizer` construction could succeed, then querying/configuring it could throw
+before the object was assigned to the controller field. The failure fallback
+would leave no reference available to `releaseSessionEffects`, leaking the native
+effect. Setup now releases the newly created instance on any failed post-construction
+step before preserving the existing software-DSP fallback. Session replacement,
+invalid-session detach, and repeated controller release remain idempotent.
+
+**Files:** `AudioEffectsController.kt` and new
+`AudioEffectsLifecycleTest.kt`.
+
+**Regression:** a Robolectric shadow throws during the platform effect setup and
+asserts the native effect registry is empty while software DSP remains available.
+The same test suite replaces sessions, detaches, and releases twice to verify no
+accumulation. The targeted controller/lifecycle JVM command passed three tests,
+zero failures/errors/skips, exit **0**.
+
+**Focused performance observations (static/source evidence only):** the PCM
+energy display is computed only when capture is enabled, is throttled to 10 Hz,
+and samples at most 256 frames per input buffer; the player UI ticker runs only
+during active playback at one-second intervals; the video diagnostics poller is
+scoped to the visible diagnostics sheet. No performance, battery, thermal, or
+allocation benchmark was run; no claim about measured runtime cost is made.
+
+**Not tested:** real Android audio-effect implementations, service teardown under
+process death, lifecycle/device rotation on hardware, GL resource behavior on
+OEM drivers, and profiler traces remain device/instrumentation checks.
+
+## Remaining Part 3 items
+
+Items 1–4 are documented above. The required full unit-test, lint, and debug APK
+build validations remain pending and will be run as separate commands. Final
+commit SHAs and exact exit codes will be recorded after those commands complete.

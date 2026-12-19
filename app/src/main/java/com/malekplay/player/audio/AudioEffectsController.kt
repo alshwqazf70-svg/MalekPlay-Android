@@ -67,14 +67,22 @@ class AudioEffectsController {
         currentSessionId = audioSessionId
 
         virtualizer = runCatching {
-            Virtualizer(0, audioSessionId).apply {
-                _virtualizerSupported.value = strengthSupported
-                if (strengthSupported) {
-                    setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
-                    enabled = virtualizerStrength > 0
-                } else {
-                    enabled = false
+            val created = Virtualizer(0, audioSessionId)
+            try {
+                created.apply {
+                    _virtualizerSupported.value = strengthSupported
+                    if (strengthSupported) {
+                        setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
+                        enabled = virtualizerStrength > 0
+                    } else {
+                        enabled = false
+                    }
                 }
+            } catch (error: Throwable) {
+                // Assignment to virtualizer has not happened yet: release this
+                // native effect here if any post-construction setup step fails.
+                runCatching { created.release() }
+                throw error
             }
         }.onFailure {
             _virtualizerSupported.value = false
