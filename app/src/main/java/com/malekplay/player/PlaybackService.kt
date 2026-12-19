@@ -127,6 +127,7 @@ class PlaybackService : MediaSessionService() {
     private var lastResolvedLanczosTarget: VideoUpscaleTarget? = null
     @Volatile private var videoLanczosSkipReason: String? = null
     private var lastAppliedEnhancementSignature: String? = null
+    private var appliedEnhancementStages = 0
     private var lastObservedVideoTrackSignature: String? = null
     @Volatile private var lastRendererFrameCount = 0L
     /** Latest width/height reported by the video decoder; survives a 0x0 player.videoSize. */
@@ -665,7 +666,9 @@ class PlaybackService : MediaSessionService() {
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
         ) {
             if (format.width <= 0 || format.height <= 0) return
-            decodedVideoSize = format.width to format.height
+            decodedVideoSize = com.malekplay.player.effects.VisibleVideoDimensions.resolve(
+                format.width, format.height, format.rotationDegrees, format.pixelWidthHeightRatio
+            )
             // Recording the size is not enough: every earlier pass of
             // applyVideoEnhancements() (item transition, play-when-ready, the
             // user's toggle) ran before the decoder published a frame size, so
@@ -846,8 +849,10 @@ class PlaybackService : MediaSessionService() {
      */
     private fun effectiveVideoSize(): Pair<Int, Int> {
         val published = localExoPlayer?.videoSize
-        if (published != null && published.width > 0 && published.height > 0) {
-            return published.width to published.height
+        if (published != null) {
+            com.malekplay.player.effects.VisibleVideoDimensions.resolve(
+                published.width, published.height, published.unappliedRotationDegrees, published.pixelWidthHeightRatio
+            )?.let { return it }
         }
         return decodedVideoSize ?: (0 to 0)
     }
@@ -1120,58 +1125,44 @@ class PlaybackService : MediaSessionService() {
         // work with this value instead of only relying on preset strengths.
         val (sourceWidth, sourceHeight) = effectiveVideoSize()
         val displayCfg = resolveEnhancementDisplaySize()
-        val lowResBoost = VideoUpscaleTargetPolicy.resolutionBoost(
+        val format = player.videoFormat
+        val adaptive = VideoEnhancementPolicy.adapt(
             sourceWidth = sourceWidth,
             sourceHeight = sourceHeight,
             displayWidth = displayCfg.first,
-            displayHeight = displayCfg.second
+            displayHeight = displayCfg.second,
+            tuning = tuning,
+            bitrate = format?.averageBitrate ?: -1,
+            frameRate = format?.frameRate ?: -1f
         )
+        val lowResBoost = adaptive.resolutionBoost
         videoLowResBoost = lowResBoost
-        // True display magnification. `resolutionBoost` is deliberately zero for
-        // any source the display does not stretch (a 720p or 1080p clip), so it
-        // cannot be used to decide whether the pipeline is "active" at all - an
-        // SDR 1080p clip on a 1080p phone would otherwise look like no work was
-        // requested and the chain was never attached.
-        val magnification = VideoUpscaleTargetPolicy.coverage(
-            sourceWidth = sourceWidth,
-            sourceHeight = sourceHeight,
-            displayWidth = displayCfg.first,
-            displayHeight = displayCfg.second
-        )
+        // Magnification describes display geometry, independently of source quality.
+        val magnification = adaptive.magnification
         // Texels of the detail stage's input that cover one source pixel: 1.0
         // when the shader receives decoded pixels, larger once Lanczos sits in
         // front of it. The detail taps use this so the reconstructed band stays
         // at the source-pixel scale instead of inside one interpolated pixel.
         val resolvedLanczosTarget = if (videoUpscalingEnabled && canApplyLocalVideoEnhancement()) {
-            VideoUpscaleTargetPolicy.resolve(
-                sourceWidth = sourceWidth,
-                sourceHeight = sourceHeight,
-                displayWidth = displayCfg.first,
-                displayHeight = displayCfg.second,
-                maxLongEdge = profile.upscaleMaxLongEdge,
-                maxPixels = profile.upscaleMaxPixels
-            ) ?: if (sourceWidth <= 0 || sourceHeight <= 0) lastResolvedLanczosTarget else null
+            adaptive.upscaleTarget
         } else null
         val detailTexelScale = VideoUpscaleTargetPolicy.detailTexelScale(
             sourceWidth, sourceHeight, resolvedLanczosTarget
         )
-        // Preset strengths are tuned for footage that is roughly display-sized.
-        // The same preset has to work harder on a source the display stretches
-        // several times over, otherwise the user's choice produced a change too
-        // small to see. Every multiplier is exactly 1.0 at boost 0, so a
-        // high-quality source keeps the conservative tuning bit-for-bit.
-        val activeDenoiseStrength = if (videoCustomTuning) {
+        // Resolution/compression scaling also applies to custom settings, within
+        // their user-selected ceilings. High-resolution sources receive light work.
+        val activeDenoiseStrength = (if (videoCustomTuning) {
             customDenoiseStrength
-        } else profile.denoiseStrength
-        val activeDetailStrength = if (videoCustomTuning) {
+        } else profile.denoiseStrength) * adaptive.denoiseScale
+        val activeDetailStrength = (if (videoCustomTuning) {
             customDetailStrength
-        } else VideoEnhancementPolicy.detailStrengthFor(profile.detailStrength, lowResBoost)
-        val activeContrastBoost = if (videoCustomTuning) {
+        } else VideoEnhancementPolicy.detailStrengthFor(profile.detailStrength, lowResBoost)) * adaptive.detailScale
+        val activeContrastBoost = (if (videoCustomTuning) {
             customContrastBoost
-        } else VideoEnhancementPolicy.contrastBoostFor(profile.contrastBoost, lowResBoost)
-        val activeClarityStrength = if (videoCustomTuning) {
+        } else VideoEnhancementPolicy.contrastBoostFor(profile.contrastBoost, lowResBoost)) * adaptive.detailScale
+        val activeClarityStrength = (if (videoCustomTuning) {
             (customDetailStrength * 0.21f).coerceIn(0f, 0.30f)
-        } else VideoEnhancementPolicy.clarityStrengthFor(profile.clarityStrength, lowResBoost)
+        } else VideoEnhancementPolicy.clarityStrengthFor(profile.clarityStrength, lowResBoost)) * adaptive.detailScale
         val activeVibranceStrength = when {
             !videoVibranceEnabled -> 0f
             videoCustomTuning -> customVibranceStrength
@@ -1184,9 +1175,9 @@ class PlaybackService : MediaSessionService() {
         // the optional upscaled texture and performs detail/contrast/vibrance work.
         videoDenoisePipeline?.update(
             VideoEnhancementPipelineConfig(
-                denoiseEnabled = videoNoiseReductionEnabled,
+                denoiseEnabled = videoNoiseReductionEnabled && activeDenoiseStrength > 0.01f,
                 detailEnabled = false,
-                aiBoostEnabled = videoAiBoostEnabled && videoNoiseReductionEnabled,
+                aiBoostEnabled = videoAiBoostEnabled && videoNoiseReductionEnabled && activeDenoiseStrength > 0.01f,
                 denoiseStrength = activeDenoiseStrength,
                 resolutionBoost = lowResBoost,
                 bypassed = videoEnhancementBypassed
@@ -1198,9 +1189,9 @@ class PlaybackService : MediaSessionService() {
         // source already filled the display) drew denoise frames whose detail
         // pass was a no-op - the exact "enhancement runs but nothing changes"
         // report. Vibrance-only stays a pure colour change.
-        val detailStageActive = videoUpscalingEnabled ||
+        val detailStageActive = (videoUpscalingEnabled ||
             videoNoiseReductionEnabled ||
-            videoCustomTuning
+            videoCustomTuning) && adaptive.detailScale > 0.04f
         videoEnhancementPipeline?.update(
             VideoEnhancementPipelineConfig(
                 denoiseEnabled = false,
@@ -1299,12 +1290,12 @@ class PlaybackService : MediaSessionService() {
             }
         }
         // Enforce source-space denoise -> optional resampling -> output-space detail.
-        // Both shader instances remain installed; only their atomic configs change.
+        // Omit inactive passes entirely, including high-resolution and thermal bypasses.
         VideoEnhancementPolicy.processingOrder(includeUpscale = lanczosEffect != null).forEach { stage ->
             when (stage) {
-                VideoEnhancementStage.DENOISE -> videoDenoisePipeline?.let(effects::add)
+                VideoEnhancementStage.DENOISE -> videoDenoisePipeline?.takeIf { it.currentConfig().hasActiveStage }?.let(effects::add)
                 VideoEnhancementStage.UPSCALE -> lanczosEffect?.let(effects::add)
-                VideoEnhancementStage.DETAIL -> videoEnhancementPipeline?.let(effects::add)
+                VideoEnhancementStage.DETAIL -> videoEnhancementPipeline?.takeIf { it.currentConfig().hasActiveStage }?.let(effects::add)
             }
         }
         val (appliedWidth, appliedHeight) = effectiveVideoSize()
@@ -1317,6 +1308,8 @@ class PlaybackService : MediaSessionService() {
             videoAiBoostEnabled,
             videoCustomTuning,
             videoEnhancementBypassed,
+            videoDenoisePipeline?.currentConfig()?.hasActiveStage,
+            videoEnhancementPipeline?.currentConfig()?.hasActiveStage,
             (magnification * 1000f).toInt(),
             profile.wireValue,
             tuning.downgradeReason.orEmpty(),
@@ -1498,11 +1491,11 @@ class PlaybackService : MediaSessionService() {
             appliedLanczosTarget != targetKey
         // Denoise/detail/profile changes only mutate the already-installed
         // pipeline's AtomicReference. Do not call setVideoEffects again for them.
-        val pipelineIncluded = videoDenoisePipeline != null &&
-            videoEnhancementPipeline != null &&
-            effects.any { it === videoDenoisePipeline } &&
-            effects.any { it === videoEnhancementPipeline }
+        val stages = (if (effects.any { it === videoDenoisePipeline }) 1 else 0) or
+            (if (effects.any { it === videoEnhancementPipeline }) 2 else 0)
+        val pipelineIncluded = stages != 0
         if (!structuralChange &&
+            stages == appliedEnhancementStages &&
             pipelineIncluded == videoEnhancementPipelineAttached &&
             AssVideoEffectRegistry.isAttached(player)
         ) return true
@@ -1515,6 +1508,7 @@ class PlaybackService : MediaSessionService() {
 
         appliedLanczosEffect = hasLanczos
         appliedLanczosTarget = targetKey
+        appliedEnhancementStages = stages
         videoEnhancementPipelineAttached = pipelineIncluded
         return true
     }

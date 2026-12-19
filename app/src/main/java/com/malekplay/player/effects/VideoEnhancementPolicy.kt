@@ -37,7 +37,20 @@ enum class VideoEnhancementProfile(
 data class VideoEnhancementTuning(
     val requested: VideoEnhancementProfile,
     val effective: VideoEnhancementProfile,
-    val downgradeReason: String? = null
+    val downgradeReason: String? = null,
+    val workloadScale: Float = 1f,
+    val spatialProcessingAllowed: Boolean = true
+)
+
+/** Independent signals: source quality, display stretch, estimated compression, and GPU budget. */
+data class AdaptiveVideoEnhancement(
+    val validSource: Boolean = false,
+    val magnification: Float = 0f,
+    val resolutionBoost: Float = 0f,
+    val compressionPressure: Float = 0f,
+    val denoiseScale: Float = 0f,
+    val detailScale: Float = 0f,
+    val upscaleTarget: VideoUpscaleTarget? = null
 )
 
 /** Ordered GPU processing stages; denoise must see source pixels before resampling. */
@@ -53,6 +66,53 @@ enum class VideoEnhancementStage {
  * SEVERE=3, CRITICAL=4, EMERGENCY=5, SHUTDOWN=6).
  */
 object VideoEnhancementPolicy {
+    /** No resolution eligibility ceiling: even 4K+ may receive explicitly requested light processing. */
+    fun adapt(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        tuning: VideoEnhancementTuning,
+        bitrate: Int = -1,
+        frameRate: Float = -1f
+    ): AdaptiveVideoEnhancement {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return AdaptiveVideoEnhancement()
+        val shortEdge = minOf(sourceWidth, sourceHeight).toFloat()
+        val bands = listOf(144f to 1f, 240f to 0.95f, 360f to 0.85f, 480f to 0.65f,
+            720f to 0.40f, 1080f to 0.18f, 1440f to 0.08f, 2160f to 0.025f, 4320f to 0f)
+        val sourceDemand = when {
+            shortEdge <= bands.first().first -> bands.first().second
+            shortEdge >= bands.last().first -> bands.last().second
+            else -> {
+                val (low, high) = bands.zipWithNext().first { shortEdge <= it.second.first }
+                val fraction = kotlin.math.ln(shortEdge / low.first) / kotlin.math.ln(high.first / low.first)
+                low.second + fraction * (high.second - low.second)
+            }
+        }
+        val magnification = VideoUpscaleTargetPolicy.coverage(sourceWidth, sourceHeight, displayWidth, displayHeight)
+        val stretch = VideoUpscaleTargetPolicy.resolutionBoost(sourceWidth, sourceHeight, displayWidth, displayHeight)
+        // Bitrate is only a proxy, never a claim to have measured decoded-frame noise.
+        // Unknown metadata keeps a conservative baseline rather than assuming damaged video.
+        val compression = if (bitrate > 0 && frameRate.isFinite() && frameRate in 1f..240f) {
+            val bitsPerPixel = bitrate.toDouble() / (sourceWidth.toDouble() * sourceHeight * frameRate)
+            ((0.16 - bitsPerPixel) / 0.12).toFloat().coerceIn(0f, 1f)
+        } else 0.35f
+        val budget = if (tuning.spatialProcessingAllowed) tuning.workloadScale.coerceIn(0f, 1f) else 0f
+        val restoration = sourceDemand * (0.65f + 0.35f * stretch) * budget
+        return AdaptiveVideoEnhancement(
+            validSource = true,
+            magnification = magnification,
+            resolutionBoost = stretch * sourceDemand * budget,
+            compressionPressure = compression,
+            denoiseScale = sourceDemand * (0.60f + 0.40f * compression) * budget,
+            detailScale = restoration * (1f - 0.25f * compression),
+            upscaleTarget = if (budget > 0f) VideoUpscaleTargetPolicy.resolve(
+                sourceWidth, sourceHeight, displayWidth, displayHeight,
+                tuning.effective.upscaleMaxLongEdge, tuning.effective.upscaleMaxPixels
+            ) else null
+        )
+    }
+
     /** Source-space denoise, optional resampling, then output-space detail enhancement. */
     fun processingOrder(includeUpscale: Boolean): List<VideoEnhancementStage> = buildList {
         add(VideoEnhancementStage.DENOISE)
@@ -132,7 +192,16 @@ object VideoEnhancementPolicy {
             effective = performanceCap
             reason = "dropped_frames"
         }
-        return VideoEnhancementTuning(requested, effective, reason)
+        return VideoEnhancementTuning(
+            requested, effective, reason,
+            workloadScale = when {
+                thermalStatus != null && thermalStatus >= 3 -> 0.45f
+                thermalStatus != null && thermalStatus >= 2 -> 0.75f
+                performanceCap != null -> 0.75f
+                else -> 1f
+            },
+            spatialProcessingAllowed = thermalStatus == null || thermalStatus < 4
+        )
     }
 }
 
