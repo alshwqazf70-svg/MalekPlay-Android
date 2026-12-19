@@ -396,6 +396,10 @@ fun VideoPlayerScreen(
     }
 
     // -------------------------------------------------------- screen + power
+    val originalWindowBrightness = remember(activity) {
+        activity?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
     DisposableEffect(activity) {
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -411,7 +415,7 @@ fun VideoPlayerScreen(
             // Never leave the user with a dimmed or blown-out screen.
             activity?.window?.let { window ->
                 val params = window.attributes
-                params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                params.screenBrightness = originalWindowBrightness
                 window.attributes = params
             }
         }
@@ -587,11 +591,31 @@ fun VideoPlayerScreen(
     }
 
     fun applyBrightness(value: Float) {
-        brightness = value.coerceIn(0.01f, 1f)
+        brightness = value.coerceIn(0.05f, 1f)
         activity?.window?.let { window ->
             val params = window.attributes
             params.screenBrightness = brightness
             window.attributes = params
+        }
+    }
+
+    LaunchedEffect(activity, settings.rememberBrightness, settings.rememberedBrightness) {
+        val saved = settings.rememberedBrightness
+        if (settings.rememberBrightness && saved != null) {
+            applyBrightness(saved)
+        } else {
+            activity?.window?.let { window ->
+                window.attributes = window.attributes.apply {
+                    screenBrightness = originalWindowBrightness
+                }
+            }
+            val systemBrightness = runCatching {
+                android.provider.Settings.System.getInt(
+                    context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS
+                ) / 255f
+            }.getOrDefault(0.5f)
+            brightness = (originalWindowBrightness.takeIf { it in 0.05f..1f }
+                ?: systemBrightness).coerceIn(0.05f, 1f)
         }
     }
 
@@ -610,6 +634,7 @@ fun VideoPlayerScreen(
     // True once the swipe has moved at all; the badge stays on screen while the
     // accumulated delta is zero so "swipe back to cancel" is visible feedback.
     var seekGestureActive by remember { mutableStateOf(false) }
+    var brightnessGestureActive by remember { mutableStateOf(false) }
     var boostActive by remember { mutableStateOf(false) }
     // Set when the hold lasts past the boost threshold; the release then pins the
     // boosted speed instead of restoring the previous one.
@@ -798,6 +823,7 @@ fun VideoPlayerScreen(
                 onDragStart = {
                     chromeVisible = false
                     seekGestureActive = false
+                    brightnessGestureActive = false
                 },
                 onDrag = { axis, startXFraction, dxFraction, dyFraction ->
                     if (axis == DragAxis.HORIZONTAL) {
@@ -812,6 +838,7 @@ fun VideoPlayerScreen(
                         }
                         when (action) {
                             GestureAction.BRIGHTNESS -> {
+                                brightnessGestureActive = true
                                 applyBrightness(brightness + dyFraction)
                                 val pct = (brightness * 100f).toInt().coerceIn(1, 100)
                                 indicator = GestureHudState(
@@ -836,6 +863,8 @@ fun VideoPlayerScreen(
                     }
                 },
                 onDragEnd = {
+                    if (brightnessGestureActive) settingsViewModel.rememberPlayerBrightness(brightness)
+                    brightnessGestureActive = false
                     commitSeek()
                     seekGestureActive = false
                     indicator = null

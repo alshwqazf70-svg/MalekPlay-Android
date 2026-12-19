@@ -57,6 +57,7 @@ data class PlayerSettings(
     val autoplayNext: Boolean = true,
     val backgroundPlayback: Boolean = true,
     val rememberBrightness: Boolean = true,
+    val rememberedBrightness: Float? = null,
 
     // Subtitles
     val subtitleSizeSp: Int = 20,

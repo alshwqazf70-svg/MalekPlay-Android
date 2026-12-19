@@ -232,6 +232,8 @@
     <string name="kids_clear_all">إلغاء الكل</string>
     <string name="kids_approved_badge">%1$d معتمد</string>
     <string name="settings_brightness_gesture">تفعيل إيماءة السطوع</string>
+    <string name="settings_remember_brightness">تذكّر سطوع المشغّل</string>
+    <string name="settings_remember_brightness_summary">استعادة السطوع من آخر إيماءة في المشغّل. عند الإيقاف، يبدأ المشغّل بسطوع النظام أو النافذة.</string>
     <string name="settings_brightness_gesture_summary">السماح بالسحب العمودي في الجهة اليسرى من الفيديو للتحكم بسطوع الشاشة.</string>
     <string name="settings_subtitles">الترجمة</string>
     <string name="settings_audio">الصوت</string>

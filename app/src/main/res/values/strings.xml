@@ -232,6 +232,8 @@
     <string name="kids_clear_all">Clear all</string>
     <string name="kids_approved_badge">%1$d approved</string>
     <string name="settings_brightness_gesture">Enable brightness gesture</string>
+    <string name="settings_remember_brightness">Remember player brightness</string>
+    <string name="settings_remember_brightness_summary">Restore the brightness from your last player gesture. When off, start with the system or window brightness.</string>
     <string name="settings_brightness_gesture_summary">Allow vertical swipes on the left side of the video to adjust screen brightness.</string>
     <string name="settings_subtitles">Subtitles</string>
     <string name="settings_audio">Audio</string>

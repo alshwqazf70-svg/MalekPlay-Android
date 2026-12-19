@@ -578,8 +578,8 @@ fun SettingsScreen(
                             }
                         )
                         SwitchRow(
-                            title = stringResource(R.string.settings_brightness_gesture),
-                            summary = stringResource(R.string.settings_brightness_gesture_summary),
+                            title = stringResource(R.string.settings_remember_brightness),
+                            summary = stringResource(R.string.settings_remember_brightness_summary),
                             checked = settings.rememberBrightness,
                             onCheckedChange = { enabled ->
                                 viewModel.update { it.copy(rememberBrightness = enabled) }
