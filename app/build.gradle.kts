@@ -106,6 +106,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -138,6 +139,8 @@ ksp {
 }
 
 dependencies {
+    // SSHJ's mandatory known_hosts parsing reaches java.util.Base64 on API 23-25.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(platform(libs.compose.bom))
     androidTestImplementation(platform(libs.compose.bom))
 
