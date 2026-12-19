@@ -2048,7 +2048,11 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Persists only stable track identities; transient Media3 group indexes are never stored. */
+    /**
+     * Persists stable track identities, not transient Media3 group indexes.
+     * Delay columns are preserved for compatibility only: storing them does not apply sync.
+     * No delay controls are exposed until both playback paths support real timestamp offsets.
+     */
     private fun persistTrackPreferences(
         audioTrackId: String? = null,
         updateAudio: Boolean = false,
@@ -2068,6 +2072,7 @@ class PlayerViewModel @Inject constructor(
                 mediaId = mediaId,
                 audioTrackId = if (updateAudio) audioTrackId else existing?.audioTrackId ?: selectedAudio,
                 subtitleTrackId = if (updateSubtitle) subtitleTrackId else existing?.subtitleTrackId ?: selectedSubtitle,
+                // Reserved schema values: do not silently discard older data or claim these apply delay.
                 subtitleDelayMs = existing?.subtitleDelayMs ?: 0L,
                 audioDelayMs = existing?.audioDelayMs ?: 0L,
                 isSubtitleEnabled = subtitlesEnabled ?: existing?.isSubtitleEnabled ?: !_textTrackDisabled.value,

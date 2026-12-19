@@ -26,7 +26,7 @@ data class PlaybackProgressEntity(
     val playCount: Int = 0
 )
 
-/** Remembered audio/subtitle selection and sync offsets for one file. */
+/** Remembered track selection. Delay columns are reserved schema data, not applied playback offsets. */
 @Entity(
     tableName = "track_preferences",
     foreignKeys = [ForeignKey(
@@ -41,7 +41,9 @@ data class TrackPreferenceEntity(
     @PrimaryKey val mediaId: String,
     val audioTrackId: String? = null,
     val subtitleTrackId: String? = null,
+    /** Planned only: retained for database compatibility; no renderer currently consumes this value. */
     val subtitleDelayMs: Long = 0L,
+    /** Planned only: retained for database compatibility; no audio pipeline currently consumes this value. */
     val audioDelayMs: Long = 0L,
     val isSubtitleEnabled: Boolean = true,
     val externalSubtitleUri: String? = null
