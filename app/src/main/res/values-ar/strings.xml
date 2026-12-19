@@ -141,6 +141,7 @@
     <string name="player_ab_set_b">تعيين ب</string>
     <string name="player_ab_clear">إلغاء</string>
     <string name="player_visualizer">الموج الصوتي</string>
+    <string name="player_visualizer_approximate_energy">مؤشر تقريبي لطاقة الصوت، وليس طيفاً ترددياً</string>
     <string name="player_audio_device">جهاز الصوت</string>
     <string name="player_stats">معلومات التشغيل</string>
     <string name="player_resume">الاستئناف من %1$s</string>

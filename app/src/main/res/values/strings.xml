@@ -141,6 +141,7 @@
     <string name="player_ab_set_b">Set B</string>
     <string name="player_ab_clear">Clear</string>
     <string name="player_visualizer">Visualizer</string>
+    <string name="player_visualizer_approximate_energy">Approximate audio energy · not a frequency spectrum</string>
     <string name="player_audio_device">Audio device</string>
     <string name="player_stats">Playback info</string>
     <string name="player_resume">Resume from %1$s</string>

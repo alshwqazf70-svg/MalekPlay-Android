@@ -554,6 +554,13 @@ fun AudioPlayerScreen(
                         .fillMaxWidth()
                         .height(54.dp)
                 )
+                Text(
+                    text = stringResource(R.string.player_visualizer_approximate_energy),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -845,7 +852,7 @@ fun AudioPlayerScreen(
     }
 }
 
-/** Mirrored live spectrum powered directly by the PCM equalizer tap. */
+/** Mirrored, approximate three-region PCM-energy display; this is not a frequency spectrum. */
 @Composable
 private fun VisualizerBars(
     waveform: FloatArray,

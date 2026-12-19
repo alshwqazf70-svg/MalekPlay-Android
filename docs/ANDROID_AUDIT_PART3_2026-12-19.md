@@ -77,8 +77,37 @@ performance, thermal, PSNR or SSIM measurement is made unless explicitly recorde
   changes for this item. The dependency graph command exited **0**.
 - Documentation commit SHA: recorded below after push.
 
+## 2. Audio visualization accuracy
+
+**Status: corrected label and removed input-independent modulation; targeted JVM
+regression passed.**
+
+`TenBandEqualizerAudioProcessor.publishPcmSpectrum()` did not perform an FFT or
+produce 32 frequency bins. It sampled one channel, derived three approximate
+low/mid/high energy measures, blended those across 32 display positions, and
+previously applied a time-based sine modulation unrelated to PCM input. The
+visualizer is now explicitly labeled in English and Arabic as an approximate
+audio-energy display, not a frequency spectrum. The synthetic modulation was
+removed so bars no longer move independently of the signal. Existing public
+`pcmSpectrum`/`waveform` names and 32-bar layout are retained for compatibility;
+their comments now state the actual semantics. This is not an FFT and no frequency
+resolution or spectral accuracy claim is made.
+
+**Files:** `TenBandEqualizerAudioProcessor.kt`, `AudioEffectsController.kt`,
+`AudioPlayerScreen.kt`, `values/strings.xml`, `values-ar/strings.xml`, and
+`TenBandEqualizerAudioProcessorTest.kt`.
+
+**Regression added:** a decoded 180 Hz tone should emphasize the coarse low-energy
+display region relative to an 8 kHz tone, and vice versa; output must remain finite
+and 32 values. `:app:testDebugUnitTest --tests
+'com.malekplay.player.audio.TenBandEqualizerAudioProcessorTest'` passed all five
+tests, zero failures/errors/skips, exit **0**. `python3 -B -m unittest discover -s
+scripts -p test_audit_resources.py -v` passed four tests, exit **0**, including
+English/Arabic resource-key and placeholder parity.
+
 ## Remaining Part 3 items
 
-Items 2–5 (PCM visualization accuracy, legacy subtitle discovery, resource and
-lifecycle audit, and full validation) are pending and will be recorded here only
-after investigation and their required validation.
+Items 1–2 are documented above. Items 3–5 (legacy subtitle discovery, resource
+and lifecycle audit, and full validation) are pending and will be recorded here
+only after investigation and their required validation. Commit SHAs and final
+command exit codes will be listed in the final evidence section after all items.

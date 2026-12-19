@@ -44,7 +44,7 @@ class AudioEffectsController {
     val processingMetrics: StateFlow<TenBandEqualizerAudioProcessor.Metrics> =
         softwareEqualizerProcessor.metrics
 
-    /** Real-time 32-band PCM energy spectrum captured directly from decoded audio (no mic permission required). */
+    /** Legacy field name: approximate three-region PCM energy bars, not a 32-band FFT. */
     val pcmSpectrum: StateFlow<FloatArray> = softwareEqualizerProcessor.pcmSpectrum
 
     fun setPcmSpectrumEnabled(enabled: Boolean) {
