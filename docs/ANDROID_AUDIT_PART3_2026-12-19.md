@@ -105,9 +105,40 @@ tests, zero failures/errors/skips, exit **0**. `python3 -B -m unittest discover 
 scripts -p test_audit_resources.py -v` passed four tests, exit **0**, including
 English/Arabic resource-key and placeholder parity.
 
+## 3. Sidecar subtitle discovery and storage boundaries
+
+**Status: restored for legacy MediaStore-owned videos; scoped-storage path remains
+unchanged; Robolectric SDK 23/28/29 regressions passed.**
+
+Previously, every API below 29 returned no automatic sidecar match. The library
+scanner represents legacy folders with a bucket ID rather than a path, so using
+that value as a directory is unsafe and ambiguous. The resolver now takes the
+API 23–28 path only for a `content://media` video with
+`READ_EXTERNAL_STORAGE` already granted, gets its display name and `DATA` path
+from that exact MediaStore row, derives its parent directory, and queries the
+MediaStore files index for subtitle content URIs. Results are checked again
+against the exact parent, basename/language-suffix matching, and the existing
+extension allowlist. The parameterized directory prefix escapes SQL `LIKE`
+metacharacters and excludes descendants; it never opens a raw filesystem path.
+Missing paths, non-MediaStore/document URIs, denied permissions, and provider
+errors return no match. API 29+ continues to query only the video's
+`RELATIVE_PATH`; no broad-storage permission or raw-path access was added.
+
+**Files:** `LocalSubtitleResolver.kt` and new
+`LocalSubtitleResolverQueryTest.kt`.
+
+**Regression:** fake MediaStore queries cover exact parent vs nested descendants,
+escaped `%`/`_` path characters, real filename vs metadata title, denied legacy
+permission, missing `DATA`, document URI denial, provider `SecurityException`,
+and unchanged API 29 `RELATIVE_PATH` behavior. The targeted command
+`:app:testDebugUnitTest --tests 'com.malekplay.player.LocalSubtitleResolver*Test'`
+passed 16 tests (12 SDK-configured query cases plus four filename-policy tests),
+zero failures/errors/skips, exit **0**. This is Robolectric/JVM coverage, not an
+instrumentation or physical-storage test. API 23, API 28, and API 29 Android
+devices remain untested.
+
 ## Remaining Part 3 items
 
-Items 1–2 are documented above. Items 3–5 (legacy subtitle discovery, resource
-and lifecycle audit, and full validation) are pending and will be recorded here
-only after investigation and their required validation. Commit SHAs and final
-command exit codes will be listed in the final evidence section after all items.
+Items 1–3 are documented above. Lifecycle/performance inspection and the final
+three separate Gradle validations remain pending. Commit SHAs and final command
+exit codes will be listed in the final evidence section after all items.
