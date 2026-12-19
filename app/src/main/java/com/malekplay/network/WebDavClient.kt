@@ -12,7 +12,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
-import android.net.Uri
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 /** WebDAV directory listing. HTTPS is mandatory and platform TLS validation stays enabled. */
 class WebDavClient {
@@ -30,24 +30,7 @@ class WebDavClient {
         username: String,
         password: String
     ): List<NetworkEntry> = withContext(Dispatchers.IO) {
-        val base = URL(endpoint)
-        require(base.protocol.equals("https", true)) { "يجب استخدام WebDAV عبر HTTPS فقط" }
-        require(base.userInfo == null && base.query == null && base.ref == null) {
-            "يجب أن يكون عنوان WebDAV خالياً من بيانات الدخول والاستعلام"
-        }
-        require(base.host.isNotBlank() && (base.path.isNullOrBlank() || base.path == "/")) {
-            "عنوان WebDAV الأساسي غير صالح"
-        }
-
-        // Build each decoded segment independently so encoded slashes, traversal
-        // segments and control characters cannot alter the requested collection.
-        val safeSegments = validateWebDavPath(path)
-        val targetUri = Uri.Builder()
-            .scheme("https")
-            .encodedAuthority(base.authority)
-            .apply { safeSegments.forEach { appendPath(it) } }
-            .build()
-        val target = URL(targetUri.toString())
+        val target = webDavCollectionUrl(endpoint, path)
         val token = okhttp3.Credentials.basic(username, password, StandardCharsets.UTF_8)
         val request = Request.Builder()
             .url(target)
@@ -63,13 +46,7 @@ class WebDavClient {
                 "فشل WebDAV برمز HTTP ${response.code}; لم يتم اتباع التحويلات لحماية بيانات الدخول"
             }
             val body = response.body ?: error("استجابة WebDAV فارغة")
-            val factory = DocumentBuilderFactory.newInstance().apply {
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-                setFeature("http://xml.org/sax/features/external-general-entities", false)
-                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-                isXIncludeAware = false
-                isExpandEntityReferences = false
-            }
+            val factory = webDavDocumentBuilderFactory()
             val document = body.byteStream().use { factory.newDocumentBuilder().parse(it) }
             val responses = document.getElementsByTagNameNS("*", "response")
             val collectionPath = canonicalWebDavHrefPath(target.toURI().rawPath)
@@ -88,7 +65,7 @@ class WebDavClient {
                         canonicalWebDavHrefPath(resolved.toURI().rawPath)
                     }.getOrNull() ?: continue
                     if (!resolved.protocol.equals("https", true) ||
-                        !resolved.host.equals(base.host, true) ||
+                        !resolved.host.equals(target.host, true) ||
                         resolvedPort != targetPort ||
                         resolved.userInfo != null ||
                         resolved.query != null ||
@@ -116,6 +93,48 @@ class WebDavClient {
             </d:prop></d:propfind>"""
     }
 }
+
+/** Validate before HttpUrl normalization, which otherwise removes dot segments. */
+internal fun webDavCollectionUrl(endpoint: String, path: String): URL {
+    val base = java.net.URI(endpoint)
+    require(base.scheme.equals("https", true)) { "يجب استخدام WebDAV عبر HTTPS فقط" }
+    require(base.rawUserInfo == null && base.rawQuery == null && base.rawFragment == null) {
+        "يجب أن يكون عنوان WebDAV خالياً من بيانات الدخول والاستعلام"
+    }
+    require(!base.host.isNullOrBlank() && (base.port == -1 || base.port in 1..65535)) {
+        "عنوان WebDAV الأساسي غير صالح"
+    }
+    val root = validateWebDavPath(base.rawPath.orEmpty())
+    val requested = validateWebDavPath(path)
+    val segments = when {
+        requested.isEmpty() -> root
+        !path.startsWith('/') -> root + requested
+        else -> {
+            require(requested.take(root.size) == root) { "المسار خارج جذر WebDAV المحفوظ" }
+            requested
+        }
+    }
+    require(segments.size <= 128)
+    val builder = endpoint.toHttpUrl().newBuilder().encodedPath("/")
+    segments.forEach(builder::addPathSegment)
+    // Collections need a trailing slash so relative DAV hrefs resolve beneath them.
+    if (segments.isNotEmpty()) builder.addPathSegment("")
+    return builder.build().toUrl()
+}
+
+internal fun webDavDocumentBuilderFactory(): DocumentBuilderFactory =
+    DocumentBuilderFactory.newInstance().apply {
+        isNamespaceAware = true
+        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        setFeature("http://xml.org/sax/features/external-general-entities", false)
+        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        isXIncludeAware = false
+        isExpandEntityReferences = false
+    }
+
+/** Profile roots are paths, never authorities; credentials remain bounded to this endpoint. */
+internal fun webDavProfileEndpoint(host: String, port: Int, rootPath: String): String =
+    webDavCollectionUrl(httpsNetworkEndpoint(host, port), rootPath).toExternalForm()
 
 /**
  * Validates and decodes a WebDAV path before it is appended to the trusted HTTPS
