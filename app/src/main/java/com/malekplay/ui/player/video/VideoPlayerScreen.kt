@@ -436,6 +436,7 @@ fun VideoPlayerScreen(
     var aspect by remember { mutableIntStateOf(AspectMode.FIT.ordinal) }
     val aspectMode = AspectMode.entries[aspect]
     var videoZoom by remember { mutableFloatStateOf(1f) }
+    var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var videoPanX by remember { mutableFloatStateOf(0f) }
     var videoPanY by remember { mutableFloatStateOf(0f) }
     val latestVideoZoom by rememberUpdatedState(videoZoom)
@@ -744,10 +745,13 @@ fun VideoPlayerScreen(
                         videoPanX = 0f
                         videoPanY = 0f
                     } else {
-                        val maxX = size.width * (nextZoom - 1f) * 0.5f
-                        val maxY = size.height * (nextZoom - 1f) * 0.5f
-                        videoPanX = (latestVideoPanX + panDx).coerceIn(-maxX, maxX)
-                        videoPanY = (latestVideoPanY + panDy).coerceIn(-maxY, maxY)
+                        val surface = playerView?.videoSurfaceView
+                        videoPanX = PlayerZoomPolicy.clampPan(
+                            latestVideoPanX + panDx, surface?.width ?: 0, nextZoom
+                        )
+                        videoPanY = PlayerZoomPolicy.clampPan(
+                            latestVideoPanY + panDy, surface?.height ?: 0, nextZoom
+                        )
                     }
                     indicator = GestureHudState(
                         text = String.format(java.util.Locale.US, "%.1fx", nextZoom),
@@ -882,7 +886,6 @@ fun VideoPlayerScreen(
     }
 
     // ------------------------------------------------------------ screenshot
-    var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var googleAiEnabled by remember { mutableStateOf(false) }
     // Keep the enhancement backend lifecycle aligned with the actual queue item.
     // The internal GPU fallback is service-managed and does not self-restart on transitions.
@@ -1204,19 +1207,22 @@ fun VideoPlayerScreen(
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    videoSurfaceView?.addOnLayoutChangeListener { surface, _, _, _, _, _, _, _, _ ->
+                        applyVideoSurfaceTransform(surface, latestVideoZoom, latestVideoPanX, latestVideoPanY)
+                    }
                 }
             },
             update = { view ->
                 view.player = controller
                 view.resizeMode = aspectMode.resizeMode
-                view.scaleX = videoZoom
-                view.scaleY = videoZoom
-                view.translationX = videoPanX
-                view.translationY = videoPanY
+                view.videoSurfaceView?.let { surface ->
+                    applyVideoSurfaceTransform(surface, videoZoom, videoPanX, videoPanY)
+                }
                 applySubtitleStyle(view, settings)
                 playerView = view
             },
             onRelease = { view ->
+                view.videoSurfaceView?.let { applyVideoSurfaceTransform(it, 1f, 0f, 0f) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                 googleAiBridge = null
                 view.player = null
