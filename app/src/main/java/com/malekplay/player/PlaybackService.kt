@@ -526,7 +526,12 @@ class PlaybackService : MediaSessionService() {
                 PlaybackVideoEffects.ACTION_QUALITY_PROFILE -> setVideoEnhancementProfile(
                     VideoEnhancementProfile.fromWireValue(args.getString(PlaybackVideoEffects.KEY_PROFILE))
                 )
-                PlaybackVideoEffects.ACTION_INTERNAL_GPU_ENHANCEMENT -> setInternalGpuEnhancement(requested)
+                PlaybackVideoEffects.ACTION_INTERNAL_GPU_ENHANCEMENT -> setInternalGpuEnhancement(
+                    requested,
+                    args.getBoolean(PlaybackVideoEffects.KEY_REQUEST_UPSCALING, true),
+                    args.getBoolean(PlaybackVideoEffects.KEY_REQUEST_DENOISE, true),
+                    args.getBoolean(PlaybackVideoEffects.KEY_REQUEST_VIBRANCE, true)
+                )
                 PlaybackVideoEffects.ACTION_VIBRANCE -> setVideoVibrance(requested)
                 PlaybackVideoEffects.ACTION_COMPARISON_BYPASS -> setVideoComparisonBypass(requested)
                 PlaybackVideoEffects.ACTION_CUSTOM_TUNING -> setCustomVideoEnhancement(
@@ -986,7 +991,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Switch both internal GPU stages (plus AI boost & vibrance) in one service transaction. */
-    private fun setInternalGpuEnhancement(enabled: Boolean): Boolean {
+    private fun setInternalGpuEnhancement(
+        enabled: Boolean, upscale: Boolean = true, denoise: Boolean = true, vibrance: Boolean = true
+    ): Boolean {
         if (enabled && !isLocalClearVideoSession()) return false
         if (enabled) clearStaleComparisonBypass()
         val previousUpscaling = videoUpscalingEnabled
@@ -994,9 +1001,9 @@ class PlaybackService : MediaSessionService() {
         val previousVibrance = videoVibranceEnabled
         val previousAiBoost = videoAiBoostEnabled
         if (enabled && !hasAnyVideoEnhancementEnabled()) VideoEnhancementMetrics.resetPlaybackSession()
-        videoUpscalingEnabled = enabled
-        videoNoiseReductionEnabled = enabled
-        videoVibranceEnabled = enabled
+        videoUpscalingEnabled = enabled && upscale
+        videoNoiseReductionEnabled = enabled && denoise
+        videoVibranceEnabled = enabled && vibrance
         videoAiBoostEnabled = enabled
         if (applyVideoEnhancements()) return true
         videoUpscalingEnabled = previousUpscaling

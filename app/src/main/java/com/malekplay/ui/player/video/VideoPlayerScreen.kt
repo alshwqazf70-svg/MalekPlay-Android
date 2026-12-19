@@ -233,6 +233,7 @@ fun VideoPlayerScreen(
     val videoEnhancementDiagnostics by viewModel.videoEnhancementDiagnostics.collectAsStateWithLifecycle()
     val latestVideoUpscalingEnabled by rememberUpdatedState(videoUpscalingEnabled)
     val latestVideoNoiseReductionEnabled by rememberUpdatedState(videoNoiseReductionEnabled)
+    val latestVideoVibranceEnabled by rememberUpdatedState(videoVibranceEnabled)
     val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
     val durationMs by viewModel.durationMs.collectAsStateWithLifecycle()
     val bufferedMs by viewModel.bufferedMs.collectAsStateWithLifecycle()
@@ -907,6 +908,7 @@ fun VideoPlayerScreen(
 
     // ------------------------------------------------------------ screenshot
     var googleAiEnabled by remember { mutableStateOf(false) }
+    var googleRequest by remember { mutableStateOf(com.malekplay.player.effects.VideoEnhancementRequest()) }
     // Keep the enhancement backend lifecycle aligned with the actual queue item.
     // The internal GPU fallback is service-managed and does not self-restart on transitions.
     var googleAiMediaId by remember { mutableStateOf(currentVideoId) }
@@ -997,7 +999,9 @@ fun VideoPlayerScreen(
         googleAiBridge = null
         internalAiFallbackPending = true
         val requestVersion = googleAiRequestVersion
-        viewModel.setInternalGpuEnhancementEnabled(true) { applied ->
+        viewModel.setInternalGpuEnhancementEnabled(
+            true, googleRequest.upscale, googleRequest.denoise, googleRequest.vibrance
+        ) { applied ->
             // A completion from an older video/toggle must not clear a newer
             // pending request or disable the GPU chain already enabled for it.
             if (requestVersion != googleAiRequestVersion) {
@@ -1043,7 +1047,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(googleAiEnabled, controller, playerView, currentVideoId) {
+    LaunchedEffect(googleAiEnabled, controller, playerView, currentVideoId, videoEnhancementProfile) {
         if (googleAiMediaId != currentVideoId) {
             // PlaybackService clears per-video GPU flags on a queue transition;
             // disable Smart AI as well so enhancement never starts automatically.
@@ -1085,12 +1089,12 @@ fun VideoPlayerScreen(
 
         // Wait until the service confirms both OpenGL effects are off before routing
         // decoded frames into the separate Google AI surface chain.
-        if (latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled) {
+        if (latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled || latestVideoVibranceEnabled) {
             // Switch both GPU stages off once, then wait for the authoritative
             // service state before attaching Google's alternative output surface.
             viewModel.setInternalGpuEnhancementEnabled(false)
             snapshotFlow {
-                latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled
+                latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled || latestVideoVibranceEnabled
             }.first { active -> !active }
         }
 
@@ -1122,6 +1126,8 @@ fun VideoPlayerScreen(
                 context = context,
                 player = activePlayer,
                 surfaceView = videoSurface,
+                request = googleRequest,
+                profile = videoEnhancementProfile,
                 listener = object : GoogleMediaEnhancementPlayerBridge.Listener {
                     override fun onStateChanged(
                         state: GoogleMediaEnhancementState,
@@ -1129,7 +1135,8 @@ fun VideoPlayerScreen(
                         message: String?
                     ) {
                         if (state == GoogleMediaEnhancementState.UNSUPPORTED ||
-                            state == GoogleMediaEnhancementState.FAILED
+                            state == GoogleMediaEnhancementState.FAILED ||
+                            (state == GoogleMediaEnhancementState.ADAPTIVE_IDLE && googleRequest.vibrance)
                         ) {
                             activateInternalAiFallback()
                         } else {
@@ -1651,6 +1658,7 @@ fun VideoPlayerScreen(
                     stringResource(R.string.player_internal_gpu_active)
                 GoogleMediaEnhancementState.INSTALLING -> stringResource(R.string.player_google_ai_installing)
                 GoogleMediaEnhancementState.CHECKING_DEVICE -> stringResource(R.string.player_google_ai_checking)
+                GoogleMediaEnhancementState.ADAPTIVE_IDLE -> stringResource(R.string.player_google_ai_adaptive_idle)
                 else -> if (videoUpscalingEnabled || videoNoiseReductionEnabled || videoVibranceEnabled) {
                     stringResource(R.string.player_internal_gpu_active)
                 } else {
@@ -1680,15 +1688,29 @@ fun VideoPlayerScreen(
                         googleAiEnabled = false
                         viewModel.setInternalGpuEnhancementEnabled(false)
                     } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
                         viewModel.setInternalGpuEnhancementEnabled(true)
                     }
                 },
                 onToggleSmartAi = { enable ->
+                    if (enable) {
+                        googleRequest = if (videoUpscalingEnabled || videoNoiseReductionEnabled || videoVibranceEnabled) {
+                            com.malekplay.player.effects.VideoEnhancementRequest(
+                                videoUpscalingEnabled, videoNoiseReductionEnabled, videoVibranceEnabled
+                            )
+                        } else com.malekplay.player.effects.VideoEnhancementRequest(
+                            settings.videoEnhancementUpscaling, settings.videoEnhancementDenoise,
+                            settings.videoEnhancementVibrance
+                        )
+                    }
                     googleAiRequestVersion++
                     googleAiEnabled = enable
                 },
                 onToggleUpscaling = { enable ->
                     if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                         googleAiRequestVersion++
                         googleAiEnabled = false
                     }
@@ -1696,18 +1718,29 @@ fun VideoPlayerScreen(
                 },
                 onToggleNoiseReduction = { enable ->
                     if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                         googleAiRequestVersion++
                         googleAiEnabled = false
                     }
                     viewModel.setVideoNoiseReductionEnabled(enable)
                 },
                 onToggleVibrance = { enable ->
+                    if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
+                    }
                     viewModel.setVideoVibranceEnabled(enable)
                 },
                 onSelectProfile = { profile ->
                     viewModel.setVideoEnhancementProfile(profile)
                 },
                 onApplyCustomTuning = { denoise, detail, contrast, vibrance ->
+                    if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
+                    }
                     viewModel.setCustomVideoEnhancement(
                         customMode = true,
                         denoiseStrength = denoise,
@@ -1784,6 +1817,7 @@ fun VideoPlayerScreen(
                             GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE -> R.string.player_internal_gpu_active
                             GoogleMediaEnhancementState.UNSUPPORTED -> R.string.player_google_ai_unsupported
                             GoogleMediaEnhancementState.FAILED -> R.string.player_google_ai_failed
+                            GoogleMediaEnhancementState.ADAPTIVE_IDLE -> R.string.player_google_ai_adaptive_idle
                         }
                         Text(
                             stringResource(

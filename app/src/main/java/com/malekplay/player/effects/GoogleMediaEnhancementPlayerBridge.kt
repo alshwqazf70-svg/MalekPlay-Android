@@ -33,6 +33,7 @@ enum class GoogleMediaEnhancementState {
     ACTIVE,
     INTERNAL_GPU_WAITING_FOR_FIRST_FRAME,
     INTERNAL_GPU_ACTIVE,
+    ADAPTIVE_IDLE,
     UNSUPPORTED,
     FAILED
 }
@@ -42,6 +43,8 @@ class GoogleMediaEnhancementPlayerBridge(
     context: Context,
     private val player: Player,
     private val surfaceView: SurfaceView,
+    private val request: VideoEnhancementRequest = VideoEnhancementRequest(),
+    private val profile: VideoEnhancementProfile = VideoEnhancementProfile.BALANCED,
     private val listener: Listener
 ) : AutoCloseable {
 
@@ -63,6 +66,13 @@ class GoogleMediaEnhancementPlayerBridge(
     private var activeRotationDegrees = 0
     private var activePixelWidthHeightRatio = 1f
     private var retryBlocked = false
+    private var activePlan: GoogleVideoEnhancementPlan? = null
+    private var activePresentationSize: Pair<Int, Int>? = null
+    private val powerManager = appContext.getSystemService(android.os.PowerManager::class.java)
+    private val thermalListener = android.os.PowerManager.OnThermalStatusChangedListener { refreshPolicy() }
+    private val layoutListener = android.view.View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+        if (r - l != or - ol || b - t != ob - ot) refreshPolicy()
+    }
     // set when the user accepted the model download dialog while no backend
     // existed yet (model check still in flight), so a later backend created by
     // scheduleStart() must start the download instead of silently dropping it.
@@ -77,6 +87,7 @@ class GoogleMediaEnhancementPlayerBridge(
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            refreshPolicy()
             val current = holder.surface
             if (backend != null && originalSurface !== current) {
                 // A recreated output surface invalidates the old Google session.
@@ -160,6 +171,39 @@ class GoogleMediaEnhancementPlayerBridge(
     init {
         player.addListener(playerListener)
         surfaceView.holder.addCallback(surfaceCallback)
+        surfaceView.addOnLayoutChangeListener(layoutListener)
+        runCatching {
+            powerManager?.addThermalStatusListener(
+                androidx.core.content.ContextCompat.getMainExecutor(appContext), thermalListener
+            )
+        }
+    }
+
+    private fun resolvePlan(): GoogleVideoEnhancementPlan {
+        val memory = appContext.getSystemService(android.app.ActivityManager::class.java)
+        val tuning = VideoEnhancementPolicy.resolve(
+            profile, Build.VERSION.SDK_INT, memory?.isLowRamDevice == true, memory?.memoryClass ?: 256,
+            runCatching { powerManager?.currentThermalStatus }.getOrNull()
+        )
+        val size = player.videoSize
+        val format = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+                ?.let { group.getTrackFormat(it) } }
+        val adaptive = VideoEnhancementPolicy.adapt(
+            size.width, size.height, surfaceView.width, surfaceView.height, tuning,
+            format?.averageBitrate ?: -1, format?.frameRate ?: -1f
+        )
+        return GoogleVideoEnhancementPolicy.resolve(adaptive, request, tuning)
+    }
+
+    private fun refreshPolicy() {
+        if (closed || !enabled) return
+        val box = surfaceView.width to surfaceView.height
+        if (backend != null && (resolvePlan() != activePlan || activePresentationSize != box)) {
+            releaseBackend(restoreOutput = true)
+        }
+        retryBlocked = false
+        scheduleStart()
     }
 
     fun setEnabled(value: Boolean) {
@@ -262,6 +306,12 @@ class GoogleMediaEnhancementPlayerBridge(
             return
         }
 
+        val plan = resolvePlan()
+        if (!plan.needsSession) {
+            publish(GoogleMediaEnhancementState.ADAPTIVE_IDLE)
+            return
+        }
+
         val itemKey = uri.toString()
         val request = generation.incrementAndGet()
         activeItemKey = itemKey
@@ -269,6 +319,8 @@ class GoogleMediaEnhancementPlayerBridge(
         activeHeight = videoSize.height
         activeRotationDegrees = videoSize.unappliedRotationDegrees
         activePixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+        activePlan = plan
+        activePresentationSize = surfaceView.width to surfaceView.height
         originalSurface = output
         publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
 
@@ -278,8 +330,8 @@ class GoogleMediaEnhancementPlayerBridge(
                 width = videoSize.width,
                 height = videoSize.height,
                 outputSurface = output,
-                upscaleVideo = true,
-                denoiseVideo = true,
+                upscaleVideo = plan.upscaleVideo,
+                denoiseVideo = plan.denoiseVideo,
                 toneMap = false,
                 listener = object : GoogleMediaEnhancementSurfaceBackend.Listener {
                     override fun onReady(inputSurface: Surface) {
@@ -420,6 +472,8 @@ class GoogleMediaEnhancementPlayerBridge(
         activeHeight = 0
         activeRotationDegrees = 0
         activePixelWidthHeightRatio = 1f
+        activePlan = null
+        activePresentationSize = null
     }
 
     private fun publish(state: GoogleMediaEnhancementState, progress: Int = 0, message: String? = null) {
@@ -439,6 +493,8 @@ class GoogleMediaEnhancementPlayerBridge(
         enabled = false
         releaseBackend(restoreOutput = true)
         closed = true
+        surfaceView.removeOnLayoutChangeListener(layoutListener)
+        runCatching { powerManager?.removeThermalStatusListener(thermalListener) }
         player.removeListener(playerListener)
         surfaceView.holder.removeCallback(surfaceCallback)
     }

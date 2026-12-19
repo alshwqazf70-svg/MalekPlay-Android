@@ -802,6 +802,9 @@ class PlayerViewModel @Inject constructor(
      */
     fun setInternalGpuEnhancementEnabled(
         enabled: Boolean,
+        upscale: Boolean = true,
+        denoise: Boolean = true,
+        vibrance: Boolean = true,
         onResult: (Boolean) -> Unit = {}
     ) {
         val player = _controller.value ?: run {
@@ -814,6 +817,9 @@ class PlayerViewModel @Inject constructor(
         )
         val args = Bundle().apply {
             putBoolean(PlaybackVideoEffects.KEY_ENABLED, enabled)
+            putBoolean(PlaybackVideoEffects.KEY_REQUEST_UPSCALING, upscale)
+            putBoolean(PlaybackVideoEffects.KEY_REQUEST_DENOISE, denoise)
+            putBoolean(PlaybackVideoEffects.KEY_REQUEST_VIBRANCE, vibrance)
         }
         val future = runCatching { player.sendCustomCommand(command, args) }.getOrNull() ?: run {
             onResult(false)
@@ -829,6 +835,8 @@ class PlayerViewModel @Inject constructor(
                         state.getBoolean(PlaybackVideoEffects.KEY_STATE_UPSCALING, enabled)
                     _videoNoiseReductionEnabled.value =
                         state.getBoolean(PlaybackVideoEffects.KEY_STATE_NOISE_REDUCTION, enabled)
+                    _videoVibranceEnabled.value =
+                        state.getBoolean(PlaybackVideoEffects.KEY_STATE_VIBRANCE, enabled && vibrance)
                     refreshVideoEffectState()
                 } else {
                     _videoUpscalingError.value =

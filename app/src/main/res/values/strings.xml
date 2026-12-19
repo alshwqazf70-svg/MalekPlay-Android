@@ -320,6 +320,7 @@
     <string name="player_volume">Volume</string>
     <string name="player_screenshot_saved">Screenshot saved to Pictures/MalekPlayer</string>
     <string name="player_screenshot_failed">Screenshot failed</string>
+    <string name="player_google_ai_adaptive_idle">Adaptive enhancement is idle for this source or device state</string>
     <string name="player_dlna_play_command_sent">Playback command sent to %1$s</string>
     <string name="player_seek_seconds">%1$ss</string>
     <string name="player_screenshot_legacy_failed">This Android version could not capture the video frame. No screenshot was saved.</string>
