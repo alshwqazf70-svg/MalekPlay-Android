@@ -634,6 +634,7 @@ fun VideoPlayerScreen(
     var seekGestureActive by remember { mutableStateOf(false) }
     var brightnessGestureActive by remember { mutableStateOf(false) }
     var boostActive by remember { mutableStateOf(false) }
+    var speedBeforeBoost by remember { mutableFloatStateOf(1f) }
     // Set when the hold lasts past the boost threshold; the release then pins the
     // boosted speed instead of restoring the previous one.
     var speedBoostLocked by remember { mutableStateOf(false) }
@@ -700,10 +701,7 @@ fun VideoPlayerScreen(
     /** Vertical seek uses the same clamp so the badge cannot leave the media. */
     fun pushVerticalSeek(dyFraction: Float) {
         seekGestureActive = true
-        val pending = seekDeltaMs - (
-            PlayerGesturePolicy.verticalDelta(dyFraction) *
-                PlayerGesturePolicy.FULL_SWIPE_SEEK_MS
-            ).toLong()
+        val pending = seekDeltaMs + PlayerGesturePolicy.verticalSeekMs(dyFraction)
         seekDeltaMs = PlayerGesturePolicy.clampSeekPreview(
             positionMs = positionMs,
             pendingDeltaMs = pending,
@@ -735,7 +733,18 @@ fun VideoPlayerScreen(
             }
         }
     } else {
-        Modifier.pointerInput(settings) {
+        Modifier.pointerInput(
+            settings.gestureSwipeHorizontal,
+            settings.gestureDoubleTap,
+            settings.gestureLongPress,
+            settings.gestureVerticalLeft,
+            settings.gestureVerticalRight,
+            settings.gestureDoubleTapSeekSeconds,
+            settings.gestureQuickSwipeSeek,
+            settings.gestureHoldToLockSpeed,
+            currentVideoId,
+            activeDlnaDevice?.id
+        ) {
             detectPlayerGestures(
                 onTap = { chromeVisible = !chromeVisible },
                 onPinch = { factor, panDx, panDy ->
@@ -799,23 +808,24 @@ fun VideoPlayerScreen(
                             // A previous hold pinned the boosted speed; tapping
                             // again clears the pin instead of boosting again.
                             boostLockedAfterRelease = false
-                            viewModel.setSpeed(settings.defaultSpeed)
+                            viewModel.setSpeed(speedBeforeBoost)
                         } else {
+                            speedBeforeBoost = speed
                             boostActive = true
                             speedBoostLocked = false
                             viewModel.setSpeed(SPEED_BOOST)
                         }
                     }
                 },
-                onLongPressEnd = {
+                onLongPressEnd = { cancelled ->
                     if (boostActive) {
                         // Releasing after the extra hold keeps the boosted speed
                         // pinned instead of snapping back, so "hold once" works
                         // like a temporary lock the user can re-tap to clear.
-                        if (settings.gestureHoldToLockSpeed && speedBoostLocked) {
+                        if (!cancelled && settings.gestureHoldToLockSpeed && speedBoostLocked) {
                             boostLockedAfterRelease = true
                         } else {
-                            viewModel.setSpeed(settings.defaultSpeed)
+                            viewModel.setSpeed(speedBeforeBoost)
                         }
                         boostActive = false
                         speedBoostLocked = false
@@ -878,6 +888,12 @@ fun VideoPlayerScreen(
                     if (brightnessGestureActive) settingsViewModel.rememberPlayerBrightness(brightness)
                     brightnessGestureActive = false
                     commitSeek()
+                    seekGestureActive = false
+                    indicator = null
+                },
+                onDragCancel = {
+                    brightnessGestureActive = false
+                    seekDeltaMs = 0L
                     seekGestureActive = false
                     indicator = null
                 }
@@ -2226,7 +2242,7 @@ fun VideoPlayerScreen(
         onDispose {
             // Never leave the player (or the next video) running at the gesture
             // boost or at a pinned speed the user forgot about.
-            if (boostActive || boostLockedAfterRelease) viewModel.setSpeed(settings.defaultSpeed)
+            if (boostActive || boostLockedAfterRelease) viewModel.setSpeed(speedBeforeBoost)
         }
     }
 
@@ -2394,12 +2410,13 @@ private suspend fun PointerInputScope.detectPlayerGestures(
     onTap: () -> Unit,
     onDoubleTap: (Float) -> Unit,
     onLongPressStart: () -> Unit,
-    onLongPressEnd: () -> Unit,
+    onLongPressEnd: (cancelled: Boolean) -> Unit,
     onPinch: (Float, Float, Float) -> Unit,
     onPinchEnd: () -> Unit,
     onDragStart: (DragAxis, Float) -> Unit,
     onDrag: (DragAxis, Float, Float, Float) -> Unit,
-    onDragEnd: () -> Unit
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
 ) = coroutineScope {
     var lastTapReleaseMs = 0L
     var lastTapPosition: Offset? = null
@@ -2410,8 +2427,9 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         val down = awaitFirstDown(requireUnconsumed = false)
         down.consume()
 
-        var longPressed = false
         var longPressTriggered = false
+        var released = false
+        val pressRelease = GesturePressRelease(onLongPressEnd)
         var dragging = false
         var lockedAxis: DragAxis? = null
         var pinching = false
@@ -2434,7 +2452,6 @@ private suspend fun PointerInputScope.detectPlayerGestures(
 
         val longPressJob = launch {
             delay(PlayerGesturePolicy.LONG_PRESS_MS)
-            longPressed = true
             longPressTriggered = true
             // A long press is its own gesture; it must never be reclassified
             // as a tap or as the second half of a double tap on release.
@@ -2442,9 +2459,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             lastTapPosition = null
             tapJob?.cancel()
             tapJob = null
-            onLongPressStart()
+            pressRelease.begin(onLongPressStart)
         }
 
+        try {
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -2458,10 +2476,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 tapJob?.cancel()
                 tapJob = null
                 longPressJob.cancel()
-                if (longPressed) {
-                    longPressed = false
-                    onLongPressEnd()
-                }
+                pressRelease.finish(cancelled = true)
                 val first = pressedPointers[0].position
                 val second = pressedPointers[1].position
                 val deltaX = first.x - second.x
@@ -2484,10 +2499,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             }
             if (pinching) {
                 event.changes.forEach { it.consume() }
-                if (!change.pressed) break
+                if (!change.pressed) { released = true; break }
                 continue
             }
-            if (!change.pressed) break
+            if (!change.pressed) { released = true; break }
 
             val dxTotal = change.position.x - origin.x
             val dyTotal = change.position.y - origin.y
@@ -2499,10 +2514,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 lastTapReleaseMs = 0L
                 lastTapPosition = null
                 longPressJob.cancel()
-                if (longPressed) {
-                    longPressed = false
-                    onLongPressEnd()
-                }
+                pressRelease.finish(cancelled = true)
                 // Keep the original touch origin for left/right zone detection and
                 // include the movement that crossed touch slop in the first update.
                 previous = down.position
@@ -2519,10 +2531,8 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         }
 
         longPressJob.cancel()
-        if (longPressed) {
-            longPressed = false
-            onLongPressEnd()
-        }
+        pressRelease.finish(cancelled = !released)
+        if (!released) return@awaitEachGesture
 
         when {
             pinching -> onPinchEnd()
@@ -2550,6 +2560,14 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                         }
                     }
                 }
+            }
+        }
+        } finally {
+            longPressJob.cancel()
+            pressRelease.finish(cancelled = true)
+            if (!released) {
+                if (dragging) onDragCancel()
+                if (pinching) onPinchEnd()
             }
         }
     }

@@ -84,6 +84,10 @@ internal object PlayerGesturePolicy {
         return (dyFraction * 1.25f).coerceIn(-1f, 1f)
     }
 
+    /** The pointer loop normalizes upward travel to a positive fraction. */
+    fun verticalSeekMs(upwardFraction: Float): Long =
+        (verticalDelta(upwardFraction) * FULL_SWIPE_SEEK_MS).roundToLong()
+
     /**
      * Clamps a running seek preview so the ripple can never announce a target
      * outside the media, which previously produced labels like "-00:00" while

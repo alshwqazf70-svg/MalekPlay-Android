@@ -56,6 +56,10 @@ class PlayerGesturePolicyTest {
         assertTrue(PlayerGesturePolicy.verticalDelta(0.4f) > 0f)
         assertTrue(PlayerGesturePolicy.verticalDelta(-0.4f) < 0f)
         assertEquals(0f, PlayerGesturePolicy.verticalDelta(0.0001f), 0.000001f)
+        assertTrue(PlayerGesturePolicy.verticalSeekMs(0.4f) > 0L)
+        assertTrue(PlayerGesturePolicy.verticalSeekMs(-0.4f) < 0L)
+        assertEquals(0L, PlayerGesturePolicy.verticalSeekMs(Float.NaN))
+        assertEquals(0L, PlayerGesturePolicy.verticalSeekMs(0.0001f))
     }
 
     @Test fun verticalDeltaIsClampedToTheFullRange() {
