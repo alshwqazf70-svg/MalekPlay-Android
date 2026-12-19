@@ -259,6 +259,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  repository-audit:
+    name: Repository policy and resource audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate backup scope, provider roots, parallel release jobs and translations
+        run: python -B -m unittest discover -s scripts -p test_audit_resources.py -v
+
   unit-tests:
     name: JVM unit tests
     runs-on: ubuntu-latest
@@ -289,8 +303,6 @@ jobs:
           python-version: "3.12"
       - name: Install Python V2 receiver dependency
         run: python -m pip install -r desktop/requirements.txt
-      - name: Validate backup scope, provider roots, release gates and translations
-        run: python -B -m unittest discover -s scripts -p test_audit_resources.py -v
       - name: Accept Android SDK licenses
         shell: bash
         run: |
