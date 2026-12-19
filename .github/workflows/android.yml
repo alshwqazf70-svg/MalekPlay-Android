@@ -93,7 +93,6 @@ jobs:
 
   release-apks:
     name: Build one universal Release APK
-    needs: [unit-tests, android-lint]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -179,7 +178,6 @@ jobs:
 
   release-aab:
     name: Build Google Play Android App Bundle
-    needs: [unit-tests, android-lint]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:

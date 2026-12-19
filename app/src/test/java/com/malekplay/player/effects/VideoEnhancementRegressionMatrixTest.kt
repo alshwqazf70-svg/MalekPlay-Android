@@ -49,8 +49,15 @@ class VideoEnhancementRegressionMatrixTest {
                     val plan = GoogleVideoEnhancementPolicy.resolve(adaptive, request, tuning)
                     assertEquals(upscale && adaptive.upscaleTarget != null, plan.upscaleVideo)
                     assertEquals(denoise && adaptive.denoiseScale >= 0.20f, plan.denoiseVideo)
-                    // Google has no vibrance option; it must not silently enable spatial work.
-                    assertEquals(plan, GoogleVideoEnhancementPolicy.resolve(adaptive, request.copy(vibrance = true), tuning))
+                    // Google has no vibrance option. When vibrance is requested, route the
+                    // combined request to the internal GPU pipeline instead of silently
+                    // discarding the color stage or running only the spatial stages.
+                    val withVibrance = GoogleVideoEnhancementPolicy.resolve(
+                        adaptive, request.copy(vibrance = true), tuning
+                    )
+                    assertFalse(withVibrance.upscaleVideo)
+                    assertFalse(withVibrance.denoiseVideo)
+                    assertFalse(withVibrance.needsSession)
                     assertEquals(plan.upscaleVideo || plan.denoiseVideo, plan.needsSession)
                 }
             }
