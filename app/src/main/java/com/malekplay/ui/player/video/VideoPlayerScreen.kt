@@ -458,14 +458,16 @@ fun VideoPlayerScreen(
     var showAudioTracks by remember { mutableStateOf(false) }
     var showTextTracks by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
-    val displayHdrCapabilities = remember(showStats, activity) {
+    val hdrUnavailableLabel = stringResource(R.string.player_hdr_unavailable)
+    val hdrUnknownLabel = stringResource(R.string.player_hdr_unknown)
+    val displayHdrCapabilities = remember(showStats, activity, hdrUnavailableLabel, hdrUnknownLabel) {
         if (!showStats) "—"
-        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) stringResource(R.string.player_hdr_unavailable)
+        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) hdrUnavailableLabel
         else runCatching {
             HdrInfoPolicy.displayCapabilities(
                 activity?.window?.decorView?.display?.hdrCapabilities?.supportedHdrTypes
             )
-        }.getOrDefault(stringResource(R.string.player_hdr_unknown))
+        }.getOrDefault(hdrUnknownLabel)
     }
     var showSubtitleStyle by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
@@ -2227,19 +2229,24 @@ fun VideoPlayerScreen(
                                 }
                             }
                         }
+                        val seekUnsupportedNote = stringResource(R.string.player_remote_seek_unsupported)
+                        val seekUnknownNote = stringResource(R.string.player_remote_seek_unknown)
+                        val muteUnsupportedNote = stringResource(R.string.player_remote_mute_unsupported)
+                        val muteUnknownNote = stringResource(R.string.player_remote_mute_unknown)
+                        val volumeUnsupportedNote = stringResource(R.string.player_remote_volume_unsupported)
                         val capNotes = buildList {
                             when (caps.seek) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(stringResource(R.string.player_remote_seek_unsupported))
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(stringResource(R.string.player_remote_seek_unknown))
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(seekUnsupportedNote)
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(seekUnknownNote)
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             when (caps.explicitMute) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(stringResource(R.string.player_remote_mute_unsupported))
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(stringResource(R.string.player_remote_mute_unknown))
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(muteUnsupportedNote)
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(muteUnknownNote)
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             if (!isRokuDevice && caps.absoluteVolume == com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
-                                add(stringResource(R.string.player_remote_volume_unsupported))
+                                add(volumeUnsupportedNote)
                             }
                         }
                         if (capNotes.isNotEmpty()) {

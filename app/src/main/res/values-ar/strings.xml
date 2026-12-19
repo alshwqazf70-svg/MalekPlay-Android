@@ -876,23 +876,4 @@
     <string name="player_remote_change_output">تغيير التلفزيون أو الإخراج إلى الكمبيوتر</string>
     <string name="player_remote_stop_cast">إيقاف الإرسال والعودة إلى الهاتف</string>
     <string name="player_remote_continue_tv">متابعة التشغيل على التلفزيون</string>
-
-    <string name="player_audio_processing_waiting">ينتظر مسار المعالجة صوت PCM مدعوماً؛ قد لا تعمل المؤثرات مع إخراج الصوت المشفّر المباشر.</string>
-    <string name="player_audio_processing_active">تعمل المؤثرات فعلياً: تمت معالجة %1$d إطاراً صوتياً.</string>
-    <string name="player_audio_processing_connected">مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد.</string>
-    <string name="player_audio_processing_no_frames">لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن.</string>
-    <string name="player_hdr_unavailable">غير متاح على إصدار Android هذا</string>
-    <string name="player_hdr_unknown">غير معروف</string>
-    <string name="player_diag_gpu_enabled">تحسين GPU: مفعّل</string>
-    <string name="player_diag_gpu_disabled">تحسين GPU: متوقف</string>
-    <string name="player_remote_connected_title">الفيديو يُعرض على التلفزيون</string>
-    <string name="player_remote_unstable_title">الاتصال بالتلفزيون غير مستقر</string>
-    <string name="player_remote_volume_down">خفض صوت التلفزيون</string>
-    <string name="player_remote_volume_up">رفع صوت التلفزيون</string>
-    <string name="player_remote_mute">كتم صوت التلفزيون</string>
-    <string name="player_remote_seek_unsupported">الانتقال الزمني غير مدعوم</string>
-    <string name="player_remote_seek_unknown">دعم الانتقال الزمني غير مؤكد</string>
-    <string name="player_remote_mute_unsupported">الكتم الصريح غير مدعوم</string>
-    <string name="player_remote_mute_unknown">دعم الكتم غير مؤكد</string>
-    <string name="player_remote_volume_unsupported">التحكم بالصوت غير مدعوم عبر DLNA</string>
 </resources>
