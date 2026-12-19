@@ -872,4 +872,23 @@
     <string name="player_remote_change_output">Change TV or computer output</string>
     <string name="player_remote_stop_cast">Stop casting and return to phone</string>
     <string name="player_remote_continue_tv">Continue on TV</string>
+
+    <string name="player_audio_processing_waiting">Waiting for supported PCM audio; effects may not work with direct encoded-audio output.</string>
+    <string name="player_audio_processing_active">Audio effects are processing frames: %1$d frames handled.</string>
+    <string name="player_audio_processing_connected">Audio path connected; no non-flat effect has been activated yet.</string>
+    <string name="player_audio_processing_no_frames">No audio frames have reached the effects processor yet.</string>
+    <string name="player_hdr_unavailable">Not available on this Android version</string>
+    <string name="player_hdr_unknown">Unknown</string>
+    <string name="player_diag_gpu_enabled">GPU enhancement: enabled</string>
+    <string name="player_diag_gpu_disabled">GPU enhancement: disabled</string>
+    <string name="player_remote_connected_title">Video is playing on the TV</string>
+    <string name="player_remote_unstable_title">TV connection is unstable</string>
+    <string name="player_remote_volume_down">Decrease TV volume</string>
+    <string name="player_remote_volume_up">Increase TV volume</string>
+    <string name="player_remote_mute">Mute TV audio</string>
+    <string name="player_remote_seek_unsupported">Seeking is not supported</string>
+    <string name="player_remote_seek_unknown">Seeking support is unknown</string>
+    <string name="player_remote_mute_unsupported">Explicit mute is not supported</string>
+    <string name="player_remote_mute_unknown">Mute support is unknown</string>
+    <string name="player_remote_volume_unsupported">Volume control is not supported over DLNA</string>
 </resources>
