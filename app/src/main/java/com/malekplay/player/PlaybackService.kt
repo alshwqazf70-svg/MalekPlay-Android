@@ -1179,6 +1179,7 @@ class PlaybackService : MediaSessionService() {
                 detailEnabled = false,
                 aiBoostEnabled = videoAiBoostEnabled && videoNoiseReductionEnabled && activeDenoiseStrength > 0.01f,
                 denoiseStrength = activeDenoiseStrength,
+                compressionPressure = adaptive.compressionPressure,
                 resolutionBoost = lowResBoost,
                 bypassed = videoEnhancementBypassed
             )
