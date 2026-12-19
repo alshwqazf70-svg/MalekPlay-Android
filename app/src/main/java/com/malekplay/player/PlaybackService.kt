@@ -134,6 +134,9 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var decodedVideoSize: Pair<Int, Int>? = null
     private var displayRotationCallback: ComponentCallbacks? = null
     private var enhancementSurfaceSize: Pair<Int, Int>? = null
+    private var hasPresentationObserver = false
+    private var enhancementPresentationSize: Pair<Int, Int>? = null
+    private var enhancementOutputDisplaySize: Pair<Int, Int>? = null
     @Volatile private var lastAverageProcessingOffsetUs = 0L
     @Volatile private var droppedVideoFramesTotal = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
@@ -518,6 +521,22 @@ class PlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(
                     SessionResult(SessionResult.RESULT_SUCCESS, videoEffectStateBundle())
                 )
+            }
+            if (customCommand.customAction == PlaybackVideoEffects.ACTION_OUTPUT_GEOMETRY) {
+                val width = args.getInt(PlaybackVideoEffects.KEY_OUTPUT_WIDTH, 0)
+                val height = args.getInt(PlaybackVideoEffects.KEY_OUTPUT_HEIGHT, 0)
+                val displayWidth = args.getInt(PlaybackVideoEffects.KEY_DISPLAY_WIDTH, 0)
+                val displayHeight = args.getInt(PlaybackVideoEffects.KEY_DISPLAY_HEIGHT, 0)
+                fun validOrEmpty(w: Int, h: Int) = (w == 0 && h == 0) || EnhancementDisplaySize.validSize(w, h) != null
+                if (!validOrEmpty(width, height) || !validOrEmpty(displayWidth, displayHeight)) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                }
+                val before = resolveEnhancementDisplaySize()
+                hasPresentationObserver = args.getBoolean(PlaybackVideoEffects.KEY_ENABLED, false)
+                enhancementPresentationSize = if (hasPresentationObserver) EnhancementDisplaySize.validSize(width, height) else null
+                enhancementOutputDisplaySize = if (hasPresentationObserver) EnhancementDisplaySize.validSize(displayWidth, displayHeight) else null
+                if (before != resolveEnhancementDisplaySize() && hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             val requested = args.getBoolean(PlaybackVideoEffects.KEY_ENABLED, false)
             val accepted = when (customCommand.customAction) {
@@ -1022,7 +1041,14 @@ class PlaybackService : MediaSessionService() {
      * playback. Until it exists, use display-based metrics without a window token.
      */
     private fun resolveEnhancementDisplaySize(): Pair<Int, Int> {
-        enhancementSurfaceSize?.let { return it }
+        // Google routes the decoder to an input Surface. Its dimensions are not
+        // the visible output; the UI observer remains authoritative during routing.
+        val preferred = EnhancementDisplaySize.resolve(
+            enhancementPresentationSize,
+            if (hasPresentationObserver) null else enhancementSurfaceSize,
+            enhancementOutputDisplaySize, null
+        )
+        if (preferred.first > 0) return preferred
         runCatching {
             // A Service has no window token. DisplayManager works on API 23+;
             // this is only the initial fallback before Media3 reports its surface.

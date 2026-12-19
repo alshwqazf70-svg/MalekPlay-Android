@@ -444,6 +444,18 @@ fun VideoPlayerScreen(
     val latestVideoPanX by rememberUpdatedState(videoPanX)
     val latestVideoPanY by rememberUpdatedState(videoPanY)
 
+    DisposableEffect(playerView, controller, viewModel) {
+        val observer = playerView?.videoSurfaceView?.let { surface ->
+            VideoOutputGeometryObserver(surface) { width, height, displayWidth, displayHeight ->
+                viewModel.reportVideoOutputGeometry(true, width, height, displayWidth, displayHeight)
+            }
+        }
+        onDispose {
+            observer?.close()
+            if (observer != null) viewModel.reportVideoOutputGeometry(false)
+        }
+    }
+
     var showSpeed by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showAudioTracks by remember { mutableStateOf(false) }

@@ -13,6 +13,11 @@ object PlaybackVideoEffects {
     const val ACTION_CUSTOM_TUNING = "com.malekplay.action.SET_VIDEO_CUSTOM_TUNING"
     const val ACTION_COMPARISON_BYPASS = "com.malekplay.action.SET_VIDEO_COMPARISON_BYPASS"
     const val ACTION_GET_STATE = "com.malekplay.action.GET_VIDEO_EFFECT_STATE"
+    const val ACTION_OUTPUT_GEOMETRY = "com.malekplay.action.SET_VIDEO_OUTPUT_GEOMETRY"
+    const val KEY_OUTPUT_WIDTH = "output_width"
+    const val KEY_OUTPUT_HEIGHT = "output_height"
+    const val KEY_DISPLAY_WIDTH = "display_width"
+    const val KEY_DISPLAY_HEIGHT = "display_height"
     const val KEY_ENABLED = "enabled"
     const val KEY_REQUEST_UPSCALING = "request_upscaling"
     const val KEY_REQUEST_DENOISE = "request_denoise"
@@ -82,7 +87,8 @@ object PlaybackVideoEffects {
             ACTION_VIBRANCE,
             ACTION_CUSTOM_TUNING,
             ACTION_COMPARISON_BYPASS,
-            ACTION_GET_STATE
+            ACTION_GET_STATE,
+            ACTION_OUTPUT_GEOMETRY
         ).map { SessionCommand(it, Bundle.EMPTY) }
 
     val COMMAND: SessionCommand

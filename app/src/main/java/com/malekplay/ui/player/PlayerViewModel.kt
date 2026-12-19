@@ -728,6 +728,25 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
+    /** Reports the visible output, not a Google session's redirected decoder input. */
+    fun reportVideoOutputGeometry(
+        observing: Boolean, width: Int = 0, height: Int = 0, displayWidth: Int = 0, displayHeight: Int = 0
+    ) {
+        val player = _controller.value ?: return
+        runCatching {
+            player.sendCustomCommand(
+                androidx.media3.session.SessionCommand(PlaybackVideoEffects.ACTION_OUTPUT_GEOMETRY, Bundle.EMPTY),
+                Bundle().apply {
+                    putBoolean(PlaybackVideoEffects.KEY_ENABLED, observing)
+                    putInt(PlaybackVideoEffects.KEY_OUTPUT_WIDTH, width)
+                    putInt(PlaybackVideoEffects.KEY_OUTPUT_HEIGHT, height)
+                    putInt(PlaybackVideoEffects.KEY_DISPLAY_WIDTH, displayWidth)
+                    putInt(PlaybackVideoEffects.KEY_DISPLAY_HEIGHT, displayHeight)
+                }
+            )
+        }
+    }
+
     /** Sends an explicit per-video effect toggle to the service that owns ExoPlayer. */
     fun setVideoUpscalingEnabled(enabled: Boolean) =
         setVideoEffectEnabled(PlaybackVideoEffects.ACTION_UPSCALING, enabled) { _videoUpscalingEnabled.value = it }
