@@ -32,6 +32,7 @@ class AuditResourcesTest(unittest.TestCase):
 
     def test_release_jobs_require_both_validation_jobs(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
+        self.assertIn("python -B -m unittest discover -s scripts -p test_audit_resources.py -v", workflow)
         for name in ("release-apks", "release-aab"):
             job = re.search(r"^  " + name + r":\n(.*?)(?=^  [\w-]+:|\Z)",
                             workflow, re.M | re.S).group(1)
