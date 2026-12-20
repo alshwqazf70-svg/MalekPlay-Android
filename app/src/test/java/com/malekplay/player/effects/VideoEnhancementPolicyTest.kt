@@ -522,6 +522,63 @@ class VideoEnhancementPolicyTest {
     // ---------------------------------------------------------------- resolution boost
 
     /** Production policy is exercised directly; no mirrored math in the test. */
+    @Test fun adaptivePipelineGivesVeryLowResolutionSourcesMeaningfulSpatialWork() {
+        val tuning = VideoEnhancementPolicy.resolve(
+            VideoEnhancementProfile.BALANCED,
+            sdkInt = 35,
+            isLowRamDevice = false,
+            memoryClassMb = 512,
+            thermalStatus = 0
+        )
+        val result = VideoEnhancementPolicy.adapt(
+            sourceWidth = 256,
+            sourceHeight = 144,
+            displayWidth = 1080,
+            displayHeight = 2340,
+            tuning = tuning,
+            bitrate = 180_000,
+            frameRate = 24f
+        )
+        assertTrue(result.validSource)
+        assertTrue("144p on a phone must receive a strong resolution boost", result.resolutionBoost > 0.9f)
+        assertTrue("144p must receive active denoise work", result.denoiseScale > 0.5f)
+        assertTrue("144p must receive visible detail work", result.detailScale > 0.5f)
+        assertTrue("144p must resolve a bounded upscale target", result.upscaleTarget != null)
+    }
+
+    @Test fun adaptivePipelineScalesDownNaturallyForHigherResolutionSources() {
+        val tuning = VideoEnhancementPolicy.resolve(
+            VideoEnhancementProfile.BALANCED,
+            sdkInt = 35,
+            isLowRamDevice = false,
+            memoryClassMb = 512,
+            thermalStatus = 0
+        )
+        val low = VideoEnhancementPolicy.adapt(426, 240, 1080, 2340, tuning, 180_000, 24f)
+        val medium = VideoEnhancementPolicy.adapt(854, 480, 1080, 2340, tuning, 1_000_000, 30f)
+        val high = VideoEnhancementPolicy.adapt(1920, 1080, 1080, 2340, tuning, 5_000_000, 30f)
+        assertTrue(low.detailScale > medium.detailScale)
+        assertTrue(medium.detailScale > high.detailScale)
+        assertEquals(0f, high.resolutionBoost, 0.0001f)
+        assertTrue("1080p may receive only light processing", high.detailScale in 0f..0.25f)
+    }
+
+    @Test fun criticalThermalStateDisablesSpatialEnhancementWithoutInvalidatingSource() {
+        val tuning = VideoEnhancementPolicy.resolve(
+            VideoEnhancementProfile.ULTRA,
+            sdkInt = 35,
+            isLowRamDevice = false,
+            memoryClassMb = 512,
+            thermalStatus = 4
+        )
+        val result = VideoEnhancementPolicy.adapt(256, 144, 1080, 2340, tuning)
+        assertTrue(result.validSource)
+        assertEquals(0f, result.resolutionBoost, 0.0001f)
+        assertEquals(0f, result.denoiseScale, 0.0001f)
+        assertEquals(0f, result.detailScale, 0.0001f)
+        assertEquals(null, result.upscaleTarget)
+    }
+
     private fun resolutionBoost(
         sourceWidth: Int,
         sourceHeight: Int,
