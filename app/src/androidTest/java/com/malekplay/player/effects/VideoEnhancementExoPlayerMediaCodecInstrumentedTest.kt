@@ -262,6 +262,9 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "No actual video decoder name was reported",
                 !decoderName.get().isNullOrBlank()
             )
+            // Populate API 29+ platform HW/SW flags off the playback/UI path
+            // before classifying the decoder that Media3 actually initialized.
+            DecoderInfo.cachePlatformCodecClassifications()
             Log.i(
                 "MalekPlayVideoTest",
                 "PASS real_avc_decode resolution=${width}x${height} fps=$frameRate " +
