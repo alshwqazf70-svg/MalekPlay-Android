@@ -438,7 +438,6 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             "SKIPPED: no $mimeType encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
             encoderInfo != null
         )
-        val mimeType = mimeType
         val selectedEncoder = requireNotNull(encoderInfo)
         // Keep high-resolution fixtures short so the instrumentation suite validates
         // decoder startup/rendering without spending minutes filling multi-megapixel
