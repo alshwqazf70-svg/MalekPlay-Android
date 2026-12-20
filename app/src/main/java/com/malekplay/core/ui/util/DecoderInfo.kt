@@ -10,6 +10,7 @@ object DecoderInfo {
     const val KEY_VIDEO_DECODER_NAME = "com.malekplay.video.decoder.name"
     const val KEY_VIDEO_DECODER_ACCELERATION = "com.malekplay.video.decoder.acceleration"
     const val KEY_VIDEO_DECODER_GENERATION = "com.malekplay.video.decoder.generation"
+    const val KEY_VIDEO_DECODER_ERROR = "com.malekplay.video.decoder.error"
 
     enum class Acceleration { HARDWARE, SOFTWARE, UNKNOWN }
     private val accelerationCache = ConcurrentHashMap<String, Acceleration>()
@@ -24,7 +25,7 @@ object DecoderInfo {
             MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
                 .filterNot { it.isEncoder }
                 .forEach { info ->
-                    accelerationCache[info.name] = when {
+                    accelerationCache[info.name.lowercase(Locale.ROOT)] = when {
                         info.isHardwareAccelerated -> Acceleration.HARDWARE
                         info.isSoftwareOnly -> Acceleration.SOFTWARE
                         else -> Acceleration.UNKNOWN
@@ -36,15 +37,10 @@ object DecoderInfo {
     /** Classifies the decoder Media3 actually initialized, not device capability. */
     fun accelerationForDecoderName(name: String?): Acceleration {
         if (name.isNullOrBlank()) return Acceleration.UNKNOWN
-        accelerationCache[name]?.let { return it }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return Acceleration.UNKNOWN
-        val normalized = name.lowercase(Locale.ROOT)
-        return when {
-            normalized.startsWith("omx.google.") || normalized.startsWith("c2.android.") ||
-                normalized.startsWith("c2.google.") || normalized.contains("software") -> Acceleration.SOFTWARE
-            normalized.startsWith("omx.") || normalized.startsWith("c2.") -> Acceleration.HARDWARE
-            else -> Acceleration.UNKNOWN
-        }.also { accelerationCache.putIfAbsent(name, it) }
+        val cacheKey = name.lowercase(Locale.ROOT)
+        accelerationCache[cacheKey]?.let { return it }
+        return DecoderClassificationPolicy.classify(name, Build.VERSION.SDK_INT)
+            .also { accelerationCache.putIfAbsent(cacheKey, it) }
     }
 
     /** Shortens "video/avc" to "AVC" for the info panel. */
@@ -64,6 +60,29 @@ object DecoderInfo {
             mimeType.contains("ac3", true) -> "AC-3"
             mimeType.contains("eac3", true) -> "E-AC-3"
             else -> mimeType.substringAfterLast('/').uppercase()
+        }
+    }
+}
+
+/** Codec-name fallback for API 23–28, where MediaCodecInfo has no HW/SW flag. */
+internal object DecoderClassificationPolicy {
+    fun classify(
+        name: String?,
+        sdkInt: Int,
+        platformAcceleration: DecoderInfo.Acceleration? = null
+    ): DecoderInfo.Acceleration {
+        if (name.isNullOrBlank()) return DecoderInfo.Acceleration.UNKNOWN
+        if (sdkInt >= 29) return platformAcceleration ?: DecoderInfo.Acceleration.UNKNOWN
+        val normalized = name.lowercase(Locale.ROOT)
+        return when {
+            normalized.startsWith("omx.google.") || normalized.startsWith("c2.android.") ||
+                normalized.startsWith("c2.google.") || normalized.contains("software") ||
+                normalized.contains(".sw.") -> DecoderInfo.Acceleration.SOFTWARE
+            listOf(
+                "omx.qcom.", "omx.mtk.", "omx.sec.", "omx.exynos.", "omx.nvidia.",
+                "omx.intel.", "omx.rk.", "c2.qti.", "c2.mtk.", "c2.exynos.", "c2.rk."
+            ).any(normalized::startsWith) || normalized.contains(".hw.") -> DecoderInfo.Acceleration.HARDWARE
+            else -> DecoderInfo.Acceleration.UNKNOWN
         }
     }
 }

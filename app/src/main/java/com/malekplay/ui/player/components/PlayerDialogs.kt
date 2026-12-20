@@ -239,6 +239,7 @@ fun StatsSheet(
                 DecoderInfo.Acceleration.UNKNOWN -> stringResource(R.string.player_decoder_unknown)
             }
             StatsRow(stringResource(R.string.stats_decoder), stats.videoCodec + "  •  " + accelerationLabel)
+            stats.videoDecoderError?.let { StatsRow(stringResource(R.string.stats_decoder_error), it) }
             StatsRow(stringResource(R.string.stats_resolution),
                 if (stats.width > 0) "${stats.width}×${stats.height}" else "—")
             StatsRow("صيغة HDR للفيديو", HdrInfoPolicy.streamFormat(stats.videoCodecs, stats.videoColorTransfer))

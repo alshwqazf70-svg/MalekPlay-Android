@@ -8,6 +8,36 @@ class VideoEnhancementRegressionMatrixTest {
     private val heights = listOf(128, 144, 240, 360, 480, 720, 1080, 1088, 1440, 2160, 4320)
     private val displays = listOf(320 to 180, 1920 to 1080, 3840 to 2160, 7680 to 4320)
 
+    @Test fun lowResolutionPrioritiesRemainOrderedAndHighResolutionHasNoUnrequestedUpscale() {
+        val tuning = VideoEnhancementPolicy.resolve(VideoEnhancementProfile.BALANCED, 35, false, 512)
+        val lowResolution = listOf(144, 240, 360, 480).map { height ->
+            VideoEnhancementPolicy.adapt(height * 16 / 9, height, 1080, 1920, tuning)
+        }
+        assertTrue(lowResolution.all { it.validSource && it.upscaleTarget != null })
+        lowResolution.zipWithNext().forEach { (lower, higher) ->
+            assertTrue(lower.denoiseScale > higher.denoiseScale)
+            assertTrue(lower.detailScale > higher.detailScale)
+        }
+
+        val highResolution = VideoEnhancementPolicy.adapt(3840, 2160, 1080, 1920, tuning)
+        assertNull(highResolution.upscaleTarget)
+        assertTrue(highResolution.detailScale < lowResolution.last().detailScale)
+    }
+
+    @Test fun disabledAndBypassedEnhancementRemainPassThroughAcrossResolutionClasses() {
+        val disabled = VideoEnhancementPipelineConfig()
+        assertFalse(disabled.hasActiveStage)
+        listOf(144, 240, 360, 480, 1080, 2160).forEach { height ->
+            val enabled = disabled.copy(
+                detailEnabled = true,
+                detailStrength = 1f,
+                resolutionBoost = if (height <= 480) 1f else 0f
+            )
+            assertTrue(enabled.hasActiveStage)
+            assertFalse(enabled.copy(bypassed = true).hasActiveStage)
+        }
+    }
+
     @Test fun everyResolutionAndOrientationRespectsTheEffectiveTextureBudget() {
         VideoEnhancementProfile.entries.forEach { profile ->
             listOf(23, 26, 29, 30, 34, 35).forEach { sdk ->

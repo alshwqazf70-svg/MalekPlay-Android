@@ -8,6 +8,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -42,8 +43,13 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         createAvcFixture(fixture)
 
         val decoderInitialized = CountDownLatch(1)
+        val inputFormatChanged = CountDownLatch(1)
+        val videoSizeChanged = CountDownLatch(1)
+        val decoderReleased = CountDownLatch(1)
         val playbackFinishedSignal = CountDownLatch(1)
         val decoderName = AtomicReference<String?>(null)
+        val inputFormat = AtomicReference<Format?>(null)
+        val outputSize = AtomicReference<Pair<Int, Int>?>(null)
         val playbackError = AtomicReference<Throwable?>(null)
         val firstFrameRendered = AtomicBoolean(false)
 
@@ -86,6 +92,30 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                         playbackFinishedSignal.countDown()
                     }
 
+                    override fun onVideoInputFormatChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        format: Format,
+                        decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+                    ) {
+                        inputFormat.set(format)
+                        inputFormatChanged.countDown()
+                    }
+
+                    override fun onVideoSizeChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        videoSize: androidx.media3.common.VideoSize
+                    ) {
+                        outputSize.set(videoSize.width to videoSize.height)
+                        videoSizeChanged.countDown()
+                    }
+
+                    override fun onVideoDecoderReleased(
+                        eventTime: AnalyticsListener.EventTime,
+                        decoderNameValue: String
+                    ) {
+                        if (decoderName.get() == decoderNameValue) decoderReleased.countDown()
+                    }
+
                     override fun onPlayerError(
                         eventTime: AnalyticsListener.EventTime,
                         error: androidx.media3.common.PlaybackException
@@ -115,6 +145,13 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "The MediaCodec decoder was not initialized",
                 decoderInitialized.await(5, TimeUnit.SECONDS)
             )
+            assertTrue("Media3 did not publish the decoder input format", inputFormatChanged.await(5, TimeUnit.SECONDS))
+            assertTrue("Media3 did not publish decoded output dimensions", videoSizeChanged.await(5, TimeUnit.SECONDS))
+            assertTrue(
+                "The input format did not identify the AVC fixture",
+                inputFormat.get()?.sampleMimeType.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+            )
+            assertTrue("The output dimensions were invalid", outputSize.get()?.let { it.first > 0 && it.second > 0 } == true)
             assertTrue(
                 "Analytics did not confirm a frame reached the SurfaceView output",
                 firstFrameRendered.get()
@@ -149,6 +186,10 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             runCatching {
                 scenario.onActivity { player?.release() }
             }
+            assertTrue(
+                "Media3 did not report decoder release after player teardown",
+                decoderReleased.await(5, TimeUnit.SECONDS)
+            )
             scenario.close()
             fixture.delete()
         }

@@ -135,6 +135,7 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var decodedVideoSize: Pair<Int, Int>? = null
     @Volatile private var activeVideoDecoderName: String? = null
     @Volatile private var videoDecoderGeneration = 0L
+    @Volatile private var lastVideoDecoderError: String? = null
     private var decoderRecoveryRetriedMediaId: String? = null
     private var displayRotationCallback: ComponentCallbacks? = null
     private var enhancementSurfaceSize: Pair<Int, Int>? = null
@@ -200,7 +201,6 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        serviceScope.launch(Dispatchers.IO) { DecoderInfo.cachePlatformCodecClassifications() }
         // Once playback is paused/stopped, immediately leave foreground mode so
         // Android allows the user to swipe the media notification away. Active
         // playback remains foreground and keeps its notification as expected.
@@ -301,7 +301,11 @@ class PlaybackService : MediaSessionService() {
                             cause.javaClass.simpleName.contains("DecoderFailed") ||
                             cause.javaClass.name == "android.media.MediaCodec" + "$" + "CodecException"
                     }
-                if (decoderFailure) runOnPlayerLooper { scheduleDecoderFailureRecovery() }
+                if (decoderFailure) {
+                    lastVideoDecoderError = error.errorCodeName
+                    publishDecoderState()
+                    runOnPlayerLooper { scheduleDecoderFailureRecovery() }
+                }
             }
         })
         // Re-evaluate GPU quality whenever Android reports a thermal-state change.
@@ -342,6 +346,12 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(buildSessionActivityIntent())
             .build()
         activePlaybackDeletionBridge.attach(castPlayer, player)
+        serviceScope.launch(Dispatchers.IO) {
+            DecoderInfo.cachePlatformCodecClassifications()
+            runOnPlayerLooper {
+                if (activeVideoDecoderName != null) publishDecoderState()
+            }
+        }
     }
 
     /** Tracks connected output types so the equalizer UI can explain route changes. */
@@ -703,6 +713,12 @@ class PlaybackService : MediaSessionService() {
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
         ) {
             publishDecoderState()
+            Log.i(
+                TAG,
+                "video_input_format mime=${format.sampleMimeType ?: "unknown"} " +
+                    "size=${format.width}x${format.height} fps=${format.frameRate} " +
+                    "bitrate=${format.averageBitrate} color=${format.colorInfo?.colorTransfer}"
+            )
             if (format.width <= 0 || format.height <= 0) return
             decodedVideoSize = com.malekplay.player.effects.VisibleVideoDimensions.resolve(
                 format.width, format.height, format.rotationDegrees, format.pixelWidthHeightRatio
@@ -725,7 +741,9 @@ class PlaybackService : MediaSessionService() {
             initializationDurationMs: Long
         ) {
             activeVideoDecoderName = decoderName
+            lastVideoDecoderError = null
             videoDecoderGeneration++
+            Log.i(TAG, "video_decoder_initialized name=$decoderName initMs=$initializationDurationMs")
             publishDecoderState()
         }
 
@@ -733,6 +751,7 @@ class PlaybackService : MediaSessionService() {
             if (activeVideoDecoderName == decoderName) {
                 activeVideoDecoderName = null
                 videoDecoderGeneration++
+                Log.i(TAG, "video_decoder_released name=$decoderName")
                 publishDecoderState()
             }
         }
@@ -741,6 +760,7 @@ class PlaybackService : MediaSessionService() {
             eventTime: AnalyticsListener.EventTime,
             videoSize: androidx.media3.common.VideoSize
         ) {
+            Log.i(TAG, "video_output_size=${videoSize.width}x${videoSize.height}")
             publishDecoderState()
         }
 
@@ -755,8 +775,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
             Log.w(TAG, "Video decoder runtime error: ${videoCodecError.javaClass.simpleName}")
-            activeVideoDecoderName = null
-            videoDecoderGeneration++
+            lastVideoDecoderError = videoCodecError.javaClass.simpleName
             publishDecoderState()
         }
 
@@ -837,6 +856,7 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             decoderRecoveryRetriedMediaId = null
             activeVideoDecoderName = null
+            lastVideoDecoderError = null
             videoDecoderGeneration++
             publishDecoderState()
             performanceQualityCap = null
@@ -929,6 +949,7 @@ class PlaybackService : MediaSessionService() {
             putString(DecoderInfo.KEY_VIDEO_DECODER_NAME, name)
             putString(DecoderInfo.KEY_VIDEO_DECODER_ACCELERATION, DecoderInfo.accelerationForDecoderName(name).name)
             putLong(DecoderInfo.KEY_VIDEO_DECODER_GENERATION, videoDecoderGeneration)
+            putString(DecoderInfo.KEY_VIDEO_DECODER_ERROR, lastVideoDecoderError)
         })
     }
 

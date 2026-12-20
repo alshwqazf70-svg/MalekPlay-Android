@@ -102,6 +102,7 @@ private class VideoEnhancementPipelineProgram(
     private val program = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
     private var inputWidth = 1
     private var inputHeight = 1
+    private val texelSize = FloatArray(2)
 
     init {
         try {
@@ -145,10 +146,9 @@ private class VideoEnhancementPipelineProgram(
         try {
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            program.setFloatsUniform(
-                "uTexelSize",
-                floatArrayOf(1f / inputWidth, 1f / inputHeight)
-            )
+            texelSize[0] = 1f / inputWidth
+            texelSize[1] = 1f / inputHeight
+            program.setFloatsUniform("uTexelSize", texelSize)
             program.setFloatUniform("uDenoiseEnabled", if (runDenoise) 1f else 0f)
             program.setFloatUniform("uDetailEnabled", if (runDetail) 1f else 0f)
             program.setFloatUniform("uDenoiseStrength", if (settings.bypassed) 0f else settings.denoiseStrength)

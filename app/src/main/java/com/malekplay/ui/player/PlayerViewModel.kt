@@ -106,6 +106,7 @@ data class PlaybackStats(
     val videoCodec: String = "—",
     val videoMimeType: String? = null,
     val videoDecoderName: String? = null,
+    val videoDecoderError: String? = null,
     val videoDecoderAcceleration: com.malekplay.core.ui.util.DecoderInfo.Acceleration =
         com.malekplay.core.ui.util.DecoderInfo.Acceleration.UNKNOWN,
     val videoCodecs: String? = null,
@@ -2223,6 +2224,9 @@ class PlayerViewModel @Inject constructor(
             ),
             videoDecoderAcceleration = com.malekplay.core.ui.util.DecoderInfo.accelerationForDecoderName(
                 player.sessionExtras.getString(com.malekplay.core.ui.util.DecoderInfo.KEY_VIDEO_DECODER_NAME)
+            ),
+            videoDecoderError = player.sessionExtras.getString(
+                com.malekplay.core.ui.util.DecoderInfo.KEY_VIDEO_DECODER_ERROR
             ),
             videoCodecs = video?.codecs,
             videoColorTransfer = video?.colorInfo?.colorTransfer,
