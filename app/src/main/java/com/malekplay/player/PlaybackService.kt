@@ -144,6 +144,7 @@ class PlaybackService : MediaSessionService() {
     private var enhancementOutputDisplaySize: Pair<Int, Int>? = null
     @Volatile private var lastAverageProcessingOffsetUs = 0L
     @Volatile private var droppedVideoFramesTotal = 0L
+    private var lastVideoProcessingLogAtMs = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
     @Volatile private var performanceQualityCap: VideoEnhancementProfile? = null
     // GPU (video frame processor) failure recovery. A Media3 effect-pipeline
@@ -717,7 +718,10 @@ class PlaybackService : MediaSessionService() {
                 TAG,
                 "video_input_format mime=${format.sampleMimeType ?: "unknown"} " +
                     "size=${format.width}x${format.height} fps=${format.frameRate} " +
-                    "bitrate=${format.averageBitrate} color=${format.colorInfo?.colorTransfer}"
+                    "bitrate=${format.averageBitrate} " +
+                    "colorStandard=${format.colorInfo?.colorSpace} " +
+                    "colorTransfer=${format.colorInfo?.colorTransfer} " +
+                    "colorRange=${format.colorInfo?.colorRange}"
             )
             if (format.width <= 0 || format.height <= 0) return
             decodedVideoSize = com.malekplay.player.effects.VisibleVideoDimensions.resolve(
@@ -794,20 +798,27 @@ class PlaybackService : MediaSessionService() {
             totalProcessingOffsetUs: Long,
             frameCount: Int
         ) {
-            if (frameCount <= 0 || (!hasAnyVideoEnhancementEnabled() && !videoEnhancementPipelineAttached)) return
-            val gpu = VideoEnhancementMetrics.snapshot()
+            if (frameCount <= 0) return
             val averageOffsetUs = totalProcessingOffsetUs / frameCount
             lastRendererFrameCount += frameCount.toLong()
             lastAverageProcessingOffsetUs = averageOffsetUs
-            Log.d(
-                TAG,
-                "Video processing sample: rendererFrames=" + frameCount +
-                    ", avgOffsetUs=" + averageOffsetUs +
-                    ", gpuDraws=" + gpu.processedDraws +
-                    ", lastGpuEffect=" + gpu.lastEffectName +
-                    ", lastPtsUs=" + gpu.lastPresentationTimeUs +
-                    ", shaderFailure=" + (gpu.lastFailure ?: "none")
-            )
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            // Media3 sends aggregated frame batches. Keep logs bounded even on
+            // high frame-rate playback and collect the same baseline when GPU
+            // enhancement is disabled.
+            if (nowMs - lastVideoProcessingLogAtMs >= VIDEO_DIAGNOSTICS_LOG_INTERVAL_MS) {
+                lastVideoProcessingLogAtMs = nowMs
+                val gpu = if (hasAnyVideoEnhancementEnabled() || videoEnhancementPipelineAttached) {
+                    VideoEnhancementMetrics.snapshot()
+                } else null
+                Log.d(
+                    TAG,
+                    "video_frame_sample batch=$frameCount renderedTotal=$lastRendererFrameCount " +
+                        "droppedTotal=$droppedVideoFramesTotal avgOffsetUs=$averageOffsetUs " +
+                        "gpuDraws=${gpu?.processedDraws ?: 0} " +
+                        "gpuEffect=${gpu?.lastEffectName ?: "disabled"}"
+                )
+            }
         }
 
         override fun onDroppedVideoFrames(
@@ -815,8 +826,9 @@ class PlaybackService : MediaSessionService() {
             droppedFrames: Int,
             elapsedMs: Long
         ) {
-            if (!hasAnyVideoEnhancementEnabled() || droppedFrames <= 0) return
+            if (droppedFrames <= 0) return
             droppedVideoFramesTotal += droppedFrames.toLong()
+            if (!hasAnyVideoEnhancementEnabled()) return
             // Ignore isolated frame drops; react only to a sustained/burst regression.
             if ((droppedFrames >= 3 && elapsedMs <= 1_500L) ||
                 (droppedFrames >= 8 && elapsedMs <= 5_000L)
@@ -868,6 +880,7 @@ class PlaybackService : MediaSessionService() {
             lastRendererFrameCount = 0L
             lastAverageProcessingOffsetUs = 0L
             droppedVideoFramesTotal = 0L
+            lastVideoProcessingLogAtMs = 0L
             decodedVideoSize = null
             // The hold-to-compare bypass is a momentary gesture, so it must never
             // survive into a new item. A cancelled gesture used to leave it
@@ -1909,5 +1922,6 @@ class PlaybackService : MediaSessionService() {
         const val MAX_CACHED_PLAYBACK_METADATA = 16
         const val SESSION_REQUEST_CODE = 1001
         const val PROGRESS_SAVE_INTERVAL_MS = 15_000L
+        const val VIDEO_DIAGNOSTICS_LOG_INTERVAL_MS = 10_000L
     }
 }
