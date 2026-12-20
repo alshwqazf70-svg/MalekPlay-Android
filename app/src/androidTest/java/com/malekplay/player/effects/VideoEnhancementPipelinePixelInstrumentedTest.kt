@@ -190,7 +190,11 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
                     detailStrength = VideoEnhancementProfile.BALANCED.detailStrength,
                     contrastBoost = VideoEnhancementProfile.BALANCED.contrastBoost,
                     clarityStrength = VideoEnhancementProfile.BALANCED.clarityStrength,
-                    resolutionBoost = 0f
+                    resolutionBoost = 0f,
+                    // Production's post-Lanczos detail stage sees a larger texture:
+                    // a 144p frame on a phone display is commonly magnified ~4x.
+                    // Keep that real source-pixel footprint in this regression test.
+                    sourceTexelScale = 4.2f
                 )
             )
             val unboosted = renderPixels(
@@ -202,7 +206,8 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
                     detailStrength = VideoEnhancementProfile.BALANCED.detailStrength,
                     contrastBoost = VideoEnhancementProfile.BALANCED.contrastBoost,
                     clarityStrength = VideoEnhancementProfile.BALANCED.clarityStrength,
-                    resolutionBoost = 1f
+                    resolutionBoost = 1f,
+                    sourceTexelScale = 4.2f
                 )
             )
             val boosted = renderPixels(
