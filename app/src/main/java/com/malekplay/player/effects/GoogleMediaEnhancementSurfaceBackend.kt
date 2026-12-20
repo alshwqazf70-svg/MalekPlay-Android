@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * A session is created only after the device is supported and the optional model module is
  * already installed. Model installation is intentionally left to an explicit user action.
+ * Upscale/denoise options come from the shared adaptive policy, not unconditional defaults.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class GoogleMediaEnhancementSurfaceBackend(

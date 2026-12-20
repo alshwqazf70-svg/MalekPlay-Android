@@ -233,9 +233,13 @@ fun StatsSheet(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
-            val hardware = DecoderInfo.isHardwareAccelerated(stats.videoMimeType)
-            StatsRow(stringResource(R.string.stats_decoder), stats.videoCodec +
-                if (hardware) "  •  ${stringResource(R.string.player_hw)}" else "")
+            val accelerationLabel = when (stats.videoDecoderAcceleration) {
+                DecoderInfo.Acceleration.HARDWARE -> stringResource(R.string.player_hw)
+                DecoderInfo.Acceleration.SOFTWARE -> stringResource(R.string.player_sw)
+                DecoderInfo.Acceleration.UNKNOWN -> stringResource(R.string.player_decoder_unknown)
+            }
+            StatsRow(stringResource(R.string.stats_decoder), stats.videoCodec + "  •  " + accelerationLabel)
+            stats.videoDecoderError?.let { StatsRow(stringResource(R.string.stats_decoder_error), it) }
             StatsRow(stringResource(R.string.stats_resolution),
                 if (stats.width > 0) "${stats.width}×${stats.height}" else "—")
             StatsRow("صيغة HDR للفيديو", HdrInfoPolicy.streamFormat(stats.videoCodecs, stats.videoColorTransfer))

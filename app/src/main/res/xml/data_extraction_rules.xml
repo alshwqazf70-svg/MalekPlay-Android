@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <include domain="sharedpref" path="malekplay_family.xml" />
+        <!-- Explicit allowlist omits malekplay_family.xml, including PIN secrets. -->
         <include domain="sharedpref" path="malekplay_network_profiles.xml" />
         <include domain="sharedpref" path="malekplay_external_progress.xml" />
     </cloud-backup>
     <device-transfer>
-        <include domain="sharedpref" path="malekplay_family.xml" />
+        <!-- Device transfer must also omit PIN secrets and lockout state. -->
         <include domain="sharedpref" path="malekplay_network_profiles.xml" />
         <include domain="sharedpref" path="malekplay_external_progress.xml" />
     </device-transfer>

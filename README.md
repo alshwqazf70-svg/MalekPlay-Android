@@ -46,7 +46,7 @@
 - افتح تبويب Actions في المستودع.
 - اختر workflow المسمى Build MalekPlayer Android APK، وتحقق من تشغيله على الفرع `feature/zapya-engineering-analysis` عند اختبار تغييرات Ultra Share.
 - نزّل artifact المسمى `MalekPlayer-universal-install` للتثبيت المباشر على أجهزة Android المتوافقة.
-- يبدأ GitHub Actions البناء واختبارات JVM واختبارات المحاكي وAndroid lint واختبارات عميل سطح المكتب عند push إلى الفروع المحددة في ملف workflow، ومنها `feature/zapya-engineering-analysis`. نجاح البناء وحده لا يثبت التوافق التشغيلي بين هاتفين.
+- يبدأ GitHub Actions البناء واختبارات JVM وAndroid lint واختبارات عميل سطح المكتب عند push إلى الفروع المحددة في ملف workflow، ومنها `feature/zapya-engineering-analysis`. لا يشغّل workflow الحالي محاكياً أو اختبارات instrumentation؛ تُشغّل هذه الاختبارات على جهاز أو محاكي متصل باستخدام `./gradlew :app:connectedDebugAndroidTest`. تتطلب حزم Release نجاح اختبارات JVM وAndroid lint. نجاح البناء وحده لا يثبت التوافق التشغيلي بين هاتفين.
 - ملف Release الذي لا يُزوّد بمفتاح توقيع خاص يبقى غير موقّع وجاهزاً للتحليل فقط، ولا يُعد إصداراً صالحاً للنشر أو التحديث فوق نسخة منشورة.
 - يحتوي المستودع على Gradle Wrapper الرسمي للإصدار 8.11.1 (`gradlew` و`gradlew.bat` وملفات `gradle/wrapper`). استخدم `./gradlew` على Linux/macOS أو `gradlew.bat` على Windows.
 - مخططات Room محفوظة في `app/schemas/com.malekplay.data.local.MalekPlayDatabase/`. عند تغيير إصدار قاعدة البيانات أو الكيانات، شغّل مهمة KSP/البناء المناسبة لتوليد ملف المخطط الجديد، ثم راجعه وأضفه إلى Git مع ترحيل قاعدة البيانات واختباره. لا تُنشئ ملفات المخطط أو `identityHash` يدوياً.

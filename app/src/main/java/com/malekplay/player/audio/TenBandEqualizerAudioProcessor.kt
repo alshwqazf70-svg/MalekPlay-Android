@@ -72,6 +72,7 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
     val metrics: StateFlow<Metrics> = _metrics.asStateFlow()
 
     private val _pcmSpectrum = MutableStateFlow(FloatArray(SPECTRUM_BAR_COUNT))
+    /** Legacy name: 32 interpolated bars for approximate PCM energy, not FFT bins. */
     val pcmSpectrum: StateFlow<FloatArray> = _pcmSpectrum.asStateFlow()
 
     fun setSpectrumCaptureEnabled(enabled: Boolean) {
@@ -316,9 +317,9 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
                     highLevel * (0.65f + 0.35f * t) + midLevel * (0.35f * (1f - t))
                 }
             }
-            // Slight organic modulation per bar so neighbouring bars feel dynamic.
-            val harmonic = 0.84f + 0.16f * sin(i * 1.15f + (nowNs % 1_000_000_000L) / 140_000_000f)
-            val target = (centerWeighted * harmonic).coerceIn(0f, 1f)
+            // These 32 display values interpolate only three coarse PCM energy estimates;
+            // they are not frequency bins and must not be animated independently of input.
+            val target = centerWeighted.coerceIn(0f, 1f)
             val smoothed = target * 0.62f + spectrumSmoothed[i] * 0.38f
             spectrumSmoothed[i] = smoothed
             bars[i] = smoothed

@@ -106,6 +106,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -125,10 +126,37 @@ android {
     // Robolectric downloads instrumented Android framework jars at test runtime.
     // Use Maven Central's canonical host instead of repo1 to avoid intermittent 429s.
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
             it.systemProperty("robolectric.dependency.repo.id", "central")
         }
+    }
+}
+
+// Only real PlayerView tests need the merged app manifest and resource APK. Keep
+// ordinary Robolectric tests on their existing no-manifest SDK/application defaults.
+// AGP registers variant test tasks after evaluation, so capture their configured
+// classpaths here before removing the Build System API metadata from the main task.
+afterEvaluate {
+    listOf("Debug", "Release").forEach { variant ->
+        val unitTest = tasks.named<Test>("test${variant}UnitTest").get()
+        val resourceClasspath = unitTest.classpath
+        val resourceTests = tasks.register<Test>("test${variant}PlayerViewWithResources") {
+            group = "verification"
+            description = "Runs real PlayerView tests with the $variant Android resources."
+            testClassesDirs = unitTest.testClassesDirs
+            classpath = resourceClasspath
+            systemProperties(unitTest.systemProperties)
+            filter.includeTestsMatching("com.malekplay.player.PlayerViewUpdateStateTest")
+            dependsOn(resourceClasspath, testClassesDirs)
+        }
+        unitTest.filter.excludeTestsMatching("com.malekplay.player.PlayerViewUpdateStateTest")
+        unitTest.classpath = resourceClasspath.filter {
+            !it.resolve("com/android/tools/test_config.properties").isFile
+        }
+        // Full and targeted unit-test invocations must retain real-view coverage.
+        unitTest.dependsOn(resourceTests)
     }
 }
 
@@ -138,6 +166,8 @@ ksp {
 }
 
 dependencies {
+    // SSHJ's mandatory known_hosts parsing reaches java.util.Base64 on API 23-25.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(platform(libs.compose.bom))
     androidTestImplementation(platform(libs.compose.bom))
 

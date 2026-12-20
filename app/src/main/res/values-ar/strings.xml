@@ -141,6 +141,7 @@
     <string name="player_ab_set_b">تعيين ب</string>
     <string name="player_ab_clear">إلغاء</string>
     <string name="player_visualizer">الموج الصوتي</string>
+    <string name="player_visualizer_approximate_energy">مؤشر تقريبي لطاقة الصوت، وليس طيفاً ترددياً</string>
     <string name="player_audio_device">جهاز الصوت</string>
     <string name="player_stats">معلومات التشغيل</string>
     <string name="player_resume">الاستئناف من %1$s</string>
@@ -149,6 +150,7 @@
     <string name="player_more">المزيد</string>
     <string name="player_hw">HW</string>
     <string name="player_sw">SW</string>
+    <string name="player_decoder_unknown">غير معروف</string>
 
     <!-- Player: sub-menus -->
     <string name="menu_subtitle_style">مظهر الترجمة</string>
@@ -163,6 +165,7 @@
 
     <!-- Stats -->
     <string name="stats_decoder">فك الترميز</string>
+    <string name="stats_decoder_error">آخر خطأ في فك الترميز</string>
     <string name="stats_video">الفيديو</string>
     <string name="stats_audio">الصوت</string>
     <string name="stats_container">الحاوية</string>
@@ -196,6 +199,13 @@
     <string name="settings_gesture_swipe_right">السحب لليمين</string>
     <string name="settings_gesture_double_tap">النقر المزدوج</string>
     <string name="settings_gesture_long_press">الضغط المطوّل</string>
+    <string name="settings_gesture_double_tap_seconds">مدة القفزة عند النقر المزدوج</string>
+    <string name="settings_gesture_double_tap_seconds_summary">عدد الثواني التي يتقدمها أو يتراجعها الفيديو عند النقر المزدوج.</string>
+    <string name="settings_gesture_double_tap_seconds_value">%1$d ث</string>
+    <string name="settings_gesture_quick_swipe">حساسية السحب السريع</string>
+    <string name="settings_gesture_quick_swipe_summary">نصف مسافة السحب تكفي للتنقل بنفس المدى، مناسب للشاشات الكبيرة.</string>
+    <string name="settings_gesture_hold_lock_speed">تثبيت السرعة عند الاستمرار بالضغط</string>
+    <string name="settings_gesture_hold_lock_speed_summary">إذا استمررت بالضغط بعد بدء التسريع تبقى السرعة مثبتة بعد رفع الإصبع، وضغطة مطوّلة أخرى تلغيها.</string>
     <string name="settings_gesture_action_none">بدون إجراء</string>
     <string name="settings_gesture_action_seek">التقديم والرجوع</string>
     <string name="settings_gesture_action_volume">الصوت</string>
@@ -225,6 +235,8 @@
     <string name="kids_clear_all">إلغاء الكل</string>
     <string name="kids_approved_badge">%1$d معتمد</string>
     <string name="settings_brightness_gesture">تفعيل إيماءة السطوع</string>
+    <string name="settings_remember_brightness">تذكّر سطوع المشغّل</string>
+    <string name="settings_remember_brightness_summary">استعادة السطوع من آخر إيماءة في المشغّل. عند الإيقاف، يبدأ المشغّل بسطوع النظام أو النافذة.</string>
     <string name="settings_brightness_gesture_summary">السماح بالسحب العمودي في الجهة اليسرى من الفيديو للتحكم بسطوع الشاشة.</string>
     <string name="settings_subtitles">الترجمة</string>
     <string name="settings_audio">الصوت</string>
@@ -311,10 +323,16 @@
     <string name="player_volume">الصوت</string>
     <string name="player_screenshot_saved">تم حفظ الصورة في Pictures/MalekPlayer</string>
     <string name="player_screenshot_failed">تعذر التقاط الصورة</string>
+    <string name="player_google_ai_adaptive_idle">التحسين التكيفي متوقف مؤقتًا لهذا المصدر أو لحالة الجهاز الحالية</string>
+    <string name="player_dlna_play_command_sent">تم إرسال أمر التشغيل إلى %1$s</string>
+    <string name="player_seek_seconds">%1$s ث</string>
+    <string name="player_screenshot_legacy_failed">تعذّر التقاط إطار الفيديو على هذا الإصدار من أندرويد. لم تُحفظ أي صورة.</string>
+    <string name="player_screenshot_permission_denied">يلزم منح إذن التخزين لحفظ لقطات الشاشة على هذا الإصدار من أندرويد.</string>
     <string name="player_aspect_fit">ملاءمة</string>
     <string name="player_aspect_fill">تمديد</string>
     <string name="player_aspect_crop">قص</string>
     <string name="player_speed_boost">تسريع مؤقت</string>
+    <string name="player_speed_boost_locked">السرعة مثبتة: %1$s — اضغط مطولاً للإلغاء</string>
     <string name="player_bookmark_deleted">تم حذف العلامة</string>
 
     <string name="home_library_tagline">كل وسائطك مرتبة في مكان واحد</string>
@@ -435,6 +453,10 @@
     <string name="player_diag_last_failure">آخر خطأ GPU: %1$s</string>
     <string name="player_diag_waiting_first_frame">تم تفعيل المسار، لكننا ننتظر أول إطار مؤكد من مؤثرات GPU.</string>
     <string name="player_diag_gpu_pipeline_stalled">Media3 يعرض إطارات الفيديو، لكن لم يتم تأكيد معالجة أي إطار بواسطة مؤثرات GPU. افحص مسار المؤثرات أو فك الترميز.</string>
+    <string name="player_diag_lanczos_skipped_unknown">تحسين Lanczos: لم يُطبَّق بعد لأن أبعاد الفيديو لم تُقرأ من Media3.</string>
+    <string name="player_diag_lanczos_skipped_fills_display">تحسين Lanczos: لم يُطبَّق لأن الفيديو يملأ الشاشة أصلاً أو وصل للحد الأقصى المسموح للجهاز.</string>
+    <string name="player_diag_boost">قوة تحسين المصادر منخفضة الدقة: %1$d%%</string>
+    <string name="player_diag_lanczos_skipped_native">تحسين Lanczos: لم يُطبَّق بشكل صحيح لأن دقة الفيديو تساوي دقة الشاشة أو أعلى (لا يوجد تكبير لإعادة بناء تفاصيله).</string>
     <string name="player_diag_lanczos_note">ملاحظة: Media3 لا يكشف عداد رسم Lanczos الداخلي؛ نعرض حالة إرساله فقط. وعند ظهور عمليات رسم التفاصيل بنجاح فهذا دليل على وصول الإطارات إلى مرحلة لاحقة من سلسلة المؤثرات، وليس عداداً مباشراً لـ Lanczos.</string>
 
 
@@ -809,4 +831,70 @@
     <string name="subtitle_error_file_too_large">حجم ملف الترجمة يتجاوز الحد المسموح</string>
     <string name="subtitle_error_preview_failed">تعذرت معاينة ملف الترجمة هذا</string>
 
+
+    <string name="home_recent_only_hero_title">هذا كل ما لديك الآن</string>
+    <string name="home_recent_only_hero_body">فيديوك الوحيد معروض في الأعلى. أضف ملفات أخرى لتمتلئ هذه القائمة.</string>
+    <string name="player_diag_source_size">أبعاد الإطار المفكوك: %1$d×%2$d</string>
+    <string name="player_diag_display_size">مساحة العرض: %1$d×%2$d</string>
+    <string name="player_diag_coverage">نسبة تكبير الشاشة: %1$s× (1.0× تعني دقة أصلية)</string>
+    <!-- Player queue navigation and GPU recovery explanations -->
+    <string name="player_gpu_recovery_success">تعذّر تشغيل تحسين الصورة بالمعالج الرسومي، فأُوقف تلقائياً واستُكمل الفيديو من نفس الموضع. يمكنك إعادة تشغيل التحسين من لوحة تحسين الفيديو.</string>
+    <string name="player_gpu_recovery_failed">تعذّر تشغيل هذا الفيديو بعد إيقاف تحسين الصورة بالمعالج الرسومي. جرّب صيغة أخرى أو أوقف التحسين لهذا الفيديو.</string>
+    <string name="player_queue_not_ready">المشغل غير جاهز بعد للانتقال إلى فيديو آخر.</string>
+    <string name="player_queue_empty">لا يوجد فيديو في قائمة التشغيل الحالية.</string>
+    <string name="player_queue_no_next">هذا آخر فيديو في القائمة. أضف فيديوهات أخرى أو شغّل وضع التكرار لمواصلة المشاهدة.</string>
+    <string name="player_queue_no_previous">هذا أول فيديو في القائمة.</string>
+
+    <!-- تشخيصات المشغل والإخراج البعيد ورسائل Google AI -->
+    <string name="player_google_ai_gpu_active">يعالج محرك GPU المدمج إطارات الفيديو مع تحسين التفاصيل وتقليل الضوضاء.</string>
+    <string name="player_google_ai_gpu_waiting">تم تجهيز مسار GPU؛ ننتظر أول إطار تتم معالجته.</string>
+    <string name="player_google_ai_gpu_unavailable">تعذر تشغيل محرك GPU على مسار الإخراج الحالي. لم يتم تغيير سطح الفيديو الأصلي.</string>
+    <string name="player_google_ai_internal_banner">تحسين الفيديو يعمل عبر محرك GPU المدمج (الوضع الذكي).</string>
+    <string name="player_google_ai_remote_playback">تحسين الفيديو بالذكاء الاصطناعي غير متاح أثناء التشغيل عن بُعد.</string>
+    <string name="player_google_ai_android_requirement">يتطلب تحسين Google AI نظام Android 11 أو أحدث.</string>
+    <string name="player_google_ai_surface_routing_unavailable">المشغل الحالي لا يدعم توجيه سطح إخراج الفيديو.</string>
+    <string name="player_google_ai_local_only">يتوفر تحسين Google AI للتشغيل المحلي فقط.</string>
+    <string name="player_google_ai_clear_source_required">يتطلب Google AI مصدراً واضحاً غير محمي بإدارة الحقوق الرقمية (DRM).</string>
+    <string name="player_google_ai_source_scheme_unsupported">لا يدعم مسار Google AI نوع هذا المصدر (%1$s). سيُستخدم محرك GPU المدمج.</string>
+    <string name="player_google_ai_unknown_scheme">غير معروف</string>
+    <string name="player_google_ai_geometry_unsupported">يتطلب هذا الفيديو تصحيحاً للدوران أو نسبة أبعاد البكسل لا يدعمه مسار Google.</string>
+    <string name="player_google_ai_original_surface_lost">تم فقدان سطح إخراج الفيديو الأصلي.</string>
+    <string name="player_google_ai_input_surface_invalid">أعاد Google AI سطح إدخال غير صالح.</string>
+    <string name="player_google_ai_route_failed">تعذر توجيه إطارات الفيديو إلى Google AI. ستتم استعادة الإخراج الأصلي.</string>
+    <string name="player_google_ai_device_unsupported">هذا الجهاز لا يدعم تحسين الفيديو عبر Google AI.</string>
+    <string name="player_google_ai_initialization_failed">تعذر تهيئة تحسين الفيديو عبر Google AI.</string>
+    <string name="player_diag_shader_programs">برامج Shader المنشأة: %1$d</string>
+    <string name="player_diag_configure_calls">مرات تهيئة الأبعاد: %1$d</string>
+    <string name="player_diag_draw_calls">مرات استدعاء drawFrame: %1$d</string>
+    <string name="player_diag_draw_successes">عمليات رسم OpenGL الناجحة: %1$d</string>
+    <string name="player_diag_rendered_frames">إطارات الإخراج التي أكدها Media3: %1$d</string>
+    <string name="player_diag_output_type">نوع مخرج الفيديو: %1$s</string>
+    <string name="player_diag_last_dimensions">آخر أبعاد مهيأة: %1$d×%2$d</string>
+    <string name="player_diag_pipeline_stage">آخر مرحلة في مسار المعالجة: %1$s</string>
+    <string name="player_remote_tv">جهاز تلفزيون</string>
+    <string name="player_remote_volume_percent">الصوت: %1$d%%</string>
+    <string name="player_remote_volume">صوت التلفزيون</string>
+    <string name="player_remote_capabilities">قدرات الجهاز: %1$s.</string>
+    <string name="player_remote_change_output">تغيير التلفزيون أو الإخراج إلى الكمبيوتر</string>
+    <string name="player_remote_stop_cast">إيقاف الإرسال والعودة إلى الهاتف</string>
+    <string name="player_remote_continue_tv">متابعة التشغيل على التلفزيون</string>
+
+    <string name="player_audio_processing_waiting">ينتظر مسار المعالجة صوت PCM مدعوماً؛ قد لا تعمل المؤثرات مع إخراج الصوت المشفّر المباشر.</string>
+    <string name="player_audio_processing_active">تعمل المؤثرات فعلياً: تمت معالجة %1$d إطاراً صوتياً.</string>
+    <string name="player_audio_processing_connected">مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد.</string>
+    <string name="player_audio_processing_no_frames">لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن.</string>
+    <string name="player_hdr_unavailable">غير متاح على إصدار Android هذا</string>
+    <string name="player_hdr_unknown">غير معروف</string>
+    <string name="player_diag_gpu_enabled">تحسين GPU: مفعّل</string>
+    <string name="player_diag_gpu_disabled">تحسين GPU: متوقف</string>
+    <string name="player_remote_connected_title">الفيديو يُعرض على التلفزيون</string>
+    <string name="player_remote_unstable_title">الاتصال بالتلفزيون غير مستقر</string>
+    <string name="player_remote_volume_down">خفض صوت التلفزيون</string>
+    <string name="player_remote_volume_up">رفع صوت التلفزيون</string>
+    <string name="player_remote_mute">كتم صوت التلفزيون</string>
+    <string name="player_remote_seek_unsupported">الانتقال الزمني غير مدعوم</string>
+    <string name="player_remote_seek_unknown">دعم الانتقال الزمني غير مؤكد</string>
+    <string name="player_remote_mute_unsupported">الكتم الصريح غير مدعوم</string>
+    <string name="player_remote_mute_unknown">دعم الكتم غير مؤكد</string>
+    <string name="player_remote_volume_unsupported">التحكم بالصوت غير مدعوم عبر DLNA</string>
 </resources>

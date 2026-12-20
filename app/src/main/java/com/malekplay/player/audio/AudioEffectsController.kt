@@ -1,6 +1,5 @@
 package com.malekplay.player.audio
 
-import android.media.audiofx.Visualizer
 import android.media.audiofx.Virtualizer
 import android.util.Log
 import com.malekplay.domain.model.EqualizerPreset
@@ -16,8 +15,6 @@ private const val TAG = "AudioEffects"
 class AudioEffectsController {
 
     private var virtualizer: Virtualizer? = null
-    private var visualizer: Visualizer? = null
-    private var visualizerRequested = false
     private var currentSessionId = 0
     private var bands = List(TenBandEqualizerAudioProcessor.BAND_COUNT) { 0 }
     private var bassStrength = 0
@@ -47,65 +44,45 @@ class AudioEffectsController {
     val processingMetrics: StateFlow<TenBandEqualizerAudioProcessor.Metrics> =
         softwareEqualizerProcessor.metrics
 
-    /** Real-time 32-band PCM energy spectrum captured directly from decoded audio (no mic permission required). */
+    /** Legacy field name: approximate three-region PCM energy bars, not a 32-band FFT. */
     val pcmSpectrum: StateFlow<FloatArray> = softwareEqualizerProcessor.pcmSpectrum
 
     fun setPcmSpectrumEnabled(enabled: Boolean) {
         softwareEqualizerProcessor.setSpectrumCaptureEnabled(enabled)
     }
 
-    /** 0..1 per band, refreshed at ~10 Hz for the visualizer bars. */
-    private val _waveform = MutableStateFlow(FloatArray(32))
-    val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
-
-    private val visualizerListener = object : Visualizer.OnDataCaptureListener {
-        override fun onWaveFormDataCapture(
-            viz: Visualizer?, waveform: ByteArray?, samplingRate: Int
-        ) {
-            val data = waveform ?: return
-            val bars = FloatArray(32)
-            for (i in bars.indices) {
-                var peak = 0
-                val start = i * data.size / bars.size
-                val end = (i + 1) * data.size / bars.size
-                for (j in start until end) {
-                    val sample = data[j].toInt() and 0xFF
-                    val magnitude = kotlin.math.abs(sample - 128)
-                    if (magnitude > peak) peak = magnitude
-                }
-                bars[i] = (peak / 128f).coerceIn(0f, 1f)
-            }
-            _waveform.value = bars
-        }
-
-        override fun onFftDataCapture(viz: Visualizer?, fft: ByteArray?, samplingRate: Int) = Unit
-    }
+    /** Compatibility alias for callers of the former platform visualizer API. */
+    val waveform: StateFlow<FloatArray> = pcmSpectrum
 
     @Synchronized
     fun attach(audioSessionId: Int) {
         if (audioSessionId <= 0) {
             if (currentSessionId != 0) {
-                val restartVisualizer = visualizerRequested
                 releaseSessionEffects()
-                visualizerRequested = restartVisualizer
             }
             return
         }
         if (audioSessionId == currentSessionId) return
-        val restartVisualizer = visualizerRequested
         releaseSessionEffects()
-        visualizerRequested = restartVisualizer
         currentSessionId = audioSessionId
 
         virtualizer = runCatching {
-            Virtualizer(0, audioSessionId).apply {
-                _virtualizerSupported.value = strengthSupported
-                if (strengthSupported) {
-                    setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
-                    enabled = virtualizerStrength > 0
-                } else {
-                    enabled = false
+            val created = Virtualizer(0, audioSessionId)
+            try {
+                created.apply {
+                    _virtualizerSupported.value = strengthSupported
+                    if (strengthSupported) {
+                        setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
+                        enabled = virtualizerStrength > 0
+                    } else {
+                        enabled = false
+                    }
                 }
+            } catch (error: Throwable) {
+                // Assignment to virtualizer has not happened yet: release this
+                // native effect here if any post-construction setup step fails.
+                runCatching { created.release() }
+                throw error
             }
         }.onFailure {
             _virtualizerSupported.value = false
@@ -116,7 +93,6 @@ class AudioEffectsController {
         softwareEqualizerProcessor.setBandsMillibels(bands)
         softwareEqualizerProcessor.setBassBoost(bassStrength)
         softwareEqualizerProcessor.setLoudnessGain(loudnessGain)
-        if (restartVisualizer) startVisualizerIfReady()
     }
 
     @Synchronized
@@ -178,52 +154,23 @@ class AudioEffectsController {
 
     @Synchronized
     fun startVisualizer() {
-        visualizerRequested = true
-        startVisualizerIfReady()
-    }
-
-    private fun startVisualizerIfReady() {
-        if (!visualizerRequested || visualizer != null) return
-        val session = currentSessionId
-        if (session <= 0) return
-        visualizer = runCatching {
-            Visualizer(session).apply {
-                captureSize = Visualizer.getCaptureSizeRange()[1]
-                scalingMode = Visualizer.SCALING_MODE_NORMALIZED
-                setDataCaptureListener(
-                    visualizerListener,
-                    minOf(Visualizer.getMaxCaptureRate(), VISUALIZER_CAPTURE_RATE_HZ * 1_000),
-                    true,
-                    false
-                )
-                enabled = true
-            }
-        }.onFailure { Log.w(TAG, "Visualizer unavailable", it) }.getOrNull()
+        setPcmSpectrumEnabled(true)
     }
 
     @Synchronized
     fun stopVisualizer() {
-        visualizerRequested = false
-        runCatching {
-            visualizer?.apply {
-                enabled = false
-                setDataCaptureListener(null, 0, false, false)
-                release()
-            }
-        }
-        visualizer = null
-        _waveform.value = FloatArray(32)
+        setPcmSpectrumEnabled(false)
     }
 
     @Synchronized
     fun release() {
         releaseSessionEffects()
+        stopVisualizer()
         _available.value = false
     }
 
     private fun releaseSessionEffects() {
         runCatching { virtualizer?.release() }
-        stopVisualizer()
         virtualizer = null
         currentSessionId = 0
         _virtualizerSupported.value = false

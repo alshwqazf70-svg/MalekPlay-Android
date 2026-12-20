@@ -1,0 +1,67 @@
+name: Video decoding instrumentation
+
+on:
+  push:
+    branches:
+      - arena/b1fc4fe7-malekplay-android
+  pull_request:
+    branches:
+      - arena/b1fc4fe7-malekplay-android
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: malekplay-video-instrumentation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-emulator-real-decode:
+    name: Real MediaCodec and SurfaceView instrumentation (Android Emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Run real MediaCodec playback tests on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -o pipefail
+            adb shell getprop ro.build.version.sdk
+            adb shell getprop ro.product.model
+            # Run the complete androidTest suite, not only the new video classes:
+            # this also exercises navigation, Room migrations, network/vault flows,
+            # Media3 frame processing, GLES pixel checks, and real MediaCodec playback.
+            ./gradlew --no-daemon --stacktrace --max-workers=2 :app:connectedDebugAndroidTest
+
+      - name: Upload emulator instrumentation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-decoding-emulator-instrumentation
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 14

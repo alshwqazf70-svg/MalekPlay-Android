@@ -1,6 +1,9 @@
 pluginManagement {
     repositories {
         google()
+        // Maven Central mirror is also used for plugin marker/artifact fallback
+        // when the primary Maven endpoints are temporarily unreachable.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral()
         gradlePluginPortal()
     }

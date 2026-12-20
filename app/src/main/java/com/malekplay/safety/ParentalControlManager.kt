@@ -4,7 +4,7 @@ import android.content.Context
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** PIN verifier with salted PBKDF2 hashes and a short lockout after repeated failures. */
+/** PIN verifier with salted PBKDF2 hashes and persisted progressive lockout. */
 class ParentalControlManager(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("malekplay_family", Context.MODE_PRIVATE)
 
@@ -110,10 +110,21 @@ class ParentalControlManager(context: Context) {
         val editor = if (valid) {
             prefs.edit().putInt(KEY_FAILURES, 0).putLong(KEY_LOCK_UNTIL, 0L)
         } else {
-            val failures = prefs.getInt(KEY_FAILURES, 0) + 1
-            val lockUntil = if (failures >= MAX_FAILURES) now + LOCKOUT_MS else 0L
+            // Legacy versions reset failures to zero when starting a lockout.
+            // A retained deadline is evidence of that first threshold, even after expiry.
+            val previous = prefs.getInt(KEY_FAILURES, 0).coerceAtLeast(0).let {
+                if (it == 0 && prefs.getLong(KEY_LOCK_UNTIL, 0L) > 0L) MAX_FAILURES else it
+            }
+            val failures = (previous.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val lockUntil = if (failures % MAX_FAILURES == 0 || failures == Int.MAX_VALUE) {
+                now + when (failures / MAX_FAILURES) {
+                    1 -> 60_000L
+                    2 -> 300_000L
+                    else -> 1_800_000L
+                }
+            } else 0L
             prefs.edit()
-                .putInt(KEY_FAILURES, if (lockUntil > 0) 0 else failures)
+                .putInt(KEY_FAILURES, failures)
                 .putLong(KEY_LOCK_UNTIL, lockUntil)
         }
         check(editor.commit()) { "تعذر تحديث حالة رمز PIN" }
@@ -176,6 +187,5 @@ class ParentalControlManager(context: Context) {
         const val HASH_LENGTH = 32
         const val PBKDF2_ITERATIONS = 120_000
         const val MAX_FAILURES = 5
-        const val LOCKOUT_MS = 60_000L
     }
 }

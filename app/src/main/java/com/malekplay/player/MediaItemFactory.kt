@@ -47,23 +47,32 @@ fun DomainMedia.toMedia3Item(automaticSubtitle: LocalSubtitleResolver.Match? = n
  * example a file opened from another app or a network stream.
  */
 @UnstableApi
-fun mediaItemFromUri(uri: Uri, title: String? = null, isVideoHint: Boolean = true): MediaItem {
+fun mediaItemFromUri(
+    uri: Uri,
+    title: String? = null,
+    providerMimeType: String? = null
+): MediaItem {
     val name = title ?: uri.lastPathSegment?.let { titleWithoutExtension(it) } ?: uri.toString()
     return MediaItem.Builder()
         .setMediaId(uri.toString())
         .setUri(uri)
-        .setMimeType(guessMimeType(uri, isVideoHint))
+        .setMimeType(guessMimeType(uri, providerMimeType))
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
         .build()
 }
 
 /** Best-effort MIME guess so the right renderer is picked for external files. */
 @UnstableApi
-@Suppress("UNUSED_PARAMETER")
-fun guessMimeType(uri: Uri, isVideoHint: Boolean): String? {
-    val path = uri.lastPathSegment.orEmpty()
+fun guessMimeType(uri: Uri, providerMimeType: String? = null): String? {
+    val trustedProviderMime = providerMimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        ?.takeIf { mime ->
+            mime.startsWith("video/") || mime.startsWith("audio/") ||
+                mime in setOf("application/mp4", "application/vnd.apple.mpegurl", "application/x-mpegurl")
+        }
+    if (trustedProviderMime != null) return trustedProviderMime
+    val path = uri.lastPathSegment.orEmpty().substringBefore('?')
     val extension = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    return when (extension) {
+    val guessed = when (extension) {
         "mp4", "m4v", "mov" -> MimeTypes.VIDEO_MP4
         "mkv" -> MimeTypes.VIDEO_MATROSKA
         "webm" -> MimeTypes.VIDEO_WEBM
@@ -89,4 +98,5 @@ fun guessMimeType(uri: Uri, isVideoHint: Boolean): String? {
         "eac3" -> "audio/eac3"
         else -> null
     }
+    return guessed
 }

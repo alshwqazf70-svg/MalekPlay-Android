@@ -8,9 +8,11 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.annotation.RequiresApi
+import com.malekplay.R
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -33,15 +35,19 @@ enum class GoogleMediaEnhancementState {
     ACTIVE,
     INTERNAL_GPU_WAITING_FOR_FIRST_FRAME,
     INTERNAL_GPU_ACTIVE,
+    ADAPTIVE_IDLE,
     UNSUPPORTED,
     FAILED
 }
 
 @RequiresApi(Build.VERSION_CODES.R)
+@UnstableApi
 class GoogleMediaEnhancementPlayerBridge(
     context: Context,
     private val player: Player,
     private val surfaceView: SurfaceView,
+    private val request: VideoEnhancementRequest = VideoEnhancementRequest(),
+    private val profile: VideoEnhancementProfile = VideoEnhancementProfile.BALANCED,
     private val listener: Listener
 ) : AutoCloseable {
 
@@ -63,6 +69,17 @@ class GoogleMediaEnhancementPlayerBridge(
     private var activeRotationDegrees = 0
     private var activePixelWidthHeightRatio = 1f
     private var retryBlocked = false
+    private var activePlan: GoogleVideoEnhancementPlan? = null
+    private var activePresentationSize: Pair<Int, Int>? = null
+    private val powerManager = appContext.getSystemService(android.os.PowerManager::class.java)
+    private val thermalListener = android.os.PowerManager.OnThermalStatusChangedListener { refreshPolicy() }
+    private val layoutListener = android.view.View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+        if (r - l != or - ol || b - t != ob - ot) refreshPolicy()
+    }
+    // set when the user accepted the model download dialog while no backend
+    // existed yet (model check still in flight), so a later backend created by
+    // scheduleStart() must start the download instead of silently dropping it.
+    private var moduleInstallApproved = false
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -73,6 +90,7 @@ class GoogleMediaEnhancementPlayerBridge(
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            refreshPolicy()
             val current = holder.surface
             if (backend != null && originalSurface !== current) {
                 // A recreated output surface invalidates the old Google session.
@@ -145,7 +163,7 @@ class GoogleMediaEnhancementPlayerBridge(
             if (deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
                 retryBlocked = true
                 releaseBackend(restoreOutput = true)
-                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "AI enhancement is unavailable during remote playback")
+                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_remote_playback))
             } else {
                 retryBlocked = false
                 scheduleStart()
@@ -156,6 +174,39 @@ class GoogleMediaEnhancementPlayerBridge(
     init {
         player.addListener(playerListener)
         surfaceView.holder.addCallback(surfaceCallback)
+        surfaceView.addOnLayoutChangeListener(layoutListener)
+        runCatching {
+            powerManager?.addThermalStatusListener(
+                androidx.core.content.ContextCompat.getMainExecutor(appContext), thermalListener
+            )
+        }
+    }
+
+    private fun resolvePlan(): GoogleVideoEnhancementPlan {
+        val memory = appContext.getSystemService(android.app.ActivityManager::class.java)
+        val tuning = VideoEnhancementPolicy.resolve(
+            profile, Build.VERSION.SDK_INT, memory?.isLowRamDevice == true, memory?.memoryClass ?: 256,
+            runCatching { powerManager?.currentThermalStatus }.getOrNull()
+        )
+        val size = player.videoSize
+        val format = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+                ?.let { group.getTrackFormat(it) } }
+        val adaptive = VideoEnhancementPolicy.adapt(
+            size.width, size.height, surfaceView.width, surfaceView.height, tuning,
+            format?.averageBitrate ?: -1, format?.frameRate ?: -1f
+        )
+        return GoogleVideoEnhancementPolicy.resolve(adaptive, request, tuning)
+    }
+
+    private fun refreshPolicy() {
+        if (closed || !enabled) return
+        val box = surfaceView.width to surfaceView.height
+        if (backend != null && (resolvePlan() != activePlan || activePresentationSize != box)) {
+            releaseBackend(restoreOutput = true)
+        }
+        retryBlocked = false
+        scheduleStart()
     }
 
     fun setEnabled(value: Boolean) {
@@ -174,8 +225,14 @@ class GoogleMediaEnhancementPlayerBridge(
     /** Call only after the user explicitly approves the additional Google model download. */
     fun installModule() {
         if (closed || !enabled) return
+        moduleInstallApproved = true
         val activeBackend = backend
         if (activeBackend == null) {
+            // No session exists yet (support/module check still running). Remember
+            // the approval; startIfReady() forwards it once a backend is created.
+            // Without this the confirm button did nothing and the dialog could
+            // never download the model.
+            publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
             scheduleStart()
             return
         }
@@ -192,17 +249,17 @@ class GoogleMediaEnhancementPlayerBridge(
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "Google AI enhancement requires Android 11 or newer")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_android_requirement))
             return
         }
         if (!player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "The current player does not expose video surface routing")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_surface_routing_unavailable))
             return
         }
         if (player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "AI enhancement is available only for local playback")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_local_only))
             return
         }
 
@@ -214,7 +271,7 @@ class GoogleMediaEnhancementPlayerBridge(
             retryBlocked = true
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
-                message = "Google AI requires a clear, non-DRM video source"
+                message = appContext.getString(R.string.player_google_ai_clear_source_required)
             )
             return
         }
@@ -225,7 +282,7 @@ class GoogleMediaEnhancementPlayerBridge(
             retryBlocked = true
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
-                message = "Google AI surface routing does not support source scheme: ${sourceScheme ?: "unknown"}; internal GPU fallback will be used"
+                message = appContext.getString(R.string.player_google_ai_source_scheme_unsupported, sourceScheme ?: appContext.getString(R.string.player_google_ai_unknown_scheme))
             )
             return
         }
@@ -242,13 +299,19 @@ class GoogleMediaEnhancementPlayerBridge(
             kotlin.math.abs(videoSize.pixelWidthHeightRatio - 1f) > 0.001f
         ) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "This video requires rotation or pixel-aspect correction")
+            publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_geometry_unsupported))
             return
         }
 
         val output = surfaceView.holder.surface
         if (!output.isValid) {
             publish(GoogleMediaEnhancementState.WAITING_FOR_VIDEO)
+            return
+        }
+
+        val plan = resolvePlan()
+        if (!plan.needsSession) {
+            publish(GoogleMediaEnhancementState.ADAPTIVE_IDLE)
             return
         }
 
@@ -259,6 +322,8 @@ class GoogleMediaEnhancementPlayerBridge(
         activeHeight = videoSize.height
         activeRotationDegrees = videoSize.unappliedRotationDegrees
         activePixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+        activePlan = plan
+        activePresentationSize = surfaceView.width to surfaceView.height
         originalSurface = output
         publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
 
@@ -268,23 +333,23 @@ class GoogleMediaEnhancementPlayerBridge(
                 width = videoSize.width,
                 height = videoSize.height,
                 outputSurface = output,
-                upscaleVideo = true,
-                denoiseVideo = true,
+                upscaleVideo = plan.upscaleVideo,
+                denoiseVideo = plan.denoiseVideo,
                 toneMap = false,
                 listener = object : GoogleMediaEnhancementSurfaceBackend.Listener {
                     override fun onReady(inputSurface: Surface) {
                         mainHandler.post {
                             if (!isCurrent(request)) return@post
                             if (!output.isValid) {
-                                fail(request, "The original video output surface was destroyed")
+                                fail(request, appContext.getString(R.string.player_google_ai_original_surface_lost))
                                 return@post
                             }
                             if (!inputSurface.isValid) {
-                                fail(request, "Google AI returned an invalid input surface")
+                                fail(request, appContext.getString(R.string.player_google_ai_input_surface_invalid))
                                 return@post
                             }
                             if (!player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
-                                fail(request, "The player no longer allows video surface routing")
+                                fail(request, appContext.getString(R.string.player_google_ai_surface_routing_unavailable))
                                 return@post
                             }
                             // Register the routed surface before changing the player so
@@ -294,7 +359,7 @@ class GoogleMediaEnhancementPlayerBridge(
                                 player.setVideoSurface(inputSurface)
                                 publish(GoogleMediaEnhancementState.WAITING_FOR_FIRST_FRAME)
                             } catch (error: Throwable) {
-                                fail(request, error.message ?: "Could not route decoded video into Google AI")
+                                fail(request, appContext.getString(R.string.player_google_ai_route_failed))
                             }
                         }
                     }
@@ -307,7 +372,16 @@ class GoogleMediaEnhancementPlayerBridge(
 
                     override fun onModuleInstallRequired() {
                         mainHandler.post {
-                            if (isCurrent(request)) publish(GoogleMediaEnhancementState.INSTALL_REQUIRED)
+                            if (!isCurrent(request)) return@post
+                            if (moduleInstallApproved) {
+                                // The user already confirmed the download while the
+                                // device/module check was still running.
+                                publish(GoogleMediaEnhancementState.INSTALLING, 0)
+                                val active = backend ?: return@post
+                                active.installModule()
+                            } else {
+                                publish(GoogleMediaEnhancementState.INSTALL_REQUIRED)
+                            }
                         }
                     }
 
@@ -320,6 +394,7 @@ class GoogleMediaEnhancementPlayerBridge(
                     override fun onModuleInstalled() {
                         mainHandler.post {
                             if (isCurrent(request)) {
+                                moduleInstallApproved = false
                                 publish(GoogleMediaEnhancementState.CHECKING_DEVICE)
                                 backend?.start()
                             }
@@ -337,7 +412,7 @@ class GoogleMediaEnhancementPlayerBridge(
                             if (isCurrent(request)) {
                                 retryBlocked = true
                                 releaseBackend(restoreOutput = true)
-                                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = "This device does not support Google AI enhancement")
+                                publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_device_unsupported))
                             }
                         }
                     }
@@ -349,7 +424,7 @@ class GoogleMediaEnhancementPlayerBridge(
             )
         } catch (error: Throwable) {
             retryBlocked = true
-            publish(GoogleMediaEnhancementState.FAILED, message = error.message ?: "Could not initialize Google AI enhancement")
+            publish(GoogleMediaEnhancementState.FAILED, message = appContext.getString(R.string.player_google_ai_initialization_failed))
             return
         }
         if (!isCurrent(request)) {
@@ -374,6 +449,9 @@ class GoogleMediaEnhancementPlayerBridge(
     }
 
     private fun releaseBackend(restoreOutput: Boolean) {
+        // A backend is being torn down; a pending approval must not be replayed
+        // against an unrelated later session (for example after a video change).
+        moduleInstallApproved = false
         generation.incrementAndGet()
         val input = routedInputSurface
         val output = originalSurface
@@ -397,6 +475,8 @@ class GoogleMediaEnhancementPlayerBridge(
         activeHeight = 0
         activeRotationDegrees = 0
         activePixelWidthHeightRatio = 1f
+        activePlan = null
+        activePresentationSize = null
     }
 
     private fun publish(state: GoogleMediaEnhancementState, progress: Int = 0, message: String? = null) {
@@ -416,6 +496,8 @@ class GoogleMediaEnhancementPlayerBridge(
         enabled = false
         releaseBackend(restoreOutput = true)
         closed = true
+        surfaceView.removeOnLayoutChangeListener(layoutListener)
+        runCatching { powerManager?.removeThermalStatusListener(thermalListener) }
         player.removeListener(playerListener)
         surfaceView.holder.removeCallback(surfaceCallback)
     }

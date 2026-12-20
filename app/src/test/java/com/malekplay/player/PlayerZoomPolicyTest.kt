@@ -5,6 +5,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlayerZoomPolicyTest {
+    @Test fun panUsesSurfaceDimensionsAndResetsAtNaturalSize() {
+        assertEquals(50f, PlayerZoomPolicy.clampPan(500f, 100, 2f), 0f)
+        assertEquals(-25f, PlayerZoomPolicy.clampPan(-500f, 50, 2f), 0f)
+        assertEquals(0f, PlayerZoomPolicy.clampPan(500f, 100, 1f), 0f)
+        assertEquals(0f, PlayerZoomPolicy.clampPan(Float.NaN, 100, 2f), 0f)
+        assertEquals(0f, PlayerZoomPolicy.clampPan(20f, 0, 2f), 0f)
+    }
     @Test
     fun scalesWithinSupportedRange() {
         assertEquals(1.5f, PlayerZoomPolicy.scaleBy(1f, 1.5f), 0.0001f)

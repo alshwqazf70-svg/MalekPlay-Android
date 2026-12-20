@@ -3,11 +3,16 @@ package com.malekplay.player.effects
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.SystemClock
+import android.os.Build
+import android.util.Log
 import androidx.media3.common.MediaItem
+import com.malekplay.core.ui.util.DecoderInfo
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -18,8 +23,11 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -37,13 +45,115 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
 
     @Test
     fun realMediaCodecPlaybackRendersFramesProcessedByProductionEnhancementEffect() {
+        runRealMediaCodecPlayback(320, 240, 15)
+    }
+
+    @Test fun real144pAvcPlayback() = runRealMediaCodecPlayback(256, 144, 15)
+    @Test fun real240pAvcPlayback() = runRealMediaCodecPlayback(426, 240, 15)
+    @Test fun real360pAvcPlayback() = runRealMediaCodecPlayback(640, 360, 15)
+    @Test fun real480pAvcPlayback() = runRealMediaCodecPlayback(854, 480, 15)
+    @Test fun real720pAvcPlayback() = runRealMediaCodecPlayback(1280, 720, 15)
+    @Test fun real1080pAvcPlayback() = runRealMediaCodecPlayback(1920, 1080, 15)
+    @Test fun real1440pAvcPlayback() = runRealMediaCodecPlayback(2560, 1440, 15)
+    @Test fun real2160pAvcPlayback() = runRealMediaCodecPlayback(3840, 2160, 15)
+    @Test fun real360pAvcPlaybackAt24Fps() = runRealMediaCodecPlayback(640, 360, 24)
+    @Test fun real360pAvcPlaybackAt30Fps() = runRealMediaCodecPlayback(640, 360, 30)
+    @Test fun real360pAvcPlaybackAt60Fps() = runRealMediaCodecPlayback(640, 360, 60)
+    @Test fun real360pHevcPlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, MediaFormat.MIMETYPE_VIDEO_HEVC)
+    @Test fun real360pVp9PlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, "video/x-vnd.on2.vp9")
+    @Test fun real360pAv1PlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, "video/av01")
+
+    @Test
+    fun realPlaybackSurvivesActivityRecreationAndSurfaceReattachment() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val fixture = File(context.cacheDir, "enhancement-e2e-${System.nanoTime()}.mp4")
-        createAvcFixture(fixture)
+        val fixture = File(context.cacheDir, "surface-recreate-${System.nanoTime()}.mp4")
+        assumeDecoderSupports(640, 360, 15, MediaFormat.MIMETYPE_VIDEO_AVC)
+        createCodecFixture(fixture, 640, 360, 15, MediaFormat.MIMETYPE_VIDEO_AVC)
+
+        val renderedFrames = AtomicInteger(0)
+        val firstFrame = CountDownLatch(1)
+        val frameAfterSurfaceRecreation = CountDownLatch(1)
+        val playbackError = AtomicReference<Throwable?>(null)
+        val scenario = ActivityScenario.launch(VideoEnhancementTestActivity::class.java)
+        var player: ExoPlayer? = null
+        try {
+            scenario.onActivity { activity ->
+                val exoPlayer = ExoPlayer.Builder(context.applicationContext).build()
+                player = exoPlayer
+                activity.surfaceView.holder.setFixedSize(640, 360)
+                exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onRenderedFirstFrame(
+                        eventTime: AnalyticsListener.EventTime,
+                        output: Any,
+                        renderTimeMs: Long
+                    ) {
+                        if (renderedFrames.incrementAndGet() == 1) firstFrame.countDown()
+                        else frameAfterSurfaceRecreation.countDown()
+                    }
+
+                    override fun onPlayerError(
+                        eventTime: AnalyticsListener.EventTime,
+                        error: androidx.media3.common.PlaybackException
+                    ) {
+                        playbackError.compareAndSet(null, error)
+                        firstFrame.countDown()
+                        frameAfterSurfaceRecreation.countDown()
+                    }
+                })
+                exoPlayer.setVideoSurfaceView(activity.surfaceView)
+                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(fixture)))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+
+            assertTrue("Initial SurfaceView did not render a real decoded frame", firstFrame.await(25, TimeUnit.SECONDS))
+            playbackError.get()?.let { throw AssertionError("Playback failed before recreation", it) }
+
+            // ActivityScenario.recreate destroys the original SurfaceView and creates
+            // a new one. Reattach the same live player to the replacement surface.
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                player?.setVideoSurfaceView(activity.surfaceView)
+            }
+
+            assertTrue(
+                "The replacement SurfaceView did not receive a frame after reattachment",
+                frameAfterSurfaceRecreation.await(20, TimeUnit.SECONDS)
+            )
+            playbackError.get()?.let { throw AssertionError("Playback failed after surface recreation", it) }
+            assertTrue("Player was unexpectedly released during Activity recreation", player?.playbackState != androidx.media3.common.Player.STATE_IDLE)
+        } finally {
+            runCatching { scenario.onActivity { player?.release() } }
+            scenario.close()
+            fixture.delete()
+        }
+    }
+
+    private fun runRealMediaCodecPlayback(
+        width: Int,
+        height: Int,
+        frameRate: Int,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    ) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val codecFileToken = mimeType.substringAfterLast('/').replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val extension = if (mimeType == "video/x-vnd.on2.vp9") "webm" else "mp4"
+        val fixture = File(context.cacheDir, "enhancement-e2e-$codecFileToken-${width}x${height}-${System.nanoTime()}.$extension")
+        assumeDecoderSupports(width, height, frameRate, mimeType)
+        createCodecFixture(fixture, width, height, frameRate, mimeType)
 
         val decoderInitialized = CountDownLatch(1)
+        val inputFormatChanged = CountDownLatch(1)
+        val videoSizeChanged = CountDownLatch(1)
+        val decoderReleased = CountDownLatch(1)
         val playbackFinishedSignal = CountDownLatch(1)
+        val playbackEndedSignal = CountDownLatch(1)
         val decoderName = AtomicReference<String?>(null)
+        val inputFormat = AtomicReference<Format?>(null)
+        val outputSize = AtomicReference<Pair<Int, Int>?>(null)
         val playbackError = AtomicReference<Throwable?>(null)
         val firstFrameRendered = AtomicBoolean(false)
 
@@ -64,7 +174,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         var player: ExoPlayer? = null
         try {
             scenario.onActivity { activity ->
-                val exoPlayer = ExoPlayer.Builder(activity).build()
+                val exoPlayer = ExoPlayer.Builder(context.applicationContext).build()
                 player = exoPlayer
                 exoPlayer.addAnalyticsListener(object : AnalyticsListener {
                     override fun onVideoDecoderInitialized(
@@ -86,6 +196,39 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                         playbackFinishedSignal.countDown()
                     }
 
+                    override fun onVideoInputFormatChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        format: Format,
+                        decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+                    ) {
+                        inputFormat.set(format)
+                        inputFormatChanged.countDown()
+                    }
+
+                    override fun onVideoSizeChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        videoSize: androidx.media3.common.VideoSize
+                    ) {
+                        outputSize.set(videoSize.width to videoSize.height)
+                        videoSizeChanged.countDown()
+                    }
+
+                    override fun onVideoDecoderReleased(
+                        eventTime: AnalyticsListener.EventTime,
+                        decoderNameValue: String
+                    ) {
+                        if (decoderName.get() == decoderNameValue) decoderReleased.countDown()
+                    }
+
+                    override fun onPlaybackStateChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        state: Int
+                    ) {
+                        if (state == androidx.media3.common.Player.STATE_ENDED) {
+                            playbackEndedSignal.countDown()
+                        }
+                    }
+
                     override fun onPlayerError(
                         eventTime: AnalyticsListener.EventTime,
                         error: androidx.media3.common.PlaybackException
@@ -98,6 +241,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 // Install the production effect before prepare(), matching the
                 // required Media3 video-graph initialization order.
                 exoPlayer.setVideoEffects(listOf(effect))
+                activity.surfaceView.holder.setFixedSize(width, height)
                 exoPlayer.setVideoSurfaceView(activity.surfaceView)
                 exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(fixture)))
                 exoPlayer.prepare()
@@ -105,7 +249,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             }
 
             assertTrue(
-                "ExoPlayer did not render a first frame from the locally encoded AVC fixture",
+                "ExoPlayer did not render a first frame from the locally encoded $mimeType fixture",
                 playbackFinishedSignal.await(25, TimeUnit.SECONDS)
             )
             playbackError.get()?.let {
@@ -115,6 +259,18 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "The MediaCodec decoder was not initialized",
                 decoderInitialized.await(5, TimeUnit.SECONDS)
             )
+            assertTrue("Media3 did not publish the decoder input format", inputFormatChanged.await(5, TimeUnit.SECONDS))
+            assertTrue("Media3 did not publish decoded output dimensions", videoSizeChanged.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                "Media3 output dimensions must match the actual encoded fixture",
+                width to height,
+                outputSize.get()
+            )
+            assertTrue(
+                "The input format did not identify the $mimeType fixture",
+                inputFormat.get()?.sampleMimeType.equals(mimeType, ignoreCase = true)
+            )
+            assertTrue("The output dimensions were invalid", outputSize.get()?.let { it.first > 0 && it.second > 0 } == true)
             assertTrue(
                 "Analytics did not confirm a frame reached the SurfaceView output",
                 firstFrameRendered.get()
@@ -123,7 +279,10 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "No actual video decoder name was reported",
                 !decoderName.get().isNullOrBlank()
             )
-
+            assertTrue(
+                "The real video did not reach end-of-stream",
+                playbackEndedSignal.await(15, TimeUnit.SECONDS)
+            )
             val metrics = VideoEnhancementMetrics.snapshot()
             assertTrue(
                 "The production enhancement shader was never created",
@@ -145,39 +304,176 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "The production enhancement pipeline recorded a GL failure: ${metrics.lastFailure}",
                 metrics.lastFailure == null
             )
+
+            // Log PASS only after decoder initialization, real frame rendering,
+            // end-of-stream, and production shader assertions have all succeeded.
+            DecoderInfo.cachePlatformCodecClassifications()
+            val decoderType = DecoderInfo.accelerationForDecoderName(decoderName.get())
+            val actualSize = outputSize.get()
+            val actualFrameRate = inputFormat.get()?.frameRate
+                ?.takeIf { it.isFinite() && it > 0f }
+                ?.toString() ?: "not_reported"
+            val profileLevel = readEncodedProfileAndLevel(fixture)
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=PASS actualResolution=${actualSize?.first}x${actualSize?.second} " +
+                    "codec=${inputFormat.get()?.sampleMimeType ?: "not_reported"} " +
+                    "codecString=${inputFormat.get()?.codecs ?: "not_reported"} " +
+                    "profileLevel=$profileLevel frameRate=$actualFrameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=${decoderName.get()} decoderType=$decoderType " +
+                    "playbackInitialization=PASS frameRendering=PASS playbackCompletion=PASS " +
+                    "decodingErrors=none enhancementShader=PASS"
+            )
+        } catch (error: org.junit.AssumptionViolatedException) {
+            throw error
+        } catch (error: Throwable) {
+            Log.e(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=FAIL requestedResolution=${width}x${height} actualResolution=not_observed " +
+                    "codec=$mimeType profileLevel=not_reported frameRate=not_reported requestedFrameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=${decoderName.get() ?: "not_initialized"} " +
+                    "decoderType=${DecoderInfo.accelerationForDecoderName(decoderName.get())} " +
+                    "playbackInitialization=${if (decoderInitialized.count == 0L) "FAIL" else "PASS"} " +
+                    "frameRendering=${if (firstFrameRendered.get()) "PASS" else "FAIL"} " +
+                    "playbackCompletion=${if (playbackEndedSignal.count == 0L) "PASS" else "FAIL"} " +
+                    "decodingErrors=${error.javaClass.simpleName}",
+                error
+            )
+            throw error
         } finally {
             runCatching {
                 scenario.onActivity { player?.release() }
+            }
+            // A decoder-release callback is only expected if Media3 successfully
+            // initialized a decoder. Do not replace the original setup/codec failure
+            // with a misleading teardown assertion when initialization never occurred.
+            if (decoderInitialized.count == 0L) {
+                assertTrue(
+                    "Media3 did not report decoder release after player teardown",
+                    decoderReleased.await(5, TimeUnit.SECONDS)
+                )
             }
             scenario.close()
             fixture.delete()
         }
     }
 
-    private fun createAvcFixture(outputFile: File) {
-        val mimeType = MediaFormat.MIMETYPE_VIDEO_AVC
+    private fun readEncodedProfileAndLevel(file: File): String {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val trackIndex = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("video/", ignoreCase = true) == true
+            } ?: return "not_reported"
+            val format = extractor.getTrackFormat(trackIndex)
+            val profile = if (format.containsKey(MediaFormat.KEY_PROFILE)) {
+                format.getInteger(MediaFormat.KEY_PROFILE).toString()
+            } else {
+                "not_reported"
+            }
+            val level = if (format.containsKey(MediaFormat.KEY_LEVEL)) {
+                format.getInteger(MediaFormat.KEY_LEVEL).toString()
+            } else {
+                "not_reported"
+            }
+            "profile:$profile,level:$level"
+        } catch (error: Exception) {
+            "unavailable:${error.javaClass.simpleName}"
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun assumeDecoderSupports(width: Int, height: Int, frameRate: Int, mimeType: String) {
+        val supported = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            !info.isEncoder &&
+                info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
+                runCatching {
+                    info.getCapabilitiesForType(mimeType).videoCapabilities
+                        ?.areSizeAndRateSupported(width, height, frameRate.toDouble()) == true
+                }.getOrDefault(false)
+        }
+        if (!supported) {
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} actualResolution=not_decoded " +
+                    "codec=$mimeType profileLevel=not_applicable frameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=not_initialized decoderType=Unknown playbackInitialization=SKIPPED " +
+                    "frameRendering=SKIPPED playbackCompletion=SKIPPED decodingErrors=none " +
+                    "reason=no_decoder_advertises_size_and_rate"
+            )
+        }
+        assumeTrue(
+            "SKIPPED: no $mimeType decoder advertises ${width}x${height} at $frameRate FPS",
+            supported
+        )
+    }
+
+    private fun createCodecFixture(
+        outputFile: File,
+        width: Int,
+        height: Int,
+        frameRate: Int,
+        mimeType: String
+    ) {
         val flexibleYuv = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
             info.isEncoder &&
                 info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
                 runCatching {
-                    info.getCapabilitiesForType(mimeType).colorFormats.contains(flexibleYuv)
+                    val capabilities = info.getCapabilitiesForType(mimeType)
+                    capabilities.colorFormats.contains(flexibleYuv) &&
+                        capabilities.videoCapabilities?.areSizeAndRateSupported(
+                            width, height, frameRate.toDouble()
+                        ) == true
                 }.getOrDefault(false)
-        } ?: throw AssertionError("No AVC encoder advertising flexible YUV420 input is available")
-
-        val width = 320
-        val height = 240
-        val frameRate = 15
-        val frameCount = 30
+        }
+        if (encoderInfo == null) {
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} actualResolution=not_decoded " +
+                    "codec=$mimeType profileLevel=not_applicable frameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=not_initialized decoderType=Unknown playbackInitialization=SKIPPED " +
+                    "frameRendering=SKIPPED playbackCompletion=SKIPPED decodingErrors=none " +
+                    "reason=no_compatible_flexible_yuv420_encoder"
+            )
+        }
+        assumeTrue(
+            "SKIPPED: no $mimeType encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
+            encoderInfo != null
+        )
+        val selectedEncoder = requireNotNull(encoderInfo)
+        // Keep high-resolution fixtures short so the instrumentation suite validates
+        // decoder startup/rendering without spending minutes filling multi-megapixel
+        // software input images on thermally constrained phones.
+        val frameCount = when {
+            width >= 3840 -> 3
+            width >= 2560 -> 5
+            width >= 1920 -> 8
+            width >= 1280 -> 12
+            else -> 30
+        }
         val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, flexibleYuv)
-            setInteger(MediaFormat.KEY_BIT_RATE, 450_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, (width.toLong() * height * frameRate / 8L).coerceIn(450_000L, 20_000_000L).toInt())
             setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
 
-        val encoder = MediaCodec.createByCodecName(encoderInfo.name)
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val encoder = MediaCodec.createByCodecName(selectedEncoder.name)
+        // VP9 is muxed into WebM for broad Android MediaMuxer compatibility;
+        // AVC and HEVC use MP4. ExoPlayer sniffs the container from its contents.
+        val muxerFormat = if (mimeType == "video/x-vnd.on2.vp9") {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+        } else {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        }
+        val muxer = MediaMuxer(outputFile.absolutePath, muxerFormat)
         var muxerStarted = false
         var muxerTrack = -1
         var encoderStarted = false
@@ -228,13 +524,13 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                     if (inputIndex >= 0) return inputIndex
                     drainEncoderOutput()
                 }
-                throw AssertionError("AVC encoder did not provide an input buffer before timeout")
+                throw AssertionError("$mimeType encoder did not provide an input buffer before timeout")
             }
 
             for (frameIndex in 0 until frameCount) {
                 val inputIndex = awaitInputBuffer()
                 val image = requireNotNull(encoder.getInputImage(inputIndex)) {
-                    "AVC encoder did not expose its flexible YUV input image"
+                    "$mimeType encoder did not expose its flexible YUV input image"
                 }
                 try {
                     fillYuvImage(image, width, height, frameIndex)
@@ -266,9 +562,9 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             while (!encoderEnded && SystemClock.elapsedRealtime() < deadline) {
                 encoderEnded = drainEncoderOutput()
             }
-            check(encoderEnded) { "AVC encoder timed out before end-of-stream" }
+            check(encoderEnded) { "$mimeType encoder timed out before end-of-stream" }
             check(muxerStarted && outputFile.length() > 0L) {
-                "AVC encoder produced no playable MP4 output"
+                "$mimeType encoder produced no playable MP4 output"
             }
         } finally {
             if (encoderStarted) runCatching { encoder.stop() }

@@ -512,7 +512,7 @@ class NetworkViewModel @Inject constructor(
     }
 
     private fun endpointFor(profile: NetworkProfile): String =
-        httpsNetworkEndpoint(profile.host, profile.port)
+        com.malekplay.network.webDavProfileEndpoint(profile.host, profile.port, profile.rootPath)
 
     companion object {
         /** Marker shown when the protocol has no browse implementation yet. */

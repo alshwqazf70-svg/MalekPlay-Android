@@ -83,7 +83,7 @@ fun NetworkSourcesDialog(onDismiss: () -> Unit, onPlayNetworkMedia: (Uri, String
                 entries = withContext(Dispatchers.IO) {
                     when (profile.protocol) {
                         NetworkProtocol.WEBDAV -> webDav.list(
-                            httpsNetworkEndpoint(profile.host, profile.port),
+                            webDavProfileEndpoint(profile.host, profile.port, profile.rootPath),
                             path.ifBlank { profile.rootPath }, credentials.first, credentials.second
                         )
                         NetworkProtocol.SMB -> {

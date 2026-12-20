@@ -1,10 +1,13 @@
 package com.malekplay.player
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MimeTypes
 import com.malekplay.domain.model.MediaItem as DomainMedia
 import java.util.Locale
@@ -18,31 +21,50 @@ object LocalSubtitleResolver {
     data class Match(val uri: Uri, val mimeType: String, val language: String)
     private val supportedExtensions = setOf("srt", "ass", "ssa", "vtt")
 
+    @Suppress("DEPRECATION") // DATA is queried only on API 23–28, never used for direct file access.
     fun findMatchingSubtitle(context: Context, video: DomainMedia): Match? {
-        if (!video.isVideo || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val folder = video.folderPath.trim().trim('/')
-        if (folder.isBlank() || folder.startsWith("bucket:")) return null
+        if (!video.isVideo) return null
+        val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        if (legacy && (video.uri.scheme != "content" || video.uri.authority != MediaStore.AUTHORITY ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED)) return null
 
-        val collection = MediaStore.Files.getContentUri("external")
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.RELATIVE_PATH
-        )
-        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-        val selectionArgs = arrayOf("$folder/")
+        var legacyVideoPath: String? = null
         // Use the real MediaStore filename, not a possibly different embedded metadata title.
         val actualVideoName = runCatching {
             context.contentResolver.query(
                 video.uri,
-                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                if (legacy) arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
+                else arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
                 null,
                 null,
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+                if (cursor.moveToFirst()) {
+                    if (legacy) legacyVideoPath = cursor.getString(1)
+                    cursor.getString(0)
+                } else null
             }
         }.getOrNull().orEmpty().ifBlank { video.title }
+
+        // Legacy scanner folderPath values are bucket identifiers, not filesystem paths.
+        // Resolve the directory from the permitted MediaStore row instead of guessing it.
+        val folder = if (legacy) {
+            legacyVideoPath?.substringBeforeLast('/', "")
+                ?.takeIf { it.startsWith('/') && it.length > 1 } ?: return null
+        } else {
+            video.folderPath.trim().trim('/').takeUnless { it.isBlank() || it.startsWith("bucket:") }
+                ?: return null
+        }
+        val pathColumn = if (legacy) MediaStore.MediaColumns.DATA else MediaStore.MediaColumns.RELATIVE_PATH
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, pathColumn)
+        val selection = if (legacy) "$pathColumn LIKE ? ESCAPE '\\' AND $pathColumn NOT LIKE ? ESCAPE '\\'"
+            else "$pathColumn = ?"
+        val selectionArgs = if (legacy) {
+            val prefix = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            arrayOf("$prefix/%", "$prefix/%/%")
+        } else arrayOf("$folder/")
         val videoBase = basename(actualVideoName).lowercase(Locale.ROOT)
         if (videoBase.isBlank()) return null
 
@@ -53,11 +75,13 @@ object LocalSubtitleResolver {
             )?.use { cursor ->
                 val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val legacyPathColumn = if (legacy) cursor.getColumnIndexOrThrow(pathColumn) else -1
                 var bestId: Long? = null
                 var bestExtension: String? = null
                 var bestName: String? = null
                 var bestScore = Int.MAX_VALUE
                 while (cursor.moveToNext()) {
+                    if (legacy && cursor.getString(legacyPathColumn)?.substringBeforeLast('/', "") != folder) continue
                     val name = cursor.getString(nameColumn).orEmpty()
                     val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     if (extension !in supportedExtensions) continue

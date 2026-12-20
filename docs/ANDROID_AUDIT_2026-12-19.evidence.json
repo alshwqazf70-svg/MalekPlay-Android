@@ -1,0 +1,80 @@
+{
+  "repository": "https://github.com/alshwqazf70-svg/MalekPlay-Android",
+  "branch": "arena/b1fc4fe7-malekplay-android",
+  "date": "2026-12-19",
+  "baseline": "22652c68b7714170f55925170d3e71404ec5d19a",
+  "validated_source_head": "98913ecea0be5cd87148fd9fb455dcfcd3c76542",
+  "command": "JAVA_HOME=/path/to/jdk17 PYTHON=/path/to/venv/bin/python ULTRASHARE_CROSS_LANG=1 bash scripts/validate_android_audit.sh",
+  "environment": {
+    "java": "Corretto 17.0.21.1",
+    "gradle": "8.11.1",
+    "compile_sdk": 36,
+    "fresh_build_root": "/tmp/opencode/malekplay-audit.Y4UveaDV",
+    "fresh_project_cache": true,
+    "build_cache_enabled": false,
+    "incremental_kotlin_kapt_enabled": false,
+    "shared_dependency_downloads_reused": true
+  },
+  "results": {
+    "resource_invariants": {"tests": 4, "exit": 0, "translation_keys_per_locale": 781},
+    "desktop": {"tests": 58, "exit": 0},
+    "jvm": {"tests": 1045, "failures": 0, "errors": 0, "skipped": 0, "cross_language_enabled": true, "exit": 0},
+    "lint": {"errors": 0, "warnings": 345, "information": 0, "exit": 0},
+    "assemble_debug_exit": 0,
+    "assemble_debug_android_test_exit": 0,
+    "gradle_exit": 0,
+    "gradle_tasks_executed": 135,
+    "gradle_duration": "8m 53s",
+    "schema_and_archive_assertions_exit": 0
+  },
+  "application": {
+    "id": "com.malekplay",
+    "version_code": 2,
+    "version_name": "2.0.0",
+    "min_sdk": 23,
+    "target_sdk": 36,
+    "abis": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+    "desugared_base64": true,
+    "desugared_instant": true
+  },
+  "artifacts": [
+    {
+      "name": "app-debug.apk",
+      "bytes": 114660400,
+      "sha256": "39022fda1cf5c23d4d421e1e2ffe5ea18cb3215d91a67bb02e8be3fa671e05e0"
+    },
+    {
+      "name": "app-debug-androidTest.apk",
+      "bytes": 1292769,
+      "sha256": "92acac70fa847d76b5f4f31d2fccbd825fcf1e31a7a58693413287c8a7194046"
+    }
+  ],
+  "room_schema_4": {
+    "sha256": "ac07b05e5efa05d8a395c765965e5d076c7ef644416b50c824859525474cf4c0",
+    "byte_identical_after_generation": true,
+    "identity_matches_generated_implementation": true
+  },
+  "adopted_dependency_versions": {"hilt": "2.57.2", "agp": "8.10.1", "media3": "1.10.1"},
+  "retained_versions": {"compose_bom": "2025.01.00", "kotlin": "2.2.20", "ksp": "2.2.20-2.0.3", "room": "2.8.5"},
+  "failed_candidate_runs": [
+    {"candidate": "Hilt 2.57.2 first run", "exit": 1, "reason": "Screen-mirroring test config-epoch race; synchronized and rerun successfully"},
+    {"candidate": "Hilt retry enclosing command", "exit": 143, "reason": "Tool time limit during APK processing after JVM tests passed; remaining tasks resumed successfully"},
+    {"candidate": "Compose BOM 2026.06.01", "exit": 1, "reason": "65 UI resource/locale observability lint errors; candidate deferred"},
+    {"candidate": "Compose BOM 2025.12.01", "exit": 1, "reason": "63 UI resource observability lint errors; candidate deferred"},
+    {"candidate": "Media3 1.11.1", "exit": 1, "reason": "Cast transitively upgrades Compose UI and reproduces 65 lint errors; candidate deferred"}
+  ],
+  "preserved_user_archives": {
+    "MalekPlay-APK.zip": "ff1e85a3f6c5ebe03fd1c92a1c57413194de2dc640492f1bd270289af61fdd3c",
+    "MalekPlayer-APK-f1440cc1.zip": "5298b884855e5d5bfbfe221dfa1a9c2e83cd8ffb89bc134d85c67a303c88463b"
+  },
+  "runtime_limits": {
+    "instrumentation_executed": false,
+    "emulator_available": false,
+    "connected_devices": 0,
+    "kvm_read_write_access": false,
+    "signed_release_validated": false,
+    "android_sftp_provider_negotiation_verified": false
+  },
+  "full_evidence_directory": "/tmp/opencode/evidence-final",
+  "combined_log": "/tmp/opencode/final-audit-run.log"
+}

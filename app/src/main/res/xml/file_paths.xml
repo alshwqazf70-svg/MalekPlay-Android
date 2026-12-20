@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <cache-path name="subtitles" path="." />
+    <!-- No production caller grants FileProvider URIs from files or external storage.
+         Keep the existing cache-sharing root, with one unambiguous name. -->
     <cache-path name="shared" path="." />
-    <external-path name="external" path="." />
-    <external-files-path name="app_external_files" path="." />
-    <files-path name="app_internal_files" path="." />
 </paths>

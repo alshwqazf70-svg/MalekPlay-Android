@@ -13,7 +13,15 @@ object PlaybackVideoEffects {
     const val ACTION_CUSTOM_TUNING = "com.malekplay.action.SET_VIDEO_CUSTOM_TUNING"
     const val ACTION_COMPARISON_BYPASS = "com.malekplay.action.SET_VIDEO_COMPARISON_BYPASS"
     const val ACTION_GET_STATE = "com.malekplay.action.GET_VIDEO_EFFECT_STATE"
+    const val ACTION_OUTPUT_GEOMETRY = "com.malekplay.action.SET_VIDEO_OUTPUT_GEOMETRY"
+    const val KEY_OUTPUT_WIDTH = "output_width"
+    const val KEY_OUTPUT_HEIGHT = "output_height"
+    const val KEY_DISPLAY_WIDTH = "display_width"
+    const val KEY_DISPLAY_HEIGHT = "display_height"
     const val KEY_ENABLED = "enabled"
+    const val KEY_REQUEST_UPSCALING = "request_upscaling"
+    const val KEY_REQUEST_DENOISE = "request_denoise"
+    const val KEY_REQUEST_VIBRANCE = "request_vibrance"
     const val KEY_PROFILE = "profile"
     const val KEY_CUSTOM_MODE = "custom_mode"
     const val KEY_DETAIL_STRENGTH = "detail_strength"
@@ -29,11 +37,26 @@ object PlaybackVideoEffects {
     const val KEY_STATE_PROFILE = "state_profile"
     const val KEY_STATE_EFFECTIVE_PROFILE = "state_effective_profile"
     const val KEY_STATE_DOWNGRADE_REASON = "state_downgrade_reason"
+    // GPU failure recovery: a monotonically increasing counter plus the exact
+    // message to show once. The counter lets the UI react exactly once per
+    // recovery instead of re-showing a toast on every state refresh.
+    const val KEY_STATE_GPU_RECOVERY_COUNT = "state_gpu_recovery_count"
+    const val KEY_STATE_GPU_RECOVERY_MESSAGE = "state_gpu_recovery_message"
     const val KEY_STATE_DETAIL_STRENGTH = "state_detail_strength"
     const val KEY_STATE_DENOISE_STRENGTH = "state_denoise_strength"
     const val KEY_STATE_CONTRAST_BOOST = "state_contrast_boost"
     const val KEY_STATE_VIBRANCE_STRENGTH = "state_vibrance_strength"
     const val KEY_DIAG_UPSCALE_SUBMITTED = "diag_upscale_submitted"
+    const val KEY_DIAG_UPSCALE_REASON = "diag_upscale_reason"
+    const val KEY_DIAG_LOW_RES_BOOST = "diag_low_res_boost"
+    /** How far the display magnifies the decoded frame (1.0 = native size). */
+    const val KEY_DIAG_COVERAGE = "diag_coverage"
+    /** Frame size used for the enhancement decision, independent of player.videoSize timing. */
+    const val KEY_DIAG_SOURCE_WIDTH = "diag_source_width"
+    const val KEY_DIAG_SOURCE_HEIGHT = "diag_source_height"
+    /** Pixel box the frame is presented in; Android reports panels in natural orientation. */
+    const val KEY_DIAG_DISPLAY_WIDTH = "diag_display_width"
+    const val KEY_DIAG_DISPLAY_HEIGHT = "diag_display_height"
     const val KEY_DIAG_DENOISE_DRAWS = "diag_denoise_draws"
     const val KEY_DIAG_DETAIL_DRAWS = "diag_detail_draws"
     const val KEY_DIAG_TOTAL_DRAWS = "diag_total_draws"
@@ -64,7 +87,8 @@ object PlaybackVideoEffects {
             ACTION_VIBRANCE,
             ACTION_CUSTOM_TUNING,
             ACTION_COMPARISON_BYPASS,
-            ACTION_GET_STATE
+            ACTION_GET_STATE,
+            ACTION_OUTPUT_GEOMETRY
         ).map { SessionCommand(it, Bundle.EMPTY) }
 
     val COMMAND: SessionCommand

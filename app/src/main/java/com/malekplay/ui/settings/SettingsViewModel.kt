@@ -29,4 +29,8 @@ class SettingsViewModel @Inject constructor(
     fun resetToDefaults() {
         viewModelScope.launch { repository.update { PlayerSettings() } }
     }
+
+    fun rememberPlayerBrightness(value: Float) {
+        viewModelScope.launch { repository.rememberPlayerBrightness(value) }
+    }
 }

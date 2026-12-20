@@ -57,6 +57,7 @@ data class PlayerSettings(
     val autoplayNext: Boolean = true,
     val backgroundPlayback: Boolean = true,
     val rememberBrightness: Boolean = true,
+    val rememberedBrightness: Float? = null,
 
     // Subtitles
     val subtitleSizeSp: Int = 20,
@@ -71,6 +72,12 @@ data class PlayerSettings(
     val gestureLongPress: GestureAction = GestureAction.SPEED_BOOST,
     val gestureVerticalLeft: GestureAction = GestureAction.BRIGHTNESS,
     val gestureVerticalRight: GestureAction = GestureAction.VOLUME,
+    /** Seconds added or removed by one double tap: 5, 10 (default), 15 or 30. */
+    val gestureDoubleTapSeekSeconds: Int = 10,
+    /** True makes horizontal swipes cover the same range in half the distance. */
+    val gestureQuickSwipeSeek: Boolean = false,
+    /** Extra-long press (hold after the boost starts) pins the boosted speed. */
+    val gestureHoldToLockSpeed: Boolean = true,
 
     // Audio effects
     val equalizerPresetIndex: Int = EqualizerPreset.FLAT.ordinal,

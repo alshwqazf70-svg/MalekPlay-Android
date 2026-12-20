@@ -1,22 +1,16 @@
 package com.malekplay.ui.player.video
 
-import android.content.ContentValues
 import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color as AndroidColor
-import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
-import android.util.TypedValue
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -98,6 +92,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -113,7 +108,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.malekplay.MainActivity
 import com.malekplay.R
@@ -155,12 +149,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** Video fit modes cycled by the control rail. */
@@ -174,12 +169,9 @@ private enum class AspectMode(val resizeMode: Int) {
 }
 
 private const val CHROME_AUTO_HIDE_MS = 4_000L
-private const val LONG_PRESS_MS = 450L
-private const val DOUBLE_TAP_TIMEOUT_MS = 300L
-/** Milliseconds travelled by a full-width horizontal swipe. */
-private const val FULL_SWIPE_SEEK_MS = 120_000L
-private const val DOUBLE_TAP_SEEK_MS = 10_000L
 private const val SPEED_BOOST = 2.5f
+/** Extra hold after the boost starts before the speed is pinned. */
+private const val SPEED_PIN_HOLD_MS = 700L
 
 private data class GestureHudState(
     val text: String,
@@ -237,6 +229,7 @@ fun VideoPlayerScreen(
     val videoEnhancementDiagnostics by viewModel.videoEnhancementDiagnostics.collectAsStateWithLifecycle()
     val latestVideoUpscalingEnabled by rememberUpdatedState(videoUpscalingEnabled)
     val latestVideoNoiseReductionEnabled by rememberUpdatedState(videoNoiseReductionEnabled)
+    val latestVideoVibranceEnabled by rememberUpdatedState(videoVibranceEnabled)
     val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
     val durationMs by viewModel.durationMs.collectAsStateWithLifecycle()
     val bufferedMs by viewModel.bufferedMs.collectAsStateWithLifecycle()
@@ -244,6 +237,13 @@ fun VideoPlayerScreen(
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
+    // Honest availability from the live player, not from the domain queue:
+    // queue.lastIndex was -1 for single-file/cast playback and stale after a
+    // transition, which produced an enabled "next" that did nothing.
+    val canSeekToNextItem by viewModel.canSeekToNextItem.collectAsStateWithLifecycle()
+    val canSeekToPreviousItem by viewModel.canSeekToPreviousItem.collectAsStateWithLifecycle()
+    val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
+    val gpuRecoveryMessage by viewModel.gpuRecoveryMessage.collectAsStateWithLifecycle()
     val audioTracks by viewModel.audioTracks.collectAsStateWithLifecycle()
     val textTracks by viewModel.textTracks.collectAsStateWithLifecycle()
     val textTrackDisabled by viewModel.textTrackDisabled.collectAsStateWithLifecycle()
@@ -265,7 +265,7 @@ fun VideoPlayerScreen(
     val subtitleTranslationCompletedCues by viewModel.subtitleTranslationCompletedCues.collectAsStateWithLifecycle()
     val subtitleTranslationTotalCues by viewModel.subtitleTranslationTotalCues.collectAsStateWithLifecycle()
     val subtitleTranslationError by viewModel.subtitleTranslationError.collectAsStateWithLifecycle()
-    val sleepEndsAt by viewModel.sleepTimerEndsAtMs.collectAsStateWithLifecycle()
+    val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val inPip by viewModel.pipController.inPip.collectAsStateWithLifecycle()
     val dlnaPlayback by viewModel.dlnaPlayback.collectAsStateWithLifecycle()
 
@@ -277,16 +277,26 @@ fun VideoPlayerScreen(
     val outputRouteLabel by viewModel.audioEffects.outputRouteLabel.collectAsStateWithLifecycle()
     val processingMetrics by viewModel.audioEffects.processingMetrics.collectAsStateWithLifecycle()
     val processingStatus = when {
-        !processingMetrics.configured -> "مسار المعالجة ينتظر صوت PCM مدعوماً؛ قد لا تعمل المؤثرات مع إخراج الصوت المشفّر المباشر."
-        processingMetrics.effectFrames > 0L -> "تعمل المؤثرات فعلياً: تمت معالجة ${processingMetrics.effectFrames} إطاراً صوتياً."
-        processingMetrics.processedFrames > 0L -> "مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد."
-        else -> "لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن."
+        !processingMetrics.configured -> stringResource(R.string.player_audio_processing_waiting)
+        processingMetrics.effectFrames > 0L -> stringResource(R.string.player_audio_processing_active, processingMetrics.effectFrames)
+        processingMetrics.processedFrames > 0L -> stringResource(R.string.player_audio_processing_connected)
+        else -> stringResource(R.string.player_audio_processing_no_frames)
     }
 
     // ------------------------------------------------------------ media load
     var media by remember { mutableStateOf<DomainMedia?>(null) }
     var title by remember { mutableStateOf("") }
-    val currentVideo = if (queue.any { it.id == mediaId }) queue.getOrNull(currentIndex) else media
+    // The screen keeps the *opened* media id from the nav argument for the whole
+    // session, but after a queue transition a different item is playing. Prefer
+    // the item the player actually reports so the title, bookmarks, subtitle
+    // query and enhancement state never describe the wrong episode.
+    val playingItemId by viewModel.currentItemId.collectAsStateWithLifecycle()
+    val currentVideo = when {
+        playingItemId != null && queue.any { it.id == playingItemId } ->
+            queue.first { it.id == playingItemId }
+        queue.any { it.id == mediaId } -> queue.firstOrNull { it.id == mediaId }
+        else -> media
+    }
     val currentVideoId = currentVideo?.id ?: mediaId
     val currentVideoTitle = currentVideo?.displayTitle ?: title
     val bookmarkFlow = remember(currentVideoId) { viewModel.observeBookmarks(currentVideoId) }
@@ -380,6 +390,10 @@ fun VideoPlayerScreen(
     }
 
     // -------------------------------------------------------- screen + power
+    val originalWindowBrightness = remember(activity) {
+        activity?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
     DisposableEffect(activity) {
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -395,7 +409,7 @@ fun VideoPlayerScreen(
             // Never leave the user with a dimmed or blown-out screen.
             activity?.window?.let { window ->
                 val params = window.attributes
-                params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                params.screenBrightness = originalWindowBrightness
                 window.attributes = params
             }
         }
@@ -410,6 +424,7 @@ fun VideoPlayerScreen(
         }
     }
 
+
     // -------------------------------------------------------------- ui state
     var chromeVisible by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
@@ -418,25 +433,41 @@ fun VideoPlayerScreen(
     var aspect by remember { mutableIntStateOf(AspectMode.FIT.ordinal) }
     val aspectMode = AspectMode.entries[aspect]
     var videoZoom by remember { mutableFloatStateOf(1f) }
+    var playerView by remember { mutableStateOf<PlayerView?>(null) }
+    val playerViewUpdates = remember { PlayerViewUpdateState() }
     var videoPanX by remember { mutableFloatStateOf(0f) }
     var videoPanY by remember { mutableFloatStateOf(0f) }
     val latestVideoZoom by rememberUpdatedState(videoZoom)
     val latestVideoPanX by rememberUpdatedState(videoPanX)
     val latestVideoPanY by rememberUpdatedState(videoPanY)
 
+    DisposableEffect(playerView, controller, viewModel) {
+        val observer = playerView?.videoSurfaceView?.let { surface ->
+            VideoOutputGeometryObserver(surface) { width, height, displayWidth, displayHeight ->
+                viewModel.reportVideoOutputGeometry(true, width, height, displayWidth, displayHeight)
+            }
+        }
+        onDispose {
+            observer?.close()
+            if (observer != null) viewModel.reportVideoOutputGeometry(false)
+        }
+    }
+
     var showSpeed by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showAudioTracks by remember { mutableStateOf(false) }
     var showTextTracks by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
-    val displayHdrCapabilities = remember(showStats, activity) {
+    val hdrUnavailableLabel = stringResource(R.string.player_hdr_unavailable)
+    val hdrUnknownLabel = stringResource(R.string.player_hdr_unknown)
+    val displayHdrCapabilities = remember(showStats, activity, hdrUnavailableLabel, hdrUnknownLabel) {
         if (!showStats) "—"
-        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) "غير متاح على هذا الإصدار"
+        else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) hdrUnavailableLabel
         else runCatching {
             HdrInfoPolicy.displayCapabilities(
                 activity?.window?.decorView?.display?.hdrCapabilities?.supportedHdrTypes
             )
-        }.getOrDefault("غير معروف")
+        }.getOrDefault(hdrUnknownLabel)
     }
     var showSubtitleStyle by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
@@ -475,7 +506,12 @@ fun VideoPlayerScreen(
 
     LaunchedEffect(dlnaPlayback.activeDevice?.id) {
         dlnaPlayback.activeDevice?.let { device ->
-            Toast.makeText(context, "تم إرسال أمر التشغيل إلى ${device.name}", Toast.LENGTH_LONG).show()
+            if (viewModel.consumeDlnaDeviceAnnouncement(device.id)) {
+                Toast.makeText(
+                    context, context.getString(R.string.player_dlna_play_command_sent, device.name),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
     val currentFolderName = currentVideo?.folderName.orEmpty()
@@ -521,9 +557,26 @@ fun VideoPlayerScreen(
         }
     }
 
+    // A GPU-pipeline failure now recovers itself; tell the viewer what happened
+    // instead of leaving a frozen picture with no explanation.
+    LaunchedEffect(gpuRecoveryMessage) {
+        gpuRecoveryMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.clearGpuRecoveryMessage()
+        }
+    }
+
     LaunchedEffect(subtitleTranslationError) {
         subtitleTranslationError?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // A rejected next/previous tap now explains itself instead of doing nothing.
+    LaunchedEffect(queueNavigationMessage) {
+        queueNavigationMessage?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearQueueNavigationMessage()
         }
     }
 
@@ -540,8 +593,8 @@ fun VideoPlayerScreen(
 
     // ------------------------------------------------- brightness and volume
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val maxVolume = remember(audioManager) {
-        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    var maxVolume by remember(audioManager) {
+        mutableIntStateOf(audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15)
     }
     var brightness by remember {
         val initial = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -553,11 +606,31 @@ fun VideoPlayerScreen(
     }
 
     fun applyBrightness(value: Float) {
-        brightness = value.coerceIn(0.01f, 1f)
+        brightness = value.coerceIn(0.05f, 1f)
         activity?.window?.let { window ->
             val params = window.attributes
             params.screenBrightness = brightness
             window.attributes = params
+        }
+    }
+
+    LaunchedEffect(activity, settings.rememberBrightness, settings.rememberedBrightness) {
+        val saved = settings.rememberedBrightness
+        if (settings.rememberBrightness && saved != null) {
+            applyBrightness(saved)
+        } else {
+            activity?.window?.let { window ->
+                window.attributes = window.attributes.apply {
+                    screenBrightness = originalWindowBrightness
+                }
+            }
+            val systemBrightness = runCatching {
+                android.provider.Settings.System.getInt(
+                    context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS
+                ) / 255f
+            }.getOrDefault(0.5f)
+            brightness = (originalWindowBrightness.takeIf { it in 0.05f..1f }
+                ?: systemBrightness).coerceIn(0.05f, 1f)
         }
     }
 
@@ -573,16 +646,37 @@ fun VideoPlayerScreen(
     // --------------------------------------------------------- gesture layer
     var indicator by remember { mutableStateOf<GestureHudState?>(null) }
     var seekDeltaMs by remember { mutableLongStateOf(0L) }
+    // True once the swipe has moved at all; the badge stays on screen while the
+    // accumulated delta is zero so "swipe back to cancel" is visible feedback.
+    var seekGestureActive by remember { mutableStateOf(false) }
+    var brightnessGestureActive by remember { mutableStateOf(false) }
     var boostActive by remember { mutableStateOf(false) }
+    var speedBeforeBoost by remember { mutableFloatStateOf(1f) }
+    // Set when the hold lasts past the boost threshold; the release then pins the
+    // boosted speed instead of restoring the previous one.
+    var speedBoostLocked by remember { mutableStateOf(false) }
+    var boostLockedAfterRelease by remember { mutableStateOf(false) }
     var unlockPromptVisible by remember { mutableStateOf(false) }
-    var doubleTapRippleSeconds by remember { mutableIntStateOf(0) }
+    var doubleTapRippleMs by remember { mutableLongStateOf(0L) }
     var doubleTapRippleForward by remember { mutableStateOf(true) }
     var doubleTapRippleSeq by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(doubleTapRippleSeq) {
         if (doubleTapRippleSeq > 0) {
             delay(850L)
-            doubleTapRippleSeconds = 0
+            doubleTapRippleMs = 0L
+        }
+    }
+
+    // A long press that continues well past the boost start arms the "pin speed"
+    // mode. The extra window is longer than the press threshold so a normal
+    // hold-to-boost release never pins the speed by accident.
+    LaunchedEffect(boostActive) {
+        if (boostActive) {
+            delay(SPEED_PIN_HOLD_MS)
+            if (boostActive) speedBoostLocked = true
+        } else {
+            speedBoostLocked = false
         }
     }
 
@@ -606,7 +700,29 @@ fun VideoPlayerScreen(
     }
 
     fun pushSeek(deltaFraction: Float) {
-        seekDeltaMs += (deltaFraction * FULL_SWIPE_SEEK_MS).toLong()
+        seekGestureActive = true
+        // Sub-pixel jitter is ignored and the preview is clamped to the media so
+        // the badge can never advertise a position the player cannot reach.
+        val pending = seekDeltaMs + PlayerGesturePolicy.horizontalSeekMs(
+            dxFraction = deltaFraction,
+            quickSensitivity = settings.gestureQuickSwipeSeek
+        )
+        seekDeltaMs = PlayerGesturePolicy.clampSeekPreview(
+            positionMs = positionMs,
+            pendingDeltaMs = pending,
+            durationMs = durationMs
+        ) - positionMs
+    }
+
+    /** Vertical seek uses the same clamp so the badge cannot leave the media. */
+    fun pushVerticalSeek(dyFraction: Float) {
+        seekGestureActive = true
+        val pending = seekDeltaMs + PlayerGesturePolicy.verticalSeekMs(dyFraction)
+        seekDeltaMs = PlayerGesturePolicy.clampSeekPreview(
+            positionMs = positionMs,
+            pendingDeltaMs = pending,
+            durationMs = durationMs
+        ) - positionMs
     }
 
     fun seekByPlayback(deltaMs: Long) {
@@ -633,7 +749,18 @@ fun VideoPlayerScreen(
             }
         }
     } else {
-        Modifier.pointerInput(settings) {
+        Modifier.pointerInput(
+            settings.gestureSwipeHorizontal,
+            settings.gestureDoubleTap,
+            settings.gestureLongPress,
+            settings.gestureVerticalLeft,
+            settings.gestureVerticalRight,
+            settings.gestureDoubleTapSeekSeconds,
+            settings.gestureQuickSwipeSeek,
+            settings.gestureHoldToLockSpeed,
+            currentVideoId,
+            activeDlnaDevice?.id
+        ) {
             detectPlayerGestures(
                 onTap = { chromeVisible = !chromeVisible },
                 onPinch = { factor, panDx, panDy ->
@@ -643,10 +770,13 @@ fun VideoPlayerScreen(
                         videoPanX = 0f
                         videoPanY = 0f
                     } else {
-                        val maxX = size.width * (nextZoom - 1f) * 0.5f
-                        val maxY = size.height * (nextZoom - 1f) * 0.5f
-                        videoPanX = (latestVideoPanX + panDx).coerceIn(-maxX, maxX)
-                        videoPanY = (latestVideoPanY + panDy).coerceIn(-maxY, maxY)
+                        val surface = playerView?.videoSurfaceView
+                        videoPanX = PlayerZoomPolicy.clampPan(
+                            latestVideoPanX + panDx, surface?.width ?: 0, nextZoom
+                        )
+                        videoPanY = PlayerZoomPolicy.clampPan(
+                            latestVideoPanY + panDy, surface?.height ?: 0, nextZoom
+                        )
                     }
                     indicator = GestureHudState(
                         text = String.format(java.util.Locale.US, "%.1fx", nextZoom),
@@ -662,14 +792,27 @@ fun VideoPlayerScreen(
                     when (settings.gestureDoubleTap) {
                         GestureAction.SEEK -> {
                             val forward = fraction >= 0.5f
-                            seekByPlayback(if (forward) DOUBLE_TAP_SEEK_MS else -DOUBLE_TAP_SEEK_MS)
-                            doubleTapRippleSeconds = if (doubleTapRippleSeconds > 0 && doubleTapRippleForward == forward) {
-                                doubleTapRippleSeconds + (DOUBLE_TAP_SEEK_MS / 1000L).toInt()
-                            } else {
-                                (DOUBLE_TAP_SEEK_MS / 1000L).toInt()
+                            val stepMs = PlayerGesturePolicy.doubleTapStepMs(
+                                settings.gestureDoubleTapSeekSeconds
+                            )
+                            // Only announce the distance the player can actually
+                            // move; at the media edges the old badge kept counting.
+                            val announce: (Long) -> Unit = { appliedMs ->
+                                if (appliedMs != 0L) {
+                                    val movedForward = appliedMs > 0L
+                                    doubleTapRippleMs =
+                                        if (doubleTapRippleMs > 0L && doubleTapRippleForward == movedForward) {
+                                            doubleTapRippleMs + abs(appliedMs)
+                                        } else {
+                                            abs(appliedMs)
+                                        }
+                                    doubleTapRippleForward = movedForward
+                                    doubleTapRippleSeq++
+                                }
                             }
-                            doubleTapRippleForward = forward
-                            doubleTapRippleSeq++
+                            val delta = if (forward) stepMs else -stepMs
+                            if (activeDlnaDevice == null) announce(viewModel.seekByWithFeedback(delta))
+                            else viewModel.seekDlnaByWithFeedback(delta, announce)
                         }
                         GestureAction.PLAY_PAUSE -> togglePlayback()
                         else -> Unit
@@ -677,17 +820,49 @@ fun VideoPlayerScreen(
                 },
                 onLongPressStart = {
                     if (settings.gestureLongPress == GestureAction.SPEED_BOOST && !boostActive) {
-                        boostActive = true
-                        viewModel.setSpeed(SPEED_BOOST)
+                        if (boostLockedAfterRelease) {
+                            // A previous hold pinned the boosted speed; tapping
+                            // again clears the pin instead of boosting again.
+                            boostLockedAfterRelease = false
+                            viewModel.setSpeed(speedBeforeBoost)
+                        } else {
+                            speedBeforeBoost = speed
+                            boostActive = true
+                            speedBoostLocked = false
+                            viewModel.setSpeed(SPEED_BOOST)
+                        }
                     }
                 },
-                onLongPressEnd = {
+                onLongPressEnd = { cancelled ->
                     if (boostActive) {
+                        // Releasing after the extra hold keeps the boosted speed
+                        // pinned instead of snapping back, so "hold once" works
+                        // like a temporary lock the user can re-tap to clear.
+                        if (!cancelled && settings.gestureHoldToLockSpeed && speedBoostLocked) {
+                            boostLockedAfterRelease = true
+                        } else {
+                            viewModel.setSpeed(speedBeforeBoost)
+                        }
                         boostActive = false
-                        viewModel.setSpeed(settings.defaultSpeed)
+                        speedBoostLocked = false
                     }
                 },
-                onDragStart = { chromeVisible = false },
+                onDragStart = { axis, startXFraction ->
+                    chromeVisible = false
+                    seekGestureActive = false
+                    brightnessGestureActive = false
+                    val action = if (startXFraction < 0.5f) {
+                        settings.gestureVerticalLeft
+                    } else settings.gestureVerticalRight
+                    if (axis == DragAxis.VERTICAL && action == GestureAction.VOLUME) {
+                        audioManager?.let { manager ->
+                            runCatching { readMusicVolume(manager) }.getOrNull()?.let { snapshot ->
+                                maxVolume = snapshot.max
+                                volume = snapshot.fraction
+                            }
+                        }
+                    }
+                },
                 onDrag = { axis, startXFraction, dxFraction, dyFraction ->
                     if (axis == DragAxis.HORIZONTAL) {
                         if (settings.gestureSwipeHorizontal == GestureAction.SEEK) {
@@ -701,6 +876,7 @@ fun VideoPlayerScreen(
                         }
                         when (action) {
                             GestureAction.BRIGHTNESS -> {
+                                brightnessGestureActive = true
                                 applyBrightness(brightness + dyFraction)
                                 val pct = (brightness * 100f).toInt().coerceIn(1, 100)
                                 indicator = GestureHudState(
@@ -719,13 +895,22 @@ fun VideoPlayerScreen(
                                 )
                             }
                             // Vertical seek follows the finger's vertical movement.
-                            GestureAction.SEEK -> pushSeek(dyFraction)
+                            GestureAction.SEEK -> pushVerticalSeek(dyFraction)
                             else -> Unit
                         }
                     }
                 },
                 onDragEnd = {
+                    if (brightnessGestureActive) settingsViewModel.rememberPlayerBrightness(brightness)
+                    brightnessGestureActive = false
                     commitSeek()
+                    seekGestureActive = false
+                    indicator = null
+                },
+                onDragCancel = {
+                    brightnessGestureActive = false
+                    seekDeltaMs = 0L
+                    seekGestureActive = false
                     indicator = null
                 }
             )
@@ -733,8 +918,8 @@ fun VideoPlayerScreen(
     }
 
     // ------------------------------------------------------------ screenshot
-    var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var googleAiEnabled by remember { mutableStateOf(false) }
+    var googleRequest by remember { mutableStateOf(com.malekplay.player.effects.VideoEnhancementRequest()) }
     // Keep the enhancement backend lifecycle aligned with the actual queue item.
     // The internal GPU fallback is service-managed and does not self-restart on transitions.
     var googleAiMediaId by remember { mutableStateOf(currentVideoId) }
@@ -751,6 +936,29 @@ fun VideoPlayerScreen(
     var googleAiBridge by remember {
         mutableStateOf<GoogleMediaEnhancementPlayerBridge?>(null)
     }
+    // The Google AI bridge owns the player's output Surface. Leaving the player
+    // must hand the SurfaceView surface back and stop the enhancement session,
+    // otherwise a background audio session could keep a hidden GPU pipeline
+    // alive (battery) and a re-entry would race two owners of the same surface.
+    // Hold the latest bridge in a state holder so disposing reads the live value
+    // instead of the one captured when this effect was first composed.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+            googleAiBridge = null
+            googleAiEnabled = false
+        }
+    }
+
+    // Entering picture-in-picture is not a user request for GPU processing.
+    // Hand the shaders and the Google AI surface back so the small window runs
+    // on the zero-copy hardware path; the user can re-enable it explicitly.
+    LaunchedEffect(inPip) {
+        if (!inPip) return@LaunchedEffect
+        viewModel.setInternalGpuEnhancementEnabled(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+        googleAiBridge = null
+    }
 
     LaunchedEffect(internalAiFallback) {
         if (internalAiFallback) {
@@ -762,17 +970,36 @@ fun VideoPlayerScreen(
         }
     }
 
-    fun takeScreenshot() {
+    fun saveScreenshot() {
         val view = playerView ?: return
         scope.launch {
             val saved = captureAndSave(context, view, currentVideoTitle)
             val message = if (saved) {
                 context.getString(R.string.player_screenshot_saved)
             } else {
-                context.getString(R.string.player_screenshot_failed)
+                context.getString(if (Build.VERSION.SDK_INT == Build.VERSION_CODES.M) {
+                    R.string.player_screenshot_legacy_failed
+                } else R.string.player_screenshot_failed)
             }
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    val screenshotPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) saveScreenshot()
+        else Toast.makeText(context, R.string.player_screenshot_permission_denied, Toast.LENGTH_SHORT).show()
+    }
+
+    fun takeScreenshot() {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            screenshotPermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else saveScreenshot()
     }
 
     fun activateInternalAiFallback() {
@@ -783,7 +1010,9 @@ fun VideoPlayerScreen(
         googleAiBridge = null
         internalAiFallbackPending = true
         val requestVersion = googleAiRequestVersion
-        viewModel.setInternalGpuEnhancementEnabled(true) { applied ->
+        viewModel.setInternalGpuEnhancementEnabled(
+            true, googleRequest.upscale, googleRequest.denoise, googleRequest.vibrance
+        ) { applied ->
             // A completion from an older video/toggle must not clear a newer
             // pending request or disable the GPU chain already enabled for it.
             if (requestVersion != googleAiRequestVersion) {
@@ -805,15 +1034,15 @@ fun VideoPlayerScreen(
                     GoogleMediaEnhancementState.INTERNAL_GPU_WAITING_FOR_FIRST_FRAME
                 }
                 googleAiProgress = 0
-                googleAiMessage = if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
-                    "محرك GPU يعالج إطارات الفيديو فعلياً مع تحسين التفاصيل وتقليل الضوضاء"
+                googleAiMessage = context.getString(if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
+                    R.string.player_google_ai_gpu_active
                 } else {
-                    "تم تجهيز مسار GPU؛ ننتظر أول إطار تتم معالجته قبل تأكيد عمل التحسين"
-                }
+                    R.string.player_google_ai_gpu_waiting
+                })
             } else {
                 internalAiFallback = false
                 googleAiState = GoogleMediaEnhancementState.UNSUPPORTED
-                googleAiMessage = "تعذر تشغيل محرك GPU على مسار الإخراج الحالي؛ لم يتم تغيير سطح الفيديو."
+                googleAiMessage = context.getString(R.string.player_google_ai_gpu_unavailable)
             }
         }
     }
@@ -822,14 +1051,14 @@ fun VideoPlayerScreen(
         if (!internalAiFallback) return@LaunchedEffect
         if (videoEnhancementDiagnostics.totalShaderDraws > 0L) {
             googleAiState = GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE
-            googleAiMessage = "محرك GPU يعالج إطارات الفيديو فعلياً مع تحسين التفاصيل وتقليل الضوضاء"
+            googleAiMessage = context.getString(R.string.player_google_ai_gpu_active)
         } else if (googleAiState == GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE) {
             googleAiState = GoogleMediaEnhancementState.INTERNAL_GPU_WAITING_FOR_FIRST_FRAME
-            googleAiMessage = "ننتظر أول إطار تتم معالجته بعد تغيير مسار الفيديو"
+            googleAiMessage = context.getString(R.string.player_google_ai_gpu_waiting)
         }
     }
 
-    LaunchedEffect(googleAiEnabled, controller, playerView, currentVideoId) {
+    LaunchedEffect(googleAiEnabled, controller, playerView, currentVideoId, videoEnhancementProfile) {
         if (googleAiMediaId != currentVideoId) {
             // PlaybackService clears per-video GPU flags on a queue transition;
             // disable Smart AI as well so enhancement never starts automatically.
@@ -871,12 +1100,12 @@ fun VideoPlayerScreen(
 
         // Wait until the service confirms both OpenGL effects are off before routing
         // decoded frames into the separate Google AI surface chain.
-        if (latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled) {
+        if (latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled || latestVideoVibranceEnabled) {
             // Switch both GPU stages off once, then wait for the authoritative
             // service state before attaching Google's alternative output surface.
             viewModel.setInternalGpuEnhancementEnabled(false)
             snapshotFlow {
-                latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled
+                latestVideoUpscalingEnabled || latestVideoNoiseReductionEnabled || latestVideoVibranceEnabled
             }.first { active -> !active }
         }
 
@@ -908,6 +1137,8 @@ fun VideoPlayerScreen(
                 context = context,
                 player = activePlayer,
                 surfaceView = videoSurface,
+                request = googleRequest,
+                profile = videoEnhancementProfile,
                 listener = object : GoogleMediaEnhancementPlayerBridge.Listener {
                     override fun onStateChanged(
                         state: GoogleMediaEnhancementState,
@@ -915,7 +1146,8 @@ fun VideoPlayerScreen(
                         message: String?
                     ) {
                         if (state == GoogleMediaEnhancementState.UNSUPPORTED ||
-                            state == GoogleMediaEnhancementState.FAILED
+                            state == GoogleMediaEnhancementState.FAILED ||
+                            (state == GoogleMediaEnhancementState.ADAPTIVE_IDLE && googleRequest.vibrance)
                         ) {
                             activateInternalAiFallback()
                         } else {
@@ -995,7 +1227,7 @@ fun VideoPlayerScreen(
         }
         if (showInternalAiBanner) {
             Text(
-                text = "يعمل محرك الذكاء البصري الداخلي عبر GPU (الوضع الذكي)",
+                text = stringResource(R.string.player_google_ai_internal_banner),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 72.dp)
@@ -1013,21 +1245,26 @@ fun VideoPlayerScreen(
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    videoSurfaceView?.addOnLayoutChangeListener { surface, _, _, _, _, _, _, _, _ ->
+                        applyVideoSurfaceTransform(surface, latestVideoZoom, latestVideoPanX, latestVideoPanY)
+                    }
                 }
             },
             update = { view ->
-                view.player = controller
-                view.resizeMode = aspectMode.resizeMode
-                view.scaleX = videoZoom
-                view.scaleY = videoZoom
-                view.translationX = videoPanX
-                view.translationY = videoPanY
-                applySubtitleStyle(view, settings)
-                playerView = view
+                playerViewUpdates.update(
+                    view, controller, aspectMode.resizeMode, settings,
+                    googleSurfaceRouted = googleAiBridge != null && !internalAiFallback
+                )
+                view.videoSurfaceView?.let { surface ->
+                    applyVideoSurfaceTransform(surface, videoZoom, videoPanX, videoPanY)
+                }
+                if (playerView !== view) playerView = view
             },
             onRelease = { view ->
+                view.videoSurfaceView?.let { applyVideoSurfaceTransform(it, 1f, 0f, 0f) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                 googleAiBridge = null
+                playerViewUpdates.clear()
                 view.player = null
                 playerView = null
             }
@@ -1044,7 +1281,9 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = seekDeltaMs != 0L,
+            // Show the badge for the whole swipe; a delta of zero after swiping
+            // back means "cancelled", which used to hide all feedback instantly.
+            visible = seekDeltaMs != 0L || seekGestureActive,
             modifier = Modifier.align(Alignment.Center)
         ) {
             val deltaSec = (seekDeltaMs / 1000L)
@@ -1067,7 +1306,7 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = doubleTapRippleSeconds > 0,
+            visible = doubleTapRippleMs > 0L,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1075,13 +1314,15 @@ fun VideoPlayerScreen(
                 .padding(horizontal = 28.dp)
         ) {
             DoubleTapSeekPulse(
-                secondsDelta = doubleTapRippleSeconds,
+                millisecondsDelta = doubleTapRippleMs,
                 isForward = doubleTapRippleForward
             )
         }
 
         AnimatedVisibility(
-            visible = boostActive,
+            // Stay visible while the speed is pinned after the hold, otherwise the
+            // pill disappeared and the boosted playback had no explanation on screen.
+            visible = boostActive || boostLockedAfterRelease,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1089,7 +1330,16 @@ fun VideoPlayerScreen(
                 .statusBarsPadding()
                 .padding(top = 18.dp)
         ) {
-            SpeedBoostPill(label = boostLabel)
+            SpeedBoostPill(
+                label = if (boostLockedAfterRelease) {
+                    stringResource(
+                        R.string.player_speed_boost_locked,
+                        String.format(java.util.Locale.US, "%.1fx", SPEED_BOOST)
+                    )
+                } else {
+                    boostLabel
+                }
+            )
         }
 
         AnimatedVisibility(
@@ -1193,13 +1443,13 @@ fun VideoPlayerScreen(
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 PlayerTopBar(
                     title = currentVideoTitle,
-                    decoderBadge = if (stats.videoMimeType != null) {
-                        if (DecoderInfo.isHardwareAccelerated(stats.videoMimeType)) {
-                            stringResource(R.string.player_hw)
-                        } else {
-                            stringResource(R.string.player_sw)
-                        }
-                    } else null,
+                    decoderBadge = when (stats.videoDecoderAcceleration) {
+                        DecoderInfo.Acceleration.HARDWARE -> stringResource(R.string.player_hw)
+                        DecoderInfo.Acceleration.SOFTWARE -> stringResource(R.string.player_sw)
+                        DecoderInfo.Acceleration.UNKNOWN -> if (stats.videoMimeType != null) {
+                            stringResource(R.string.player_decoder_unknown)
+                        } else null
+                    },
                     onBack = onBack,
                     onAudioTrack = { showAudioTracks = true },
                     onSubtitles = { showTextTracks = true },
@@ -1261,8 +1511,8 @@ fun VideoPlayerScreen(
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     PlayerMainControls(
                         isPlaying = if (activeDlnaDevice != null) remoteDlnaPlaying else isPlaying,
-                        hasNext = currentIndex < queue.lastIndex,
-                        hasPrevious = currentIndex > 0,
+                        hasNext = canSeekToNextItem,
+                        hasPrevious = canSeekToPreviousItem,
                         onPrevious = {
                             if (activeDlnaDevice != null) {
                                 viewModel.stopDlnaPlayback(resumeLocal = true) {
@@ -1421,6 +1671,7 @@ fun VideoPlayerScreen(
                     stringResource(R.string.player_internal_gpu_active)
                 GoogleMediaEnhancementState.INSTALLING -> stringResource(R.string.player_google_ai_installing)
                 GoogleMediaEnhancementState.CHECKING_DEVICE -> stringResource(R.string.player_google_ai_checking)
+                GoogleMediaEnhancementState.ADAPTIVE_IDLE -> stringResource(R.string.player_google_ai_adaptive_idle)
                 else -> if (videoUpscalingEnabled || videoNoiseReductionEnabled || videoVibranceEnabled) {
                     stringResource(R.string.player_internal_gpu_active)
                 } else {
@@ -1450,15 +1701,29 @@ fun VideoPlayerScreen(
                         googleAiEnabled = false
                         viewModel.setInternalGpuEnhancementEnabled(false)
                     } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
                         viewModel.setInternalGpuEnhancementEnabled(true)
                     }
                 },
                 onToggleSmartAi = { enable ->
+                    if (enable) {
+                        googleRequest = if (videoUpscalingEnabled || videoNoiseReductionEnabled || videoVibranceEnabled) {
+                            com.malekplay.player.effects.VideoEnhancementRequest(
+                                videoUpscalingEnabled, videoNoiseReductionEnabled, videoVibranceEnabled
+                            )
+                        } else com.malekplay.player.effects.VideoEnhancementRequest(
+                            settings.videoEnhancementUpscaling, settings.videoEnhancementDenoise,
+                            settings.videoEnhancementVibrance
+                        )
+                    }
                     googleAiRequestVersion++
                     googleAiEnabled = enable
                 },
                 onToggleUpscaling = { enable ->
                     if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                         googleAiRequestVersion++
                         googleAiEnabled = false
                     }
@@ -1466,18 +1731,29 @@ fun VideoPlayerScreen(
                 },
                 onToggleNoiseReduction = { enable ->
                     if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
                         googleAiRequestVersion++
                         googleAiEnabled = false
                     }
                     viewModel.setVideoNoiseReductionEnabled(enable)
                 },
                 onToggleVibrance = { enable ->
+                    if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
+                    }
                     viewModel.setVideoVibranceEnabled(enable)
                 },
                 onSelectProfile = { profile ->
                     viewModel.setVideoEnhancementProfile(profile)
                 },
                 onApplyCustomTuning = { denoise, detail, contrast, vibrance ->
+                    if (googleAiEnabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
+                        googleAiRequestVersion++
+                        googleAiEnabled = false
+                    }
                     viewModel.setCustomVideoEnhancement(
                         customMode = true,
                         denoiseStrength = denoise,
@@ -1554,6 +1830,7 @@ fun VideoPlayerScreen(
                             GoogleMediaEnhancementState.INTERNAL_GPU_ACTIVE -> R.string.player_internal_gpu_active
                             GoogleMediaEnhancementState.UNSUPPORTED -> R.string.player_google_ai_unsupported
                             GoogleMediaEnhancementState.FAILED -> R.string.player_google_ai_failed
+                            GoogleMediaEnhancementState.ADAPTIVE_IDLE -> R.string.player_google_ai_adaptive_idle
                         }
                         Text(
                             stringResource(
@@ -1581,23 +1858,93 @@ fun VideoPlayerScreen(
                             )
                         }
                         Text(
-                            "تحسين GPU: " +
-                                if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) "مفعّل" else "متوقف"
+                            stringResource(
+                                if (diagnostics.upscalingEnabled || diagnostics.noiseReductionEnabled) R.string.player_diag_gpu_enabled
+                                else R.string.player_diag_gpu_disabled
+                            )
                         )
                         Text(stringResource(if (diagnostics.bridgeAttached) R.string.player_diag_bridge_ready else R.string.player_diag_bridge_missing))
-                        Text(stringResource(if (diagnostics.upscalingSubmitted) R.string.player_diag_lanczos_submitted else R.string.player_diag_lanczos_not_submitted))
+                        Text(
+                            stringResource(
+                                when {
+                                    diagnostics.upscalingSubmitted -> R.string.player_diag_lanczos_submitted
+                                    diagnostics.upscaleSkipReason == "unknown_source_size" ->
+                                        R.string.player_diag_lanczos_skipped_unknown
+                                    // A source at or above the display resolution is the
+                                    // one case where skipping is the correct outcome, not
+                                    // a defect; say so instead of reusing the ambiguous
+                                    // "not requested" wording.
+                                    diagnostics.upscaleSkipReason == "source_already_fills_display" ->
+                                        if (diagnostics.coverage in 0.01f..1.01f) {
+                                            R.string.player_diag_lanczos_skipped_native
+                                        } else {
+                                            R.string.player_diag_lanczos_skipped_fills_display
+                                        }
+                                    else -> R.string.player_diag_lanczos_not_submitted
+                                }
+                            )
+                        )
+                        // The three inputs that decide the boost, shown next to it:
+                        // "0% boost" is otherwise indistinguishable from "the frame
+                        // size was still unknown when the decision ran".
+                        if (diagnostics.sourceWidth > 0 && diagnostics.sourceHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_source_size,
+                                    diagnostics.sourceWidth,
+                                    diagnostics.sourceHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.displayWidth > 0 && diagnostics.displayHeight > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_display_size,
+                                    diagnostics.displayWidth,
+                                    diagnostics.displayHeight
+                                )
+                            )
+                        }
+                        if (diagnostics.coverage > 0f) {
+                            Text(
+                                stringResource(
+                                    R.string.player_diag_coverage,
+                                    String.format(java.util.Locale.US, "%.2f", diagnostics.coverage)
+                                )
+                            )
+                        }
+                        Text(
+                            stringResource(
+                                R.string.player_diag_boost,
+                                (diagnostics.lowResBoost * 100f).roundToInt()
+                            )
+                        )
                         Text(stringResource(R.string.player_diag_denoise_draws, diagnostics.denoiseDraws))
                         Text(stringResource(R.string.player_diag_detail_draws, diagnostics.detailDraws))
                         Text(stringResource(R.string.player_diag_total_draws, diagnostics.totalShaderDraws))
-                        Text("إنشاء برنامج Shader: ${diagnostics.programCreations}")
-                        Text("استدعاءات تهيئة الأبعاد: ${diagnostics.configureCalls}")
-                        Text("دخول drawFrame: ${diagnostics.drawFrameCalls}")
-                        Text("نجاح رسم OpenGL: ${diagnostics.drawFrameSuccesses}")
-                        Text("تأكيد Media3 لوصول أول إطار للمخرج: ${diagnostics.renderedFirstFrames}")
-                        Text("نوع مخرج العرض: ${diagnostics.lastRenderedOutput}")
-                        Text("وقت آخر تأكيد إطار (ms): ${diagnostics.lastRenderedFirstFrameTimeMs}")
-                        Text("آخر أبعاد مهيأة: ${diagnostics.configuredWidth}×${diagnostics.configuredHeight}")
-                        Text("آخر مرحلة في المسار: ${diagnostics.pipelineStage}")
+                        Text(stringResource(R.string.player_diag_shader_programs, diagnostics.programCreations))
+                        Text(stringResource(R.string.player_diag_configure_calls, diagnostics.configureCalls))
+                        Text(stringResource(R.string.player_diag_draw_calls, diagnostics.drawFrameCalls))
+                        Text(stringResource(R.string.player_diag_draw_successes, diagnostics.drawFrameSuccesses))
+                        Text(stringResource(R.string.player_diag_rendered_frames, diagnostics.renderedFirstFrames))
+                        Text(stringResource(R.string.player_diag_output_type, diagnostics.lastRenderedOutput))
+                        // onRenderedFirstFrame reports an uptime millis value, not a
+                        // wall clock, so show it as "since boot" to avoid a nonsense
+                        // timestamp in diagnostics.
+                        Text(
+                            "وقت آخر تأكيد إطار (منذ الإقلاع): " +
+                                if (diagnostics.lastRenderedFirstFrameTimeMs < 0L) "—"
+                                else {
+                                    val seconds = diagnostics.lastRenderedFirstFrameTimeMs / 1000L
+                                    "${seconds / 3600}:${
+                                        ((seconds % 3600) / 60).toString().padStart(2, '0')
+                                    }:${
+                                        (seconds % 60).toString().padStart(2, '0')
+                                    }"
+                                }
+                        )
+                        Text(stringResource(R.string.player_diag_last_dimensions, diagnostics.configuredWidth, diagnostics.configuredHeight))
+                        Text(stringResource(R.string.player_diag_pipeline_stage, diagnostics.pipelineStage))
                         Text(stringResource(R.string.player_diag_renderer_frames, diagnostics.rendererFrames))
                         Text(stringResource(R.string.player_diag_processing_offset, diagnostics.averageProcessingOffsetUs))
                         Text(stringResource(R.string.player_diag_dropped_frames, diagnostics.droppedFrames))
@@ -1624,7 +1971,7 @@ fun VideoPlayerScreen(
 
         if (showSleep) {
             SleepTimerDialog(
-                active = sleepEndsAt > 0L,
+                active = sleepTimer.active,
                 onMinutes = viewModel::setSleepTimer,
                 onEndOfEpisode = viewModel::setSleepTimerEndOfEpisode,
                 onCancel = viewModel::cancelSleepTimer,
@@ -1842,14 +2189,14 @@ fun VideoPlayerScreen(
                 onDismissRequest = { showRemoteOutputDialog = false },
                 title = {
                     Text(
-                        if (dlnaPlayback.isConnected) "الفيديو يُعرض على التلفزيون"
-                        else "الاتصال بالتلفزيون غير مستقر"
+                        if (dlnaPlayback.isConnected) stringResource(R.string.player_remote_connected_title)
+                        else stringResource(R.string.player_remote_unstable_title)
                     )
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = remote?.name ?: "جهاز تلفزيون",
+                            text = remote?.name ?: stringResource(R.string.player_remote_tv),
                             style = MaterialTheme.typography.titleSmall
                         )
                         val isRokuDevice = remote != null &&
@@ -1862,44 +2209,49 @@ fun VideoPlayerScreen(
                         ) {
                             if (isRokuDevice || caps.absoluteVolume != com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
                                 IconButton(onClick = { viewModel.stepDlnaVolume(false) }) {
-                                    Icon(Icons.Filled.VolumeDown, contentDescription = "خفض صوت التلفزيون")
+                                    Icon(Icons.Filled.VolumeDown, contentDescription = stringResource(R.string.player_remote_volume_down))
                                 }
                                 Text(
-                                    text = dlnaPlayback.volumePercent?.let { "الصوت: $it%" } ?: "صوت التلفزيون",
+                                    text = dlnaPlayback.volumePercent?.let { stringResource(R.string.player_remote_volume_percent, it) } ?: stringResource(R.string.player_remote_volume),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 IconButton(onClick = { viewModel.stepDlnaVolume(true) }) {
-                                    Icon(Icons.Filled.VolumeUp, contentDescription = "رفع صوت التلفزيون")
+                                    Icon(Icons.Filled.VolumeUp, contentDescription = stringResource(R.string.player_remote_volume_up))
                                 }
                             }
                             if (caps.explicitMute != com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
                                 IconButton(onClick = { viewModel.toggleDlnaMute() }) {
                                     Icon(
                                         Icons.Filled.VolumeOff,
-                                        contentDescription = "كتم صوت التلفزيون",
+                                        contentDescription = stringResource(R.string.player_remote_mute),
                                         tint = if (dlnaPlayback.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
                         }
+                        val seekUnsupportedNote = stringResource(R.string.player_remote_seek_unsupported)
+                        val seekUnknownNote = stringResource(R.string.player_remote_seek_unknown)
+                        val muteUnsupportedNote = stringResource(R.string.player_remote_mute_unsupported)
+                        val muteUnknownNote = stringResource(R.string.player_remote_mute_unknown)
+                        val volumeUnsupportedNote = stringResource(R.string.player_remote_volume_unsupported)
                         val capNotes = buildList {
                             when (caps.seek) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add("الانتقال الزمني غير مدعوم")
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add("الانتقال الزمني غير مؤكد")
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(seekUnsupportedNote)
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(seekUnknownNote)
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             when (caps.explicitMute) {
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add("الكتم الصريح غير مدعوم")
-                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add("الكتم غير مؤكد")
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED -> add(muteUnsupportedNote)
+                                com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNKNOWN -> add(muteUnknownNote)
                                 com.malekplay.network.DlnaRendererClient.CapabilitySupport.SUPPORTED -> Unit
                             }
                             if (!isRokuDevice && caps.absoluteVolume == com.malekplay.network.DlnaRendererClient.CapabilitySupport.UNSUPPORTED) {
-                                add("التحكم بالصوت غير مدعوم عبر DLNA")
+                                add(volumeUnsupportedNote)
                             }
                         }
                         if (capNotes.isNotEmpty()) {
                             Text(
-                                text = "قدرات هذا الجهاز: ${capNotes.joinToString(" • ")}.",
+                                text = stringResource(R.string.player_remote_capabilities, capNotes.joinToString(" • ")),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1911,7 +2263,7 @@ fun VideoPlayerScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("تغيير التلفزيون أو البث للكمبيوتر")
+                            Text(stringResource(R.string.player_remote_change_output))
                         }
                     }
                 },
@@ -1921,10 +2273,10 @@ fun VideoPlayerScreen(
                             showRemoteOutputDialog = false
                             if (remote != null) viewModel.stopDlnaPlayback(resumeLocal = true)
                         }
-                    ) { Text("إيقاف الإرسال والعودة للهاتف") }
+                    ) { Text(stringResource(R.string.player_remote_stop_cast)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showRemoteOutputDialog = false }) { Text("متابعة على التلفزيون") }
+                    TextButton(onClick = { showRemoteOutputDialog = false }) { Text(stringResource(R.string.player_remote_continue_tv)) }
                 }
             )
         }
@@ -1946,28 +2298,17 @@ fun VideoPlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (boostActive) viewModel.setSpeed(settings.defaultSpeed)
+            // Never leave the player (or the next video) running at the gesture
+            // boost or at a pinned speed the user forgot about.
+            if (boostActive || boostLockedAfterRelease) viewModel.setSpeed(speedBeforeBoost)
         }
     }
-}
 
-/** Pushes the saved subtitle look onto the platform SubtitleView. */
-@UnstableApi
-private fun applySubtitleStyle(view: PlayerView, settings: com.malekplay.domain.model.PlayerSettings) {
-    val subtitles = view.subtitleView ?: return
-    subtitles.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleSizeSp.toFloat())
-    subtitles.setBottomPaddingFraction(settings.subtitleBottomPadding / 100f)
-    subtitles.setStyle(
-        CaptionStyleCompat(
-            settings.subtitleColorInt,
-            if (settings.subtitleBackground) AndroidColor.BLACK else AndroidColor.TRANSPARENT,
-            AndroidColor.TRANSPARENT,
-            if (settings.subtitleBackground) CaptionStyleCompat.EDGE_TYPE_OUTLINE
-            else CaptionStyleCompat.EDGE_TYPE_NONE,
-            AndroidColor.BLACK,
-            if (settings.subtitleBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        )
-    )
+    // A pinned speed belongs to the current item: a queue transition clears it
+    // exactly like the enhancement flags, so the next episode starts normally.
+    LaunchedEffect(currentVideoId) {
+        boostLockedAfterRelease = false
+    }
 }
 
 // ------------------------------------------------------------------- sheets
@@ -2090,49 +2431,77 @@ private fun QueueSheet(
 // ------------------------------------------------------------------ gesture
 
 /**
- * One pointer loop that serves taps, double taps, long press and drags.
+ * One pointer loop that serves taps, double taps, long press, drags and pinches.
  *
  * A single loop is used instead of stacked `detectTapGestures`/`detectDragGestures`
  * so the two never fight over the same down event.
+ *
+ * Timing notes (each one fixed a real mis-behaviour):
+ * - the double-tap window is measured from the first tap's *release*, and the
+ *   second tap must land near the first, otherwise two unrelated taps were read
+ *   as a double tap and seeked instead of toggling the chrome;
+ * - the second down is consumed immediately so it cannot also be treated as a
+ *   fresh press by the controls underneath;
+ * - leaving the window cancels the long-press job and emits "hold end", so a
+ *   boosted speed can never get stuck after a gesture the loop did not finish.
  */
 private suspend fun PointerInputScope.detectPlayerGestures(
     onTap: () -> Unit,
     onDoubleTap: (Float) -> Unit,
     onLongPressStart: () -> Unit,
-    onLongPressEnd: () -> Unit,
+    onLongPressEnd: (cancelled: Boolean) -> Unit,
     onPinch: (Float, Float, Float) -> Unit,
     onPinchEnd: () -> Unit,
-    onDragStart: () -> Unit,
+    onDragStart: (DragAxis, Float) -> Unit,
     onDrag: (DragAxis, Float, Float, Float) -> Unit,
-    onDragEnd: () -> Unit
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
 ) = coroutineScope {
-    var lastTapMs = 0L
+    var lastTapReleaseMs = 0L
+    var lastTapPosition: Offset? = null
     var tapJob: Job? = null
+    val doubleTapSlopPx = PlayerGesturePolicy.DOUBLE_TAP_SLOP_DP * density
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         down.consume()
 
-        var longPressed = false
         var longPressTriggered = false
+        var released = false
+        val pressRelease = GesturePressRelease(onLongPressEnd)
         var dragging = false
         var lockedAxis: DragAxis? = null
         var pinching = false
         var previousPinchDistance = 0f
-        var previousCentroid: androidx.compose.ui.geometry.Offset? = null
+        var previousCentroid: Offset? = null
         val origin = down.position
         var previous = down.position
+        val width = size.width.toFloat().coerceAtLeast(1f)
+        val height = size.height.toFloat().coerceAtLeast(1f)
+
+        // A press close in time and space to the previous tap is the second half
+        // of a double tap; swallow it before it reaches the chrome below.
+        val isSecondTap = tapJob != null &&
+            abs(down.position.x - (lastTapPosition?.x ?: Float.MAX_VALUE)) <= doubleTapSlopPx &&
+            abs(down.position.y - (lastTapPosition?.y ?: Float.MAX_VALUE)) <= doubleTapSlopPx
+        if (isSecondTap) {
+            tapJob?.cancel()
+            tapJob = null
+        }
 
         val longPressJob = launch {
-            delay(LONG_PRESS_MS)
-            longPressed = true
+            delay(PlayerGesturePolicy.LONG_PRESS_MS)
             longPressTriggered = true
             // A long press is its own gesture; it must never be reclassified
             // as a tap or as the second half of a double tap on release.
-            lastTapMs = 0L
-            onLongPressStart()
+            lastTapReleaseMs = 0L
+            lastTapPosition = null
+            tapJob?.cancel()
+            tapJob = null
+            pressRelease.begin(onLongPressStart)
         }
 
+        try {
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -2141,19 +2510,18 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 pinching = true
                 dragging = false
                 lockedAxis = null
-                lastTapMs = 0L
+                lastTapReleaseMs = 0L
+                lastTapPosition = null
                 tapJob?.cancel()
+                tapJob = null
                 longPressJob.cancel()
-                if (longPressed) {
-                    longPressed = false
-                    onLongPressEnd()
-                }
+                pressRelease.finish(cancelled = true)
                 val first = pressedPointers[0].position
                 val second = pressedPointers[1].position
                 val deltaX = first.x - second.x
                 val deltaY = first.y - second.y
                 val distance = sqrt(deltaX * deltaX + deltaY * deltaY)
-                val centroid = androidx.compose.ui.geometry.Offset(
+                val centroid = Offset(
                     (first.x + second.x) * 0.5f,
                     (first.y + second.y) * 0.5f
                 )
@@ -2170,10 +2538,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             }
             if (pinching) {
                 event.changes.forEach { it.consume() }
-                if (!change.pressed) break
+                if (!change.pressed) { released = true; break }
                 continue
             }
-            if (!change.pressed) break
+            if (!change.pressed) { released = true; break }
 
             val dxTotal = change.position.x - origin.x
             val dyTotal = change.position.y - origin.y
@@ -2182,20 +2550,16 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             ) {
                 dragging = true
                 lockedAxis = if (abs(dxTotal) >= abs(dyTotal)) DragAxis.HORIZONTAL else DragAxis.VERTICAL
-                lastTapMs = 0L
+                lastTapReleaseMs = 0L
+                lastTapPosition = null
                 longPressJob.cancel()
-                if (longPressed) {
-                    longPressed = false
-                    onLongPressEnd()
-                }
+                pressRelease.finish(cancelled = true)
                 // Keep the original touch origin for left/right zone detection and
                 // include the movement that crossed touch slop in the first update.
                 previous = down.position
-                onDragStart()
+                onDragStart(lockedAxis ?: DragAxis.VERTICAL, origin.x / width)
             }
             if (dragging) {
-                val width = size.width.toFloat().coerceAtLeast(1f)
-                val height = size.height.toFloat().coerceAtLeast(1f)
                 val dx = change.position.x - previous.x
                 val dy = change.position.y - previous.y
                 previous = change.position
@@ -2206,30 +2570,43 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         }
 
         longPressJob.cancel()
-        if (longPressed) {
-            longPressed = false
-            onLongPressEnd()
-        }
+        pressRelease.finish(cancelled = !released)
+        if (!released) return@awaitEachGesture
 
         when {
             pinching -> onPinchEnd()
             dragging -> onDragEnd()
             longPressTriggered -> Unit
             else -> {
-                val now = System.currentTimeMillis()
-                if (now - lastTapMs < DOUBLE_TAP_TIMEOUT_MS) {
-                    tapJob?.cancel()
-                    tapJob = null
-                    lastTapMs = 0L
-                    onDoubleTap(down.position.x / size.width.toFloat().coerceAtLeast(1f))
+                val now = android.os.SystemClock.uptimeMillis()
+                if (isSecondTap &&
+                    now - lastTapReleaseMs < PlayerGesturePolicy.DOUBLE_TAP_TIMEOUT_MS
+                ) {
+                    lastTapReleaseMs = 0L
+                    lastTapPosition = null
+                    onDoubleTap(down.position.x / width)
                 } else {
-                    lastTapMs = now
+                    // Measure the window from this tap's release, not from its press.
+                    lastTapReleaseMs = now
+                    lastTapPosition = down.position
                     tapJob?.cancel()
                     tapJob = launch {
-                        delay(DOUBLE_TAP_TIMEOUT_MS)
-                        onTap()
+                        delay(PlayerGesturePolicy.DOUBLE_TAP_TIMEOUT_MS)
+                        if (lastTapReleaseMs != 0L) {
+                            lastTapReleaseMs = 0L
+                            lastTapPosition = null
+                            onTap()
+                        }
                     }
                 }
+            }
+        }
+        } finally {
+            longPressJob.cancel()
+            pressRelease.finish(cancelled = true)
+            if (!released) {
+                if (dragging) onDragCancel()
+                if (pinching) onPinchEnd()
             }
         }
     }
@@ -2241,72 +2618,53 @@ private suspend fun PointerInputScope.detectPlayerGestures(
  * Grabs the current frame and stores it in Pictures/MalekPlayer.
  *
  * SurfaceView content is not part of the view hierarchy, so PixelCopy is used
- * on API 26+; a plain draw is the fallback and works for TextureView surfaces.
+ * on API 24+. API 23 can capture TextureView; a SurfaceView fails truthfully.
  */
 @UnstableApi
 private suspend fun captureAndSave(
     context: Context,
     playerView: PlayerView,
     title: String
-): Boolean = withContext(Dispatchers.IO) {
-    val target = runCatching { playerView.videoSurfaceView }.getOrNull() ?: playerView
+): Boolean = withContext(Dispatchers.Main.immediate) {
+    val target = playerView.videoSurfaceView ?: return@withContext false
     val width = target.width
     val height = target.height
     if (width <= 0 || height <= 0) return@withContext false
 
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val copied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target is SurfaceView) {
-        suspendCancellableCoroutine { continuation ->
-            try {
-                PixelCopy.request(
-                    target,
-                    bitmap,
-                    { result -> continuation.resume(result == PixelCopy.SUCCESS) },
-                    Handler(Looper.getMainLooper())
-                )
-            } catch (t: Throwable) {
-                continuation.resume(false)
-            }
-        }
-    } else {
-        runCatching {
-            target.draw(Canvas(bitmap))
-            true
-        }.getOrDefault(false)
-    }
-    if (!copied) return@withContext false
-
-    val safeTitle = title.replace(Regex("[^A-Za-z0-9\\-_ ]"), "").take(48).ifBlank { "frame" }
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "$safeTitle-${System.currentTimeMillis()}.png")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MalekPlayer")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
-    }
-    val uri = runCatching {
-        context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+    // Drawing a SurfaceView into Canvas cannot capture its video pixels.
+    if (target !is TextureView &&
+        (target !is SurfaceView || Build.VERSION.SDK_INT < Build.VERSION_CODES.N)
+    ) return@withContext false
+    val bitmap = runCatching {
+        if (target is TextureView) target.bitmap
+        else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     }.getOrNull() ?: return@withContext false
-
-    val written = runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { stream ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        } == true
-    }.getOrDefault(false)
-    if (!written) {
-        // Remove the unpublished row so a failed screenshot never leaves a
-        // permanently pending item in the user's Pictures collection.
-        runCatching { context.contentResolver.delete(uri, null, null) }
-        return@withContext false
+    try {
+        val copied = if (target is SurfaceView && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // PixelCopy cannot be cancelled. Wait for its callback before recycling its destination.
+            kotlin.coroutines.suspendCoroutine { continuation ->
+                try {
+                    PixelCopy.request(
+                        target, bitmap,
+                        { result -> continuation.resume(result == PixelCopy.SUCCESS) },
+                        Handler(Looper.getMainLooper())
+                    )
+                } catch (_: Exception) {
+                    continuation.resume(false)
+                }
+            }
+        } else true
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!copied) return@withContext false
+        withContext(Dispatchers.IO) save@{
+            val safeTitle = screenshotSafeTitle(title)
+            storeScreenshot(context.contentResolver, bitmap, safeTitle)
+        }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    } finally {
+        bitmap.recycle()
     }
-
-    values.clear()
-    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-    val published = runCatching {
-        context.contentResolver.update(uri, values, null, null) > 0
-    }.getOrDefault(false)
-    if (!published) {
-        runCatching { context.contentResolver.delete(uri, null, null) }
-        return@withContext false
-    }
-    true
 }

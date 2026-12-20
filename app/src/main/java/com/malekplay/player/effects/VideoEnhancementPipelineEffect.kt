@@ -26,6 +26,26 @@ data class VideoEnhancementPipelineConfig(
     val contrastBoost: Float = 0f,
     val clarityStrength: Float = 0f,
     val vibranceStrength: Float = 0f,
+    /**
+     * 0..1 signal describing how much the source is magnified on this display.
+     * Low-resolution compressed footage needs a stronger, wider unsharp stage to
+     * become visibly better; high-resolution sources keep the conservative path.
+     */
+    val resolutionBoost: Float = 0f,
+    /** Metadata-based compression estimate; unknown sources use a conservative baseline. */
+    val compressionPressure: Float = 0.35f,
+    /**
+     * How many texels of this stage's input cover one source pixel.
+     *
+     * The detail stage runs *after* Lanczos upscaling, so its input texture is
+     * already display-sized: one texel is a fraction of a source pixel. A fixed
+     * 1-5 texel mask therefore measured interpolation ripple instead of picture
+     * detail, and the macro term multiplied by the resolution boost still moved
+     * a sub-pixel-scale signal. Scaling the radius by this factor keeps the
+     * recovered band at the source-pixel scale, which is what a viewer actually
+     * perceives as recovered texture after an 8x stretch.
+     */
+    val sourceTexelScale: Float = 1f,
     val bypassed: Boolean = false
 ) {
     // Toggle flags are authoritative: stale preset strengths must never keep
@@ -41,12 +61,25 @@ class VideoEnhancementPipelineEffect(
     private val config = AtomicReference(initialConfig)
 
     fun update(next: VideoEnhancementPipelineConfig) {
+        // The safety ceilings open with the magnification instead of being a
+        // single constant. A heavily magnified 144p frame needs gain that the
+        // native-resolution ceiling would clamp away, while footage that already
+        // matches the display keeps exactly the old, conservative limits.
+        fun Float.bounded(maximum: Float): Float = if (isFinite()) coerceIn(0f, maximum) else 0f
+        val boost = next.resolutionBoost.bounded(1f)
         config.set(next.copy(
-            denoiseStrength = next.denoiseStrength.coerceIn(0f, 0.60f),
-            detailStrength = next.detailStrength.coerceIn(0f, 1.20f),
-            contrastBoost = next.contrastBoost.coerceIn(0f, 0.22f),
-            clarityStrength = next.clarityStrength.coerceIn(0f, 0.30f),
-            vibranceStrength = next.vibranceStrength.coerceIn(0f, 0.35f)
+            denoiseStrength = next.denoiseStrength.bounded(0.60f),
+            // Wide enough to honour the boost-scaled ULTRA preset (detail 1.53,
+            // clarity 0.47) instead of silently clipping it back to the
+            // native-resolution ceiling, which is what reintroduced the
+            // "strength set but nothing visible" behaviour.
+            detailStrength = next.detailStrength.bounded(1.20f + 0.40f * boost),
+            contrastBoost = next.contrastBoost.bounded(0.22f + 0.08f * boost),
+            clarityStrength = next.clarityStrength.bounded(0.30f + 0.20f * boost),
+            vibranceStrength = next.vibranceStrength.bounded(0.35f),
+            compressionPressure = next.compressionPressure.bounded(1f),
+            sourceTexelScale = next.sourceTexelScale.takeIf { it.isFinite() }?.coerceIn(1f, 16f) ?: 1f,
+            resolutionBoost = boost
         ))
     }
 
@@ -69,6 +102,7 @@ private class VideoEnhancementPipelineProgram(
     private val program = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
     private var inputWidth = 1
     private var inputHeight = 1
+    private val texelSize = FloatArray(2)
 
     init {
         try {
@@ -105,13 +139,16 @@ private class VideoEnhancementPipelineProgram(
         val runDenoise = !settings.bypassed && (settings.denoiseEnabled || standaloneAiOnly)
         val runDetail = !settings.bypassed && (settings.detailEnabled || standaloneAiOnly)
         val vibrance = if (settings.bypassed) 0f else settings.vibranceStrength
+        // How many texels of *this* stage's input cover one source pixel. 1.0
+        // keeps native-resolution behaviour; the value grows when the detail
+        // stage receives a frame that Lanczos already upscaled.
+        val texelScale = settings.sourceTexelScale.coerceIn(1f, 16f)
         try {
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            program.setFloatsUniform(
-                "uTexelSize",
-                floatArrayOf(1f / inputWidth, 1f / inputHeight)
-            )
+            texelSize[0] = 1f / inputWidth
+            texelSize[1] = 1f / inputHeight
+            program.setFloatsUniform("uTexelSize", texelSize)
             program.setFloatUniform("uDenoiseEnabled", if (runDenoise) 1f else 0f)
             program.setFloatUniform("uDetailEnabled", if (runDetail) 1f else 0f)
             program.setFloatUniform("uDenoiseStrength", if (settings.bypassed) 0f else settings.denoiseStrength)
@@ -120,6 +157,29 @@ private class VideoEnhancementPipelineProgram(
             program.setFloatUniform("uClarityStrength", if (settings.bypassed) 0f else settings.clarityStrength)
             program.setFloatUniform("uVibranceStrength", vibrance)
             program.setFloatUniform("uAiBoost", if (!settings.bypassed && settings.aiBoostEnabled) 1f else 0f)
+            program.setFloatUniform("uLowResBoost", if (settings.bypassed) 0f else settings.resolutionBoost)
+            program.setFloatUniform("uCompressionPressure", settings.compressionPressure)
+            // Only the detail pass pays for the extra wide-radius taps, and only
+            // when the frame is magnified or was resampled before this stage
+            // (with boost 0 the macro term is multiplied by zero anyway).
+            program.setFloatUniform(
+                "uWideDetail",
+                if (runDetail && (settings.resolutionBoost > 0.01f || texelScale > 1.5f)) 1f else 0f
+            )
+            // 1.6 texels for native-sized footage, widening both with the
+            // magnification and with the resampling the frame already went
+            // through, so the macro band always lands on source-pixel scale
+            // instead of inside a single interpolated source pixel. Capped so
+            // the extra taps stay cheap.
+            program.setFloatUniform(
+                "uWideRadius",
+                if (runDetail) {
+                    ((1.6f + 2.4f * settings.resolutionBoost) * texelScale)
+                        .coerceIn(1.6f, 14f)
+                } else {
+                    1.6f
+                }
+            )
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()
@@ -176,6 +236,13 @@ private class VideoEnhancementPipelineProgram(
             uniform float uClarityStrength;
             uniform float uVibranceStrength;
             uniform float uAiBoost;
+            uniform float uLowResBoost;
+            uniform float uCompressionPressure;
+            uniform float uWideDetail;
+            // Radius of the macro-detail kernel in source texels. A fixed 1-texel
+            // mask is physically invisible once the display stretches a 144p frame
+            // eight times, so the radius grows with the magnification.
+            uniform float uWideRadius;
             varying vec2 vTexSamplingCoord;
 
             float luma(vec3 c) {
@@ -198,12 +265,27 @@ private class VideoEnhancementPipelineProgram(
                 return exp(-(yDelta * 0.72 + colorDelta * 0.28) * rangeScale);
             }
 
+            vec3 applyVibrance(vec3 base) {
+                if (uVibranceStrength <= 0.001) return base;
+                float maxC = max(base.r, max(base.g, base.b));
+                float minC = min(base.r, min(base.g, base.b));
+                float baseY = max(luma(base), 0.0);
+                float sat = (maxC - minC) / max(maxC, 0.0001);
+                float skinMask = smoothstep(0.025, 0.16, base.r - base.g) *
+                    smoothstep(0.008, 0.11, base.g - base.b) *
+                    (1.0 - smoothstep(0.20, 0.48, (maxC - minC) / (1.0 + baseY)));
+                float boost = uVibranceStrength * (1.0 - sat) *
+                    smoothstep(0.02, 0.15, sat) * (1.0 - clamp(skinMask * 0.75, 0.0, 0.75));
+                return max(mix(vec3(baseY), base, 1.0 + boost), vec3(0.0));
+            }
+
             void main() {
                 vec4 center = texture2D(uTexSampler, vTexSamplingCoord);
 
-                // One texture fetch only while all user-controlled stages are off.
-                if (uDenoiseEnabled < 0.5 && uDetailEnabled < 0.5 && uVibranceStrength <= 0.001) {
-                    gl_FragColor = center;
+                // Colour-only processing needs one fetch, rather than the nine
+                // required by spatial filtering. This branch is uniform per draw.
+                if (uDenoiseEnabled < 0.5 && uDetailEnabled < 0.5) {
+                    gl_FragColor = vec4(applyVibrance(center.rgb), center.a);
                     return;
                 }
 
@@ -222,8 +304,9 @@ private class VideoEnhancementPipelineProgram(
                 vec3 base = source;
 
                 if (uDenoiseEnabled > 0.5) {
-                    float rangeScale = mix(12.0, 26.0,
-                        clamp(uDenoiseStrength + uAiBoost * 0.12, 0.0, 1.0));
+                    float compression = clamp(uCompressionPressure, 0.0, 1.0);
+                    float rangeScale = mix(26.0, 14.0,
+                        clamp(uDenoiseStrength * 0.8 + compression * 0.25, 0.0, 1.0));
                     float wn = bilateralWeight(n, source, rangeScale);
                     float ws = bilateralWeight(s, source, rangeScale);
                     float we = bilateralWeight(e, source, rangeScale);
@@ -244,10 +327,17 @@ private class VideoEnhancementPipelineProgram(
                     float gx = abs(perceptualLuma(luma(e)) - perceptualLuma(luma(w)));
                     float gy = abs(perceptualLuma(luma(n)) - perceptualLuma(luma(s)));
                     float flatArea = 1.0 - smoothstep(0.012, 0.085, max(gx, gy));
+                    // Thin text and diagonals can have a small opposite-neighbor
+                    // gradient. Also test center-to-neighbor contrast before smoothing.
+                    float sourceY = perceptualLuma(luma(source));
+                    float neighborContrast = max(max(
+                        abs(sourceY - perceptualLuma(luma(n))), abs(sourceY - perceptualLuma(luma(s)))),
+                        max(abs(sourceY - perceptualLuma(luma(e))), abs(sourceY - perceptualLuma(luma(w)))));
+                    flatArea *= 1.0 - smoothstep(0.025, 0.10, neighborContrast);
                     float directionalBlock = smoothstep(0.006, 0.040, abs(gx - gy)) * flatArea;
                     vec3 crossAverage = (n + s + e + w) * 0.25;
                     bilateral = mix(bilateral, (bilateral + crossAverage) * 0.5,
-                        directionalBlock * clamp(uDenoiseStrength * 0.22, 0.0, 0.12));
+                        directionalBlock * compression * clamp(uDenoiseStrength * 0.30, 0.0, 0.15));
 
                     // Chroma-only flat-region smoothing to clean 4:2:0 color noise
                     // while preserving full luma sharpness.
@@ -255,17 +345,46 @@ private class VideoEnhancementPipelineProgram(
                     float avgY = luma(crossAverage);
                     vec3 chromaSmooth = crossAverage + vec3(bilY - avgY);
                     bilateral = mix(bilateral, chromaSmooth,
-                        flatArea * clamp(uDenoiseStrength * 0.28, 0.0, 0.15));
+                        flatArea * compression * clamp(uDenoiseStrength * 0.35, 0.0, 0.18));
 
                     float relativeDenoiseDelta = length(source - bilateral) /
                         (1.0 + max(luma(source), 0.0));
                     float edgeProtection = smoothstep(0.018, 0.12, relativeDenoiseDelta);
-                    float amount = clamp(uDenoiseStrength + uAiBoost * 0.10, 0.0, 0.58);
-                    base = mix(source, bilateral, amount * (1.0 - edgeProtection * 0.58));
+                    float amount = clamp(uDenoiseStrength * (1.0 + uAiBoost * 0.18), 0.0, 0.58);
+                    float skinLike = smoothstep(0.025, 0.16, source.r - source.g) *
+                        smoothstep(0.008, 0.11, source.g - source.b);
+                    // Magnified sources lose perceived sharpness when the flat-region
+                    // filter eats micro-texture. Pull back the blend so the detail
+                    // stage does not have to re-invent detail the denoiser erased.
+                    float textureGuard = 1.0 - uLowResBoost * 0.30;
+                    base = mix(source, bilateral, amount * textureGuard *
+                        (1.0 - edgeProtection * 0.58) * (1.0 - skinLike * 0.25));
                 }
 
+                // Accumulate the detail delta and apply the anti-ringing envelope
+                // once, after both the narrow and macro terms are known. GLSL ES
+                // 1.0 has no early return inside a branch, so the wide taps stay
+                // in the same block as their consumer.
+                vec3 detailDelta = vec3(0.0);
                 if (uDetailEnabled > 0.5) {
                     vec3 localAverage = (n + s + e + w) * 0.18 + (ne + nw + se + sw) * 0.07;
+                    // A second, wider high-pass recovers macro texture (fabric, skin
+                    // pores, foliage) that a single 1-texel mask cannot express.
+                    // The branch is driven by a uniform, so the extra taps cost
+                    // nothing whenever the detail stage is idle.
+                    vec3 wideAverage = localAverage;
+                    if (uWideDetail > 0.5) {
+                        // Radius scales with the magnification so the recovered
+                        // structure sits at a spatial frequency the viewer can
+                        // actually see after the display stretch.
+                        float r = uWideRadius;
+                        vec3 n2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, r * d.y)).rgb;
+                        vec3 s2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, r * d.y)).rgb;
+                        vec3 e2 = texture2D(uTexSampler, vTexSamplingCoord + vec2(r * d.x, 0.0)).rgb;
+                        vec3 w2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(r * d.x, 0.0)).rgb;
+                        wideAverage = (localAverage * 0.62 +
+                            (n2 + s2 + e2 + w2) * 0.095);
+                    }
                     float y = max(luma(base), 0.0);
                     float localY = max(luma(localAverage), 0.0);
                     float perceptualY = perceptualLuma(y);
@@ -288,7 +407,15 @@ private class VideoEnhancementPipelineProgram(
 
                     vec3 detail = base - localAverage;
                     float relativeEdge = length(detail) / (1.0 + y);
-                    float edgeGate = smoothstep(0.0025, 0.038, relativeEdge);
+                    // The gate lower bound shrinks as the magnification grows.
+                    // Lanczos upscaling turns a 144p block edge into a soft,
+                    // multi-pixel ramp, so its normalised gradient is far below
+                    // the 0.0025 floor that suits native-resolution footage and
+                    // the detail stage was contributing almost nothing exactly
+                    // where it was needed most. The upper bound still tapers the
+                    // gain on strong edges, so the halo behaviour is unchanged.
+                    float edgeGateFloor = 0.0025 * (1.0 - 0.55 * uLowResBoost);
+                    float edgeGate = smoothstep(edgeGateFloor, 0.038, relativeEdge);
                     float ai = uAiBoost;
 
                     // CAS-style adaptive gain rises on low-contrast texture but
@@ -297,7 +424,7 @@ private class VideoEnhancementPipelineProgram(
                         abs(perceptualY - perceptualLocalY),
                         0.001
                     );
-                    float adaptiveGain = 1.0 + 0.32 *
+                    float adaptiveGain = 1.0 + (0.32 + 0.22 * uLowResBoost) *
                         (1.0 - smoothstep(0.025, 0.22, localRange));
                     float edgeCeiling = 1.0 - 0.38 *
                         smoothstep(0.12, 0.42, localRange);
@@ -313,10 +440,24 @@ private class VideoEnhancementPipelineProgram(
                     float clarity = uClarityStrength * (1.0 + ai * 0.24) *
                         (1.0 - skinProtection * 0.55);
                     float shadowRecovery = shadowMask * deepBlackGuard * 0.008 *
-                        max(1.0, min(y, 3.0)) * (1.0 + ai * 0.25);
+                        max(1.0, min(y, 3.0)) * (1.0 + ai * 0.25) *
+                        clamp(uDetailStrength + uClarityStrength, 0.0, 1.0);
                     vec3 recovered = base * contrastFactor + vec3(shadowRecovery);
                     vec3 sharpened = recovered +
                         detail * (sharpness + clarity) * edgeGate;
+                    // Macro-contrast term: visible on low-bitrate enlargements
+                    // without touching already-sharp native-resolution footage.
+                    vec3 macroDetail = base - wideAverage;
+                    float macroRelative = length(macroDetail) / (1.0 + y);
+                    float macroGateFloor = 0.0015 * (1.0 - 0.55 * uLowResBoost);
+                    float macroGate = smoothstep(macroGateFloor, 0.030, macroRelative);
+                    // Low-resolution sources need more macro contrast: the text
+                    // detail a 144p-360p clip lost lives at this scale, not at the
+                    // single-texel scale the narrow mask works on.
+                    float macroGain = 1.0 + 0.45 * uLowResBoost;
+                    sharpened += macroDetail * uLowResBoost * macroGain *
+                        (uClarityStrength * 0.85 + uDetailStrength * 0.22) *
+                        macroGate * (1.0 - skinProtection * 0.6);
 
                     // Anti-ringing envelope across the full 8-neighbor footprint.
                     vec3 axialMin = min(min(n, s), min(e, w));
@@ -329,26 +470,29 @@ private class VideoEnhancementPipelineProgram(
                         neighborhoodMax - neighborhoodMin,
                         max(abs(base) * 0.008, vec3(0.0005))
                     );
-                    vec3 safeLow = neighborhoodMin - neighborhoodRange * 0.045;
-                    vec3 safeHigh = neighborhoodMax + neighborhoodRange * 0.045;
+                    // Keep the strict 4.5% envelope on strong edges (where
+                    // extra gain creates halos), but relax it for low-contrast
+                    // texture in magnified low-resolution footage. The previous
+                    // fixed 4.5% margin clipped almost the entire recovered signal
+                    // on subtle fabric/skin/foliage detail, making the enabled
+                    // enhancement look unchanged even though the shader ran.
+                    float lowContrastTexture = 1.0 - smoothstep(0.025, 0.22, localRange);
+                    float envelopeMargin = 0.045 +
+                        0.075 * uLowResBoost * lowContrastTexture;
+                    vec3 safeLow = neighborhoodMin - neighborhoodRange * envelopeMargin;
+                    vec3 safeHigh = neighborhoodMax + neighborhoodRange * envelopeMargin;
                     vec3 bounded = clamp(sharpened, safeLow, safeHigh);
-                    vec3 haloLimit = max(abs(base) * 0.105, vec3(0.004));
-                    vec3 delta = clamp(bounded - base, -haloLimit, haloLimit);
-                    base = max(base + delta, vec3(0.0));
+                    vec3 haloLimit = max(
+                        abs(base) * (0.105 + 0.075 * uLowResBoost),
+                        vec3(0.004)
+                    );
+                    detailDelta = clamp(bounded - base, -haloLimit, haloLimit);
+                    // Outside the detail stage base is left untouched so HDR
+                    // headroom in the denoise-only path is unchanged.
+                    base = max(base + detailDelta, vec3(0.0));
                 }
 
-                if (uVibranceStrength > 0.001) {
-                    float maxC = max(base.r, max(base.g, base.b));
-                    float minC = min(base.r, min(base.g, base.b));
-                    float baseY = max(luma(base), 0.0);
-                    float sat = (maxC - minC) / max(maxC, 0.0001);
-                    float skinMask = smoothstep(0.025, 0.16, base.r - base.g) *
-                        smoothstep(0.008, 0.11, base.g - base.b) *
-                        (1.0 - smoothstep(0.20, 0.48, (maxC - minC) / (1.0 + baseY)));
-                    float vibranceBoost = uVibranceStrength * (1.0 - sat) *
-                        smoothstep(0.02, 0.15, sat) * (1.0 - clamp(skinMask * 0.75, 0.0, 0.75));
-                    base = max(mix(vec3(baseY), base, 1.0 + vibranceBoost), vec3(0.0));
-                }
+                base = applyVibrance(base);
 
                 // Do not upper-clamp RGB: HDR highlights and wide-gamut headroom
                 // must survive the enhancement pass unchanged when not sharpened.

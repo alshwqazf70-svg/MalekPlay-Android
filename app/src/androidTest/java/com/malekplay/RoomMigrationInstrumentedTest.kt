@@ -24,6 +24,24 @@ class RoomMigrationInstrumentedTest {
         FrameworkSQLiteOpenHelperFactory()
     )
 
+    @Test fun exportedVersionsTwoAndThreeMigrateToTheGeneratedVersionFourSchema() {
+        for (version in listOf(2, 3)) {
+            val name = "migration-$version-to-4.db"
+            migrationHelper.createDatabase(name, version).apply {
+                execSQL("INSERT INTO playlists (playlistId, name, createdAtMs, sortOrder) VALUES ('kept', 'Saved', 100, 0)")
+                execSQL("INSERT INTO playlist_items (playlistId, mediaId, position, addedAtMs) VALUES ('kept', 'media', 0, 200)")
+                close()
+            }
+            migrationHelper.runMigrationsAndValidate(name, 4, true,
+                MalekPlayDatabase.MIGRATION_2_3, MalekPlayDatabase.MIGRATION_3_4).use { db ->
+                db.query("SELECT COUNT(*) FROM playlist_items WHERE playlistId = 'kept'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(1, it.getInt(0))
+                }
+            }
+        }
+    }
+
     @Test
     fun versionThreeDatabaseMigratesThroughRoomWithoutLosingPlaylistData() {
         val databaseName = "malekplay-migration-v3-to-v4.db"

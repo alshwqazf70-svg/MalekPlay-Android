@@ -100,4 +100,30 @@ class TenBandEqualizerAudioProcessorTest {
         processor.setSpectrumCaptureEnabled(false)
         assertTrue(processor.pcmSpectrum.value.all { it == 0f })
     }
+
+    @Test
+    fun approximatePcmEnergyBarsRespondToCoarseLowAndHighToneChanges() {
+        fun barsFor(frequencyHz: Int): FloatArray {
+            val processor = TenBandEqualizerAudioProcessor()
+            processor.setSpectrumCaptureEnabled(true)
+            processor.configure(AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_16BIT))
+            processor.flush()
+            val input = ByteBuffer.allocateDirect(2_048 * 2).order(ByteOrder.nativeOrder())
+            repeat(2_048) { index ->
+                val sample = (sin(2.0 * PI * frequencyHz * index / 44_100.0) * 16_000.0).toInt()
+                input.putShort(sample.toShort())
+            }
+            input.flip()
+            processor.queueInput(input)
+            return processor.pcmSpectrum.value
+        }
+
+        val lowTone = barsFor(180)
+        val highTone = barsFor(8_000)
+        assertEquals(TenBandEqualizerAudioProcessor.SPECTRUM_BAR_COUNT, lowTone.size)
+        assertEquals(TenBandEqualizerAudioProcessor.SPECTRUM_BAR_COUNT, highTone.size)
+        assertTrue(lowTone.all(Float::isFinite) && highTone.all(Float::isFinite))
+        assertTrue(lowTone.take(11).average() > lowTone.takeLast(9).average())
+        assertTrue(highTone.takeLast(9).average() > highTone.take(11).average())
+    }
 }

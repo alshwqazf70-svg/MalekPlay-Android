@@ -29,7 +29,10 @@ private val Context.malekPlayDataStore by preferencesDataStore(
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository internal constructor(
+    private val dataStore: androidx.datastore.core.DataStore<Preferences>
+) {
+    constructor(context: Context) : this(context.malekPlayDataStore)
 
     private object Keys {
         val SEEN_NEW_MEDIA_IDS = stringSetPreferencesKey("seen_new_media_ids")
@@ -45,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val AUTOPLAY_NEXT = booleanPreferencesKey("autoplay_next")
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
         val REMEMBER_BRIGHTNESS = booleanPreferencesKey("remember_brightness")
+        val PLAYER_BRIGHTNESS = floatPreferencesKey("player_brightness")
 
         val SUBTITLE_SIZE = intPreferencesKey("subtitle_size_sp")
         val SUBTITLE_COLOR = longPreferencesKey("subtitle_color")
@@ -57,6 +61,9 @@ class SettingsRepository(private val context: Context) {
         val GESTURE_LONG_PRESS = stringPreferencesKey("gesture_long_press")
         val GESTURE_VERTICAL_L = stringPreferencesKey("gesture_vertical_left")
         val GESTURE_VERTICAL_R = stringPreferencesKey("gesture_vertical_right")
+        val GESTURE_DOUBLE_TAP_SECONDS = intPreferencesKey("gesture_double_tap_seconds")
+        val GESTURE_QUICK_SWIPE_SEEK = booleanPreferencesKey("gesture_quick_swipe_seek")
+        val GESTURE_HOLD_LOCK_SPEED = booleanPreferencesKey("gesture_hold_lock_speed")
 
         val EQ_PRESET = intPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
@@ -84,19 +91,19 @@ class SettingsRepository(private val context: Context) {
         val VIDEO_ENHANCEMENT_VIBRANCE_STRENGTH = floatPreferencesKey("video_enhancement_vibrance_strength")
     }
 
-    val seenNewMediaIds: Flow<Set<String>> = context.malekPlayDataStore.data
+    val seenNewMediaIds: Flow<Set<String>> = dataStore.data
         .catch { error -> if (error is java.io.IOException) emit(emptyPreferences()) else throw error }
         .map { it[Keys.SEEN_NEW_MEDIA_IDS] ?: emptySet() }
 
     /** Timestamp captured once, so existing library items are not all labeled new on first launch. */
-    val newMediaBaselineMs: Flow<Long> = context.malekPlayDataStore.data
+    val newMediaBaselineMs: Flow<Long> = dataStore.data
         .catch { error -> if (error is java.io.IOException) emit(emptyPreferences()) else throw error }
         .map { it[Keys.NEW_MEDIA_BASELINE_MS] ?: 0L }
 
     /** Creates the baseline exactly once and keeps it stable across app restarts. */
     suspend fun ensureNewMediaBaseline(): Long {
         var baseline = 0L
-        context.malekPlayDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             baseline = prefs[Keys.NEW_MEDIA_BASELINE_MS] ?: (System.currentTimeMillis() / 1_000L * 1_000L).also {
                 // MediaStore DATE_ADDED has second precision; align the baseline
                 // so a file added in the same second is not accidentally missed.
@@ -108,7 +115,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun markNewMediaSeen(mediaId: String, addedAtMs: Long) {
         if (mediaId.isBlank() || addedAtMs <= 0L) return
-        context.malekPlayDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val baseline = prefs[Keys.NEW_MEDIA_BASELINE_MS] ?: return@edit
             // Never store acknowledgements for files that predate the first scan.
             if (addedAtMs < baseline) return@edit
@@ -117,7 +124,7 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    val settings: Flow<PlayerSettings> = context.malekPlayDataStore.data
+    val settings: Flow<PlayerSettings> = dataStore.data
         .catch { error ->
             if (error is java.io.IOException) emit(emptyPreferences()) else throw error
         }
@@ -126,13 +133,23 @@ class SettingsRepository(private val context: Context) {
     suspend fun currentSettings(): PlayerSettings = settings.first()
 
     suspend fun update(transform: (PlayerSettings) -> PlayerSettings) {
-        context.malekPlayDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val next = transform(prefs.toSettings())
             prefs.writeFrom(next)
         }
     }
 
     suspend fun restore(value: PlayerSettings) = update { value }
+
+    /** Called once on gesture release; the opt-in check and write are atomic. */
+    suspend fun rememberPlayerBrightness(value: Float) {
+        if (!value.isFinite()) return
+        dataStore.edit { prefs ->
+            if (prefs[Keys.REMEMBER_BRIGHTNESS] != false) {
+                prefs[Keys.PLAYER_BRIGHTNESS] = value.coerceIn(0.05f, 1f)
+            }
+        }
+    }
 
     // ------------------------------------------------------------ conversions
 
@@ -149,6 +166,8 @@ class SettingsRepository(private val context: Context) {
         autoplayNext = this[Keys.AUTOPLAY_NEXT] ?: true,
         backgroundPlayback = this[Keys.BACKGROUND_PLAYBACK] ?: true,
         rememberBrightness = this[Keys.REMEMBER_BRIGHTNESS] ?: true,
+        rememberedBrightness = this[Keys.PLAYER_BRIGHTNESS]
+            ?.takeIf { it.isFinite() }?.coerceIn(0.05f, 1f),
 
         subtitleSizeSp = (this[Keys.SUBTITLE_SIZE] ?: 20).coerceIn(12, 48),
         subtitleColor = this[Keys.SUBTITLE_COLOR] ?: 0xFFFFFFFFL,
@@ -171,6 +190,10 @@ class SettingsRepository(private val context: Context) {
         gestureVerticalRight = GestureAction.fromName(
             this[Keys.GESTURE_VERTICAL_R], GestureAction.VOLUME
         ),
+        gestureDoubleTapSeekSeconds = (this[Keys.GESTURE_DOUBLE_TAP_SECONDS] ?: 10)
+            .takeIf { it in listOf(5, 10, 15, 30) } ?: 10,
+        gestureQuickSwipeSeek = this[Keys.GESTURE_QUICK_SWIPE_SEEK] ?: false,
+        gestureHoldToLockSpeed = this[Keys.GESTURE_HOLD_LOCK_SPEED] ?: true,
 
         equalizerPresetIndex = (this[Keys.EQ_PRESET] ?: EqualizerPreset.FLAT.ordinal)
             .coerceIn(0, EqualizerPreset.entries.lastIndex),
@@ -218,6 +241,9 @@ class SettingsRepository(private val context: Context) {
         this[Keys.AUTOPLAY_NEXT] = s.autoplayNext
         this[Keys.BACKGROUND_PLAYBACK] = s.backgroundPlayback
         this[Keys.REMEMBER_BRIGHTNESS] = s.rememberBrightness
+        s.rememberedBrightness?.takeIf { it.isFinite() }?.let {
+            this[Keys.PLAYER_BRIGHTNESS] = it.coerceIn(0.05f, 1f)
+        } ?: remove(Keys.PLAYER_BRIGHTNESS)
 
         this[Keys.SUBTITLE_SIZE] = s.subtitleSizeSp.coerceIn(12, 48)
         this[Keys.SUBTITLE_COLOR] = s.subtitleColor
@@ -230,6 +256,9 @@ class SettingsRepository(private val context: Context) {
         this[Keys.GESTURE_LONG_PRESS] = s.gestureLongPress.name
         this[Keys.GESTURE_VERTICAL_L] = s.gestureVerticalLeft.name
         this[Keys.GESTURE_VERTICAL_R] = s.gestureVerticalRight.name
+        this[Keys.GESTURE_DOUBLE_TAP_SECONDS] = s.gestureDoubleTapSeekSeconds
+        this[Keys.GESTURE_QUICK_SWIPE_SEEK] = s.gestureQuickSwipeSeek
+        this[Keys.GESTURE_HOLD_LOCK_SPEED] = s.gestureHoldToLockSpeed
 
         this[Keys.EQ_PRESET] = s.equalizerPresetIndex.coerceIn(0, EqualizerPreset.entries.lastIndex)
         this[Keys.EQ_BANDS] = List(10) { index -> s.equalizerBands.getOrNull(index)?.coerceIn(-1200, 1200) ?: 0 }.joinToString(",")

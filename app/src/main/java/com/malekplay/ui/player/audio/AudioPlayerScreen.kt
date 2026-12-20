@@ -1,6 +1,7 @@
 package com.malekplay.ui.player.audio
 
 import android.util.Size
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -134,9 +135,14 @@ fun AudioPlayerScreen(
     val shuffle by viewModel.shuffleEnabled.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
+    // Same honest availability as the video player: the music queue is built by
+    // the service, so the domain list and the player's playlist can disagree.
+    val canSeekToNextItem by viewModel.canSeekToNextItem.collectAsStateWithLifecycle()
+    val canSeekToPreviousItem by viewModel.canSeekToPreviousItem.collectAsStateWithLifecycle()
+    val queueNavigationMessage by viewModel.queueNavigationMessage.collectAsStateWithLifecycle()
     val favouriteIds by viewModel.favouriteIds.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
-    val sleepEndsAt by viewModel.sleepTimerEndsAtMs.collectAsStateWithLifecycle()
+    val sleepTimer by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val controller by viewModel.controller.collectAsStateWithLifecycle()
 
     val eqAvailable by viewModel.audioEffects.available.collectAsStateWithLifecycle()
@@ -151,7 +157,6 @@ fun AudioPlayerScreen(
         processingMetrics.processedFrames > 0L -> "مسار الصوت متصل؛ لم يتم تفعيل تأثير غير مسطح بعد."
         else -> "لم تصل إطارات صوتية إلى معالج المؤثرات حتى الآن."
     }
-    val waveform by viewModel.audioEffects.waveform.collectAsStateWithLifecycle()
     val pcmSpectrum by viewModel.audioEffects.pcmSpectrum.collectAsStateWithLifecycle()
 
     var media by remember { mutableStateOf<DomainMedia?>(null) }
@@ -207,6 +212,13 @@ fun AudioPlayerScreen(
         }
     }
 
+    LaunchedEffect(queueNavigationMessage) {
+        queueNavigationMessage?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearQueueNavigationMessage()
+        }
+    }
+
     LaunchedEffect(settings.equalizerPresetIndex, settings.equalizerBands) {
         if (settings.equalizerPresetIndex == EqualizerPreset.CUSTOM.ordinal) {
             viewModel.audioEffects.setBands(settings.equalizerBands)
@@ -237,7 +249,6 @@ fun AudioPlayerScreen(
         viewModel.audioEffects.setPcmSpectrumEnabled(true)
         onDispose {
             viewModel.audioEffects.setPcmSpectrumEnabled(false)
-            viewModel.audioEffects.stopVisualizer()
         }
     }
 
@@ -277,9 +288,7 @@ fun AudioPlayerScreen(
         label = "audio-ambient-secondary"
     )
 
-    val activeSpectrum = remember(pcmSpectrum, waveform) {
-        if (pcmSpectrum.any { it > 0.005f }) pcmSpectrum else waveform
-    }
+    val activeSpectrum = pcmSpectrum
     val bassEnergy = remember(activeSpectrum, isPlaying) {
         if (!isPlaying) 0f
         else (activeSpectrum.take(6).sum() / 6f).coerceIn(0f, 1f)
@@ -545,6 +554,13 @@ fun AudioPlayerScreen(
                         .fillMaxWidth()
                         .height(54.dp)
                 )
+                Text(
+                    text = stringResource(R.string.player_visualizer_approximate_energy),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -626,7 +642,7 @@ fun AudioPlayerScreen(
                         tint = if (shuffle) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = viewModel::seekToPrevious, enabled = currentIndex > 0) {
+                IconButton(onClick = viewModel::seekToPrevious, enabled = canSeekToPreviousItem) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.player_previous))
                 }
                 Surface(
@@ -653,7 +669,7 @@ fun AudioPlayerScreen(
                         )
                     }
                 }
-                IconButton(onClick = viewModel::seekToNext, enabled = currentIndex < queue.lastIndex) {
+                IconButton(onClick = viewModel::seekToNext, enabled = canSeekToNextItem) {
                     Icon(Icons.Filled.SkipNext, contentDescription = stringResource(R.string.player_next))
                 }
                 IconButton(onClick = viewModel::cycleRepeatMode) {
@@ -698,7 +714,7 @@ fun AudioPlayerScreen(
                     Icon(
                         Icons.Filled.Timer,
                         contentDescription = stringResource(R.string.player_sleep_timer),
-                        tint = if (sleepEndsAt > 0L) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (sleepTimer.active) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = ::toggleVisualizer) {
@@ -764,7 +780,7 @@ fun AudioPlayerScreen(
 
         if (showSleep) {
             SleepTimerDialog(
-                active = sleepEndsAt > 0L,
+                active = sleepTimer.active,
                 onMinutes = viewModel::setSleepTimer,
                 onEndOfEpisode = viewModel::setSleepTimerEndOfEpisode,
                 onCancel = viewModel::cancelSleepTimer,
@@ -836,7 +852,7 @@ fun AudioPlayerScreen(
     }
 }
 
-/** Mirrored live spectrum powered directly by the PCM equalizer tap (with platform Visualizer fallback). */
+/** Mirrored, approximate three-region PCM-energy display; this is not a frequency spectrum. */
 @Composable
 private fun VisualizerBars(
     waveform: FloatArray,
