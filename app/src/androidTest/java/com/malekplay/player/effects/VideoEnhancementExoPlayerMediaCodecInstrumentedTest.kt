@@ -19,6 +19,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,6 +52,70 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
     @Test fun real1080pAvcPlayback() = runRealMediaCodecPlayback(1920, 1080, 15)
     @Test fun real1440pAvcPlayback() = runRealMediaCodecPlayback(2560, 1440, 15)
     @Test fun real2160pAvcPlayback() = runRealMediaCodecPlayback(3840, 2160, 15)
+
+    @Test
+    fun realPlaybackSurvivesActivityRecreationAndSurfaceReattachment() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = File(context.cacheDir, "surface-recreate-${System.nanoTime()}.mp4")
+        createAvcFixture(fixture, 640, 360, 15)
+
+        val renderedFrames = AtomicInteger(0)
+        val firstFrame = CountDownLatch(1)
+        val frameAfterSurfaceRecreation = CountDownLatch(1)
+        val playbackError = AtomicReference<Throwable?>(null)
+        val scenario = ActivityScenario.launch(VideoEnhancementTestActivity::class.java)
+        var player: ExoPlayer? = null
+        try {
+            scenario.onActivity { activity ->
+                val exoPlayer = ExoPlayer.Builder(activity).build()
+                player = exoPlayer
+                exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onRenderedFirstFrame(
+                        eventTime: AnalyticsListener.EventTime,
+                        output: Any,
+                        renderTimeMs: Long
+                    ) {
+                        if (renderedFrames.incrementAndGet() == 1) firstFrame.countDown()
+                        else frameAfterSurfaceRecreation.countDown()
+                    }
+
+                    override fun onPlayerError(
+                        eventTime: AnalyticsListener.EventTime,
+                        error: androidx.media3.common.PlaybackException
+                    ) {
+                        playbackError.compareAndSet(null, error)
+                        firstFrame.countDown()
+                        frameAfterSurfaceRecreation.countDown()
+                    }
+                })
+                exoPlayer.setVideoSurfaceView(activity.surfaceView)
+                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(fixture)))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+
+            assertTrue("Initial SurfaceView did not render a real decoded frame", firstFrame.await(25, TimeUnit.SECONDS))
+            playbackError.get()?.let { throw AssertionError("Playback failed before recreation", it) }
+
+            // ActivityScenario.recreate destroys the original SurfaceView and creates
+            // a new one. Reattach the same live player to the replacement surface.
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                player?.setVideoSurfaceView(activity.surfaceView)
+            }
+
+            assertTrue(
+                "The replacement SurfaceView did not receive a frame after reattachment",
+                frameAfterSurfaceRecreation.await(20, TimeUnit.SECONDS)
+            )
+            playbackError.get()?.let { throw AssertionError("Playback failed after surface recreation", it) }
+            assertTrue("Player was unexpectedly released during Activity recreation", player?.playbackState != androidx.media3.common.Player.STATE_IDLE)
+        } finally {
+            runCatching { scenario.onActivity { player?.release() } }
+            scenario.close()
+            fixture.delete()
+        }
+    }
 
     private fun runRealMediaCodecPlayback(width: Int, height: Int, frameRate: Int) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -153,6 +218,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 // Install the production effect before prepare(), matching the
                 // required Media3 video-graph initialization order.
                 exoPlayer.setVideoEffects(listOf(effect))
+                activity.surfaceView.holder.setFixedSize(width, height)
                 exoPlayer.setVideoSurfaceView(activity.surfaceView)
                 exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(fixture)))
                 exoPlayer.prepare()
