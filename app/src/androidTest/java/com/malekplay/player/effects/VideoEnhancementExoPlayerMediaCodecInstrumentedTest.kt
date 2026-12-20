@@ -140,7 +140,8 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
     ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val codecFileToken = mimeType.substringAfterLast('/').replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val fixture = File(context.cacheDir, "enhancement-e2e-$codecFileToken-${width}x${height}-${System.nanoTime()}.mp4")
+        val extension = if (mimeType == "video/x-vnd.on2.vp9") "webm" else "mp4"
+        val fixture = File(context.cacheDir, "enhancement-e2e-$codecFileToken-${width}x${height}-${System.nanoTime()}.$extension")
         assumeDecoderSupports(width, height, frameRate, mimeType)
         createCodecFixture(fixture, width, height, frameRate, mimeType)
 
@@ -465,7 +466,14 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         }
 
         val encoder = MediaCodec.createByCodecName(selectedEncoder.name)
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        // VP9 is muxed into WebM for broad Android MediaMuxer compatibility;
+        // AVC and HEVC use MP4. ExoPlayer sniffs the container from its contents.
+        val muxerFormat = if (mimeType == "video/x-vnd.on2.vp9") {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+        } else {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        }
+        val muxer = MediaMuxer(outputFile.absolutePath, muxerFormat)
         var muxerStarted = false
         var muxerTrack = -1
         var encoderStarted = false
