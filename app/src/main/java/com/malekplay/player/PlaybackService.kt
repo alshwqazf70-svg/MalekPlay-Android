@@ -754,8 +754,11 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
-            if (activeVideoDecoderName == decoderName) {
+            // Reject callbacks from an old queue window before comparing decoder
+            // names; a stale release for the same codec must not clear the decoder
+            // that has already initialized for the current item.
             if (!isCurrentVideoAnalyticsEvent(eventTime)) return
+            if (activeVideoDecoderName == decoderName) {
                 activeVideoDecoderName = null
                 videoDecoderGeneration++
                 Log.i(TAG, "video_decoder_released name=$decoderName")
