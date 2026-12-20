@@ -3,6 +3,7 @@ name: Publish MalekPlayer Desktop Download
 on:
   push:
     branches:
+      - arena/b1fc4fe7-malekplay-android
       - arena/8f44c921-malekplay-android
     paths:
       - "desktop/**"
