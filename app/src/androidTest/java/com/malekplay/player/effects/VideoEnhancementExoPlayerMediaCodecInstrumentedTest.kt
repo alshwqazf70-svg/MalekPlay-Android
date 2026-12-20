@@ -295,26 +295,48 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             val decoderType = DecoderInfo.accelerationForDecoderName(decoderName.get())
             val actualSize = outputSize.get()
             val actualFrameRate = inputFormat.get()?.frameRate
+                ?.takeIf { it.isFinite() && it > 0f }
+                ?.toString() ?: "not_reported"
             val profileLevel = readEncodedProfileAndLevel(fixture)
             Log.i(
                 "MalekPlayVideoTest",
                 "CLIP_REPORT overall=PASS actualResolution=${actualSize?.first}x${actualSize?.second} " +
-                    "codec=${inputFormat.get()?.sampleMimeType ?: "unknown"} " +
-                    "codecString=${inputFormat.get()?.codecs ?: "unknown"} " +
-                    "profileLevel=$profileLevel frameRate=${actualFrameRate ?: frameRate} " +
+                    "codec=${inputFormat.get()?.sampleMimeType ?: "not_reported"} " +
+                    "codecString=${inputFormat.get()?.codecs ?: "not_reported"} " +
+                    "profileLevel=$profileLevel frameRate=$actualFrameRate " +
                     "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
                     "decoder=${decoderName.get()} decoderType=$decoderType " +
                     "playbackInitialization=PASS frameRendering=PASS playbackCompletion=PASS " +
                     "decodingErrors=none enhancementShader=PASS"
             )
+        } catch (error: org.junit.AssumptionViolatedException) {
+            throw error
+        } catch (error: Throwable) {
+            Log.e(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=FAIL requestedResolution=${width}x${height} requestedFrameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=${decoderName.get() ?: "not_initialized"} " +
+                    "playbackInitialization=${if (decoderInitialized.count == 0L) "PASS" else "FAIL"} " +
+                    "frameRendering=${if (firstFrameRendered.get()) "PASS" else "FAIL"} " +
+                    "playbackCompletion=${if (playbackEndedSignal.count == 0L) "PASS" else "FAIL"} " +
+                    "decodingErrors=${error.javaClass.simpleName}",
+                error
+            )
+            throw error
         } finally {
             runCatching {
                 scenario.onActivity { player?.release() }
             }
-            assertTrue(
-                "Media3 did not report decoder release after player teardown",
-                decoderReleased.await(5, TimeUnit.SECONDS)
-            )
+            // A decoder-release callback is only expected if Media3 successfully
+            // initialized a decoder. Do not replace the original setup/codec failure
+            // with a misleading teardown assertion when initialization never occurred.
+            if (decoderInitialized.count == 0L) {
+                assertTrue(
+                    "Media3 did not report decoder release after player teardown",
+                    decoderReleased.await(5, TimeUnit.SECONDS)
+                )
+            }
             scenario.close()
             fixture.delete()
         }
@@ -362,6 +384,14 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 }.getOrDefault(false)
             }
         }
+        if (!supported) {
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
+                    "requestedFrameRate=$frameRate codec=video/avc environment=${Build.MANUFACTURER}/${Build.MODEL} " +
+                    "api=${Build.VERSION.SDK_INT} reason=no_decoder_advertises_size_and_rate"
+            )
+        }
         assumeTrue(
             "SKIPPED: no AVC decoder advertises ${width}x${height} at $frameRate FPS",
             supported
@@ -383,6 +413,14 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                         ) == true
                 }.getOrDefault(false)
             }
+        }
+        if (encoderInfo == null) {
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
+                    "requestedFrameRate=$frameRate codec=video/avc environment=${Build.MANUFACTURER}/${Build.MODEL} " +
+                    "api=${Build.VERSION.SDK_INT} reason=no_compatible_flexible_yuv420_encoder"
+            )
         }
         assumeTrue(
             "SKIPPED: no AVC encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
