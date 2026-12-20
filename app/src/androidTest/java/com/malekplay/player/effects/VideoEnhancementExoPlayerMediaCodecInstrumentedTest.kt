@@ -157,7 +157,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         var player: ExoPlayer? = null
         try {
             scenario.onActivity { activity ->
-                val exoPlayer = ExoPlayer.Builder(activity).build()
+                val exoPlayer = ExoPlayer.Builder(context.applicationContext).build()
                 player = exoPlayer
                 exoPlayer.addAnalyticsListener(object : AnalyticsListener {
                     override fun onVideoDecoderInitialized(
