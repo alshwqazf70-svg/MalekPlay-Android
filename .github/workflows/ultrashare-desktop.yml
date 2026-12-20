@@ -3,10 +3,12 @@ name: UltraShare Protocol and Android Validation
 on:
   push:
     branches:
+      - arena/b1fc4fe7-malekplay-android
       - arena/8f44c921-malekplay-android
       - feature/zapya-engineering-analysis
   pull_request:
     branches:
+      - arena/b1fc4fe7-malekplay-android
       - arena/8f44c921-malekplay-android
       - feature/zapya-engineering-analysis
       - main
