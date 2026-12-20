@@ -73,6 +73,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             scenario.onActivity { activity ->
                 val exoPlayer = ExoPlayer.Builder(context.applicationContext).build()
                 player = exoPlayer
+                activity.surfaceView.holder.setFixedSize(640, 360)
                 exoPlayer.addAnalyticsListener(object : AnalyticsListener {
                     override fun onRenderedFirstFrame(
                         eventTime: AnalyticsListener.EventTime,
