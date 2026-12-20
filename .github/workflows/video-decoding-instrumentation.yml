@@ -52,7 +52,7 @@ jobs:
             adb shell getprop ro.product.model
             ./gradlew --no-daemon --stacktrace --max-workers=2 \
               :app:connectedDebugAndroidTest \
-              -Pandroid.testInstrumentationRunnerArguments.class=com.malekplay.player.effects.VideoEnhancementExoPlayerMediaCodecInstrumentedTest
+              -Pandroid.testInstrumentationRunnerArguments.class=com.malekplay.player.effects.VideoEnhancementExoPlayerMediaCodecInstrumentedTest,com.malekplay.player.effects.VideoCodecCapabilityMatrixInstrumentedTest
 
       - name: Upload emulator instrumentation reports
         if: always()
