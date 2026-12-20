@@ -3,6 +3,7 @@ package com.malekplay.player.effects
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -262,23 +263,11 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "No actual video decoder name was reported",
                 !decoderName.get().isNullOrBlank()
             )
-            // Populate API 29+ platform HW/SW flags off the playback/UI path
-            // before classifying the decoder that Media3 actually initialized.
-            DecoderInfo.cachePlatformCodecClassifications()
-            Log.i(
-                "MalekPlayVideoTest",
-                "PASS real_avc_decode resolution=${width}x${height} fps=$frameRate " +
-                    "api=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL} " +
-                    "decoder=${decoderName.get()} " +
-                    "acceleration=${DecoderInfo.accelerationForDecoderName(decoderName.get())} " +
-                    "codec=${inputFormat.get()?.codecs ?: "unknown"}"
-            )
-
-            val metrics = VideoEnhancementMetrics.snapshot()
             assertTrue(
                 "The real video did not reach end-of-stream",
                 playbackEndedSignal.await(15, TimeUnit.SECONDS)
             )
+            val metrics = VideoEnhancementMetrics.snapshot()
             assertTrue(
                 "The production enhancement shader was never created",
                 metrics.programCreations > initialProgramCreations
@@ -299,6 +288,25 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "The production enhancement pipeline recorded a GL failure: ${metrics.lastFailure}",
                 metrics.lastFailure == null
             )
+
+            // Log PASS only after decoder initialization, real frame rendering,
+            // end-of-stream, and production shader assertions have all succeeded.
+            DecoderInfo.cachePlatformCodecClassifications()
+            val decoderType = DecoderInfo.accelerationForDecoderName(decoderName.get())
+            val actualSize = outputSize.get()
+            val actualFrameRate = inputFormat.get()?.frameRate
+            val profileLevel = readEncodedProfileAndLevel(fixture)
+            Log.i(
+                "MalekPlayVideoTest",
+                "CLIP_REPORT overall=PASS actualResolution=${actualSize?.first}x${actualSize?.second} " +
+                    "codec=${inputFormat.get()?.sampleMimeType ?: "unknown"} " +
+                    "codecString=${inputFormat.get()?.codecs ?: "unknown"} " +
+                    "profileLevel=$profileLevel frameRate=${actualFrameRate ?: frameRate} " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=${decoderName.get()} decoderType=$decoderType " +
+                    "playbackInitialization=PASS frameRendering=PASS playbackCompletion=PASS " +
+                    "decodingErrors=none enhancementShader=PASS"
+            )
         } finally {
             runCatching {
                 scenario.onActivity { player?.release() }
@@ -309,6 +317,33 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             )
             scenario.close()
             fixture.delete()
+        }
+    }
+
+    private fun readEncodedProfileAndLevel(file: File): String {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val trackIndex = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("video/", ignoreCase = true) == true
+            } ?: return "not_reported"
+            val format = extractor.getTrackFormat(trackIndex)
+            val profile = if (format.containsKey(MediaFormat.KEY_PROFILE)) {
+                format.getInteger(MediaFormat.KEY_PROFILE).toString()
+            } else {
+                "not_reported"
+            }
+            val level = if (format.containsKey(MediaFormat.KEY_LEVEL)) {
+                format.getInteger(MediaFormat.KEY_LEVEL).toString()
+            } else {
+                "not_reported"
+            }
+            "profile:$profile,level:$level"
+        } catch (error: Exception) {
+            "unavailable:${error.javaClass.simpleName}"
+        } finally {
+            extractor.release()
         }
     }
 
