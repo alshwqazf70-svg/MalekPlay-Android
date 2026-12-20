@@ -50,9 +50,10 @@ jobs:
             set -o pipefail
             adb shell getprop ro.build.version.sdk
             adb shell getprop ro.product.model
-            ./gradlew --no-daemon --stacktrace --max-workers=2 \
-              :app:connectedDebugAndroidTest \
-              -Pandroid.testInstrumentationRunnerArguments.class=com.malekplay.player.effects.VideoEnhancementExoPlayerMediaCodecInstrumentedTest,com.malekplay.player.effects.VideoCodecCapabilityMatrixInstrumentedTest
+            # Run the complete androidTest suite, not only the new video classes:
+            # this also exercises navigation, Room migrations, network/vault flows,
+            # Media3 frame processing, GLES pixel checks, and real MediaCodec playback.
+            ./gradlew --no-daemon --stacktrace --max-workers=2 :app:connectedDebugAndroidTest
 
       - name: Upload emulator instrumentation reports
         if: always()
