@@ -7,7 +7,10 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.SystemClock
+import android.os.Build
+import android.util.Log
 import androidx.media3.common.MediaItem
+import com.malekplay.core.ui.util.DecoderInfo
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -57,6 +60,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
     fun realPlaybackSurvivesActivityRecreationAndSurfaceReattachment() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val fixture = File(context.cacheDir, "surface-recreate-${System.nanoTime()}.mp4")
+        assumeAvcDecoderSupports(640, 360, 15)
         createAvcFixture(fixture, 640, 360, 15)
 
         val renderedFrames = AtomicInteger(0)
@@ -67,7 +71,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         var player: ExoPlayer? = null
         try {
             scenario.onActivity { activity ->
-                val exoPlayer = ExoPlayer.Builder(activity).build()
+                val exoPlayer = ExoPlayer.Builder(context.applicationContext).build()
                 player = exoPlayer
                 exoPlayer.addAnalyticsListener(object : AnalyticsListener {
                     override fun onRenderedFirstFrame(
@@ -120,6 +124,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
     private fun runRealMediaCodecPlayback(width: Int, height: Int, frameRate: Int) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val fixture = File(context.cacheDir, "enhancement-e2e-${width}x${height}-${System.nanoTime()}.mp4")
+        assumeAvcDecoderSupports(width, height, frameRate)
         createAvcFixture(fixture, width, height, frameRate)
 
         val decoderInitialized = CountDownLatch(1)
@@ -256,6 +261,14 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 "No actual video decoder name was reported",
                 !decoderName.get().isNullOrBlank()
             )
+            Log.i(
+                "MalekPlayVideoTest",
+                "PASS real_avc_decode resolution=${width}x${height} fps=$frameRate " +
+                    "api=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL} " +
+                    "decoder=${decoderName.get()} " +
+                    "acceleration=${DecoderInfo.accelerationForDecoderName(decoderName.get())} " +
+                    "codec=${inputFormat.get()?.codecs ?: "unknown"}"
+            )
 
             val metrics = VideoEnhancementMetrics.snapshot()
             assertTrue(
@@ -295,29 +308,57 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         }
     }
 
-    private fun createAvcFixture(outputFile: File) {
+    private fun assumeAvcDecoderSupports(width: Int, height: Int, frameRate: Int) {
+        val supported = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            if (info.isEncoder || info.supportedTypes.none {
+                    it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                }
+            ) {
+                false
+            } else {
+                runCatching {
+                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        .videoCapabilities
+                        ?.areSizeAndRateSupported(width, height, frameRate.toDouble()) == true
+                }.getOrDefault(false)
+            }
+        }
+        assumeTrue(
+            "SKIPPED: no AVC decoder advertises ${width}x${height} at $frameRate FPS",
+            supported
+        )
+    }
+
+    private fun createAvcFixture(outputFile: File, width: Int, height: Int, frameRate: Int) {
         val mimeType = MediaFormat.MIMETYPE_VIDEO_AVC
         val flexibleYuv = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            info.isEncoder &&
-                info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
+            if (!info.isEncoder || info.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) {
+                false
+            } else {
                 runCatching {
-                    info.getCapabilitiesForType(mimeType).colorFormats.contains(flexibleYuv)
+                    val capabilities = info.getCapabilitiesForType(mimeType)
+                    capabilities.colorFormats.contains(flexibleYuv) &&
+                        capabilities.videoCapabilities?.areSizeAndRateSupported(
+                            width, height, frameRate.toDouble()
+                        ) == true
                 }.getOrDefault(false)
-        } ?: throw AssertionError("No AVC encoder advertising flexible YUV420 input is available")
-
-        val width = 320
-        val height = 240
-        val frameRate = 15
+            }
+        }
+        assumeTrue(
+            "SKIPPED: no AVC encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
+            encoderInfo != null
+        )
+        val selectedEncoder = requireNotNull(encoderInfo)
         val frameCount = 30
         val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, flexibleYuv)
-            setInteger(MediaFormat.KEY_BIT_RATE, 450_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, (width.toLong() * height * frameRate / 8L).coerceIn(450_000L, 20_000_000L).toInt())
             setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
 
-        val encoder = MediaCodec.createByCodecName(encoderInfo.name)
+        val encoder = MediaCodec.createByCodecName(selectedEncoder.name)
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxerStarted = false
         var muxerTrack = -1
