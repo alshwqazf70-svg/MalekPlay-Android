@@ -24,6 +24,30 @@ class VideoEnhancementRegressionMatrixTest {
         assertTrue(highResolution.detailScale < lowResolution.last().detailScale)
     }
 
+    @Test fun phoneDisplayLowResolutionSourcesReceiveRealUpscaleAndDetailWork() {
+        val tuning = VideoEnhancementPolicy.resolve(
+            VideoEnhancementProfile.BALANCED, 35, false, 512
+        )
+        val sources = listOf(256 to 144, 426 to 240, 640 to 360, 854 to 480)
+        val plans = sources.map { (width, height) ->
+            VideoEnhancementPolicy.adapt(width, height, 1080, 2340, tuning)
+        }
+
+        plans.forEachIndexed { index, plan ->
+            assertTrue("Source ${sources[index]} did not resolve", plan.validSource)
+            assertTrue("Source ${sources[index]} did not get an upscale target", plan.upscaleTarget != null)
+            assertTrue("Source ${sources[index]} received too little detail work", plan.detailScale > 0.04f)
+            assertTrue("Source ${sources[index]} did not receive denoise tuning", plan.denoiseScale > 0f)
+            val target = requireNotNull(plan.upscaleTarget)
+            assertTrue(target.longEdge > maxOf(sources[index].first, sources[index].second))
+            assertTrue(target.longEdge.toLong() * target.shortEdge <= tuning.effective.upscaleMaxPixels)
+            assertTrue(VideoUpscaleTargetPolicy.detailTexelScale(sources[index].first, sources[index].second, target) > 1f)
+        }
+        plans.zipWithNext().forEach { (lowerResolution, higherResolution) ->
+            assertTrue("Low-resolution boost should not grow as source quality rises", lowerResolution.resolutionBoost >= higherResolution.resolutionBoost)
+        }
+    }
+
     @Test fun disabledAndBypassedEnhancementRemainPassThroughAcrossResolutionClasses() {
         val disabled = VideoEnhancementPipelineConfig()
         assertFalse(disabled.hasActiveStage)
