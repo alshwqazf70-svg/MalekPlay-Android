@@ -768,7 +768,16 @@ class PlaybackService : MediaSessionService() {
             videoSize: androidx.media3.common.VideoSize
         ) {
             if (!isCurrentVideoAnalyticsEvent(eventTime)) return
-            Log.i(TAG, "video_output_size=${videoSize.width}x${videoSize.height}")
+            // Media3 exposes the rendered output geometry here (dimensions,
+            // unapplied rotation and pixel aspect ratio). It does not expose a
+            // second complete MediaCodec output Format callback; do not label
+            // this geometry as a codec/profile/color-format change.
+            Log.i(
+                TAG,
+                "video_output_geometry_changed size=${videoSize.width}x${videoSize.height} " +
+                    "rotation=${videoSize.unappliedRotationDegrees} " +
+                    "pixelRatio=${videoSize.pixelWidthHeightRatio}"
+            )
             publishDecoderState()
         }
 
