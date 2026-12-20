@@ -713,6 +713,7 @@ class PlaybackService : MediaSessionService() {
             format: androidx.media3.common.Format,
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             publishDecoderState()
             Log.i(
                 TAG,
@@ -744,6 +745,7 @@ class PlaybackService : MediaSessionService() {
             initializedTimestampMs: Long,
             initializationDurationMs: Long
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             activeVideoDecoderName = decoderName
             lastVideoDecoderError = null
             videoDecoderGeneration++
@@ -753,6 +755,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
             if (activeVideoDecoderName == decoderName) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
                 activeVideoDecoderName = null
                 videoDecoderGeneration++
                 Log.i(TAG, "video_decoder_released name=$decoderName")
@@ -764,6 +767,7 @@ class PlaybackService : MediaSessionService() {
             eventTime: AnalyticsListener.EventTime,
             videoSize: androidx.media3.common.VideoSize
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             Log.i(TAG, "video_output_size=${videoSize.width}x${videoSize.height}")
             publishDecoderState()
         }
@@ -772,13 +776,15 @@ class PlaybackService : MediaSessionService() {
             eventTime: AnalyticsListener.EventTime,
             decoderCounters: androidx.media3.exoplayer.DecoderCounters
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             activeVideoDecoderName = null
             videoDecoderGeneration++
             publishDecoderState()
         }
 
         override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
-            Log.w(TAG, "Video decoder runtime error: ${videoCodecError.javaClass.simpleName}")
+            Log.w(TAG, "Video decoder runtime error: ${
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) returnvideoCodecError.javaClass.simpleName}")
             lastVideoDecoderError = videoCodecError.javaClass.simpleName
             publishDecoderState()
         }
@@ -788,6 +794,7 @@ class PlaybackService : MediaSessionService() {
             output: Any,
             renderTimeMs: Long
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             // Media3 confirms a frame reached the configured renderer output.
             // This is a stronger signal than successful shader submission alone.
             VideoEnhancementMetrics.recordRenderedFirstFrame(output, renderTimeMs)
@@ -798,6 +805,7 @@ class PlaybackService : MediaSessionService() {
             totalProcessingOffsetUs: Long,
             frameCount: Int
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             if (frameCount <= 0) return
             val averageOffsetUs = totalProcessingOffsetUs / frameCount
             lastRendererFrameCount += frameCount.toLong()
@@ -826,6 +834,7 @@ class PlaybackService : MediaSessionService() {
             droppedFrames: Int,
             elapsedMs: Long
         ) {
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
             if (droppedFrames <= 0) return
             droppedVideoFramesTotal += droppedFrames.toLong()
             if (!hasAnyVideoEnhancementEnabled()) return
@@ -953,6 +962,35 @@ class PlaybackService : MediaSessionService() {
             lastObservedVideoTrackSignature = null
             if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
         }
+    }
+
+    /**
+     * Analytics callbacks can arrive after a playlist transition or decoder teardown.
+     * Accept telemetry only when the callback's window UID still identifies the
+     * player's current window. Comparing media IDs alone is insufficient because
+     * the same media item may appear more than once in a queue.
+     */
+    private fun isCurrentVideoAnalyticsEvent(eventTime: AnalyticsListener.EventTime): Boolean {
+        val player = localExoPlayer ?: return false
+        val eventTimeline = eventTime.timeline
+        val currentTimeline = player.currentTimeline
+        val eventWindowIndex = eventTime.windowIndex
+        val currentWindowIndex = player.currentMediaItemIndex
+        if (eventTimeline.isEmpty || currentTimeline.isEmpty ||
+            eventWindowIndex !in 0 until eventTimeline.windowCount ||
+            currentWindowIndex !in 0 until currentTimeline.windowCount
+        ) {
+            return false
+        }
+        val eventWindow = eventTimeline.getWindow(
+            eventWindowIndex,
+            androidx.media3.common.Timeline.Window()
+        )
+        val currentWindow = currentTimeline.getWindow(
+            currentWindowIndex,
+            androidx.media3.common.Timeline.Window()
+        )
+        return eventWindow.uid == currentWindow.uid
     }
 
     private fun publishDecoderState() {
