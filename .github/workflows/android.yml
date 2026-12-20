@@ -377,7 +377,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - name: Run Android lint
-        run: ./gradlew --build-cache --parallel --stacktrace --max-workers=2 :app:lintDebug
+        run: ./gradlew --build-cache --parallel --stacktrace --max-workers=2 :app:lint
       - name: Print Android lint diagnostics
         if: always()
         run: |
