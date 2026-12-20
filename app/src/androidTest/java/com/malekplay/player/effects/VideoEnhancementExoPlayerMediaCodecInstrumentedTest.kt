@@ -329,10 +329,12 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         } catch (error: Throwable) {
             Log.e(
                 "MalekPlayVideoTest",
-                "CLIP_REPORT overall=FAIL requestedResolution=${width}x${height} requestedFrameRate=$frameRate " +
+                "CLIP_REPORT overall=FAIL requestedResolution=${width}x${height} actualResolution=not_observed " +
+                    "codec=$mimeType profileLevel=not_reported frameRate=not_reported requestedFrameRate=$frameRate " +
                     "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
                     "decoder=${decoderName.get() ?: "not_initialized"} " +
-                    "playbackInitialization=${if (decoderInitialized.count == 0L) "PASS" else "FAIL"} " +
+                    "decoderType=${DecoderInfo.accelerationForDecoderName(decoderName.get())} " +
+                    "playbackInitialization=${if (decoderInitialized.count == 0L) "FAIL" else "PASS"} " +
                     "frameRendering=${if (firstFrameRendered.get()) "PASS" else "FAIL"} " +
                     "playbackCompletion=${if (playbackEndedSignal.count == 0L) "PASS" else "FAIL"} " +
                     "decodingErrors=${error.javaClass.simpleName}",
