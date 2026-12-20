@@ -56,13 +56,22 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
     @Test fun real1080pAvcPlayback() = runRealMediaCodecPlayback(1920, 1080, 15)
     @Test fun real1440pAvcPlayback() = runRealMediaCodecPlayback(2560, 1440, 15)
     @Test fun real2160pAvcPlayback() = runRealMediaCodecPlayback(3840, 2160, 15)
+    @Test fun real360pAvcPlaybackAt24Fps() = runRealMediaCodecPlayback(640, 360, 24)
+    @Test fun real360pAvcPlaybackAt30Fps() = runRealMediaCodecPlayback(640, 360, 30)
+    @Test fun real360pAvcPlaybackAt60Fps() = runRealMediaCodecPlayback(640, 360, 60)
+    @Test fun real360pHevcPlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, MediaFormat.MIMETYPE_VIDEO_HEVC)
+    @Test fun real360pVp9PlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, "video/x-vnd.on2.vp9")
+    @Test fun real360pAv1PlaybackWhenSupported() =
+        runRealMediaCodecPlayback(640, 360, 15, "video/av01")
 
     @Test
     fun realPlaybackSurvivesActivityRecreationAndSurfaceReattachment() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val fixture = File(context.cacheDir, "surface-recreate-${System.nanoTime()}.mp4")
-        assumeAvcDecoderSupports(640, 360, 15)
-        createAvcFixture(fixture, 640, 360, 15)
+        assumeDecoderSupports(640, 360, 15, MediaFormat.MIMETYPE_VIDEO_AVC)
+        createCodecFixture(fixture, 640, 360, 15, MediaFormat.MIMETYPE_VIDEO_AVC)
 
         val renderedFrames = AtomicInteger(0)
         val firstFrame = CountDownLatch(1)
@@ -123,11 +132,17 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         }
     }
 
-    private fun runRealMediaCodecPlayback(width: Int, height: Int, frameRate: Int) {
+    private fun runRealMediaCodecPlayback(
+        width: Int,
+        height: Int,
+        frameRate: Int,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val fixture = File(context.cacheDir, "enhancement-e2e-${width}x${height}-${System.nanoTime()}.mp4")
-        assumeAvcDecoderSupports(width, height, frameRate)
-        createAvcFixture(fixture, width, height, frameRate)
+        val codecFileToken = mimeType.substringAfterLast('/').replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val fixture = File(context.cacheDir, "enhancement-e2e-$codecFileToken-${width}x${height}-${System.nanoTime()}.mp4")
+        assumeDecoderSupports(width, height, frameRate, mimeType)
+        createCodecFixture(fixture, width, height, frameRate, mimeType)
 
         val decoderInitialized = CountDownLatch(1)
         val inputFormatChanged = CountDownLatch(1)
@@ -233,7 +248,7 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             }
 
             assertTrue(
-                "ExoPlayer did not render a first frame from the locally encoded AVC fixture",
+                "ExoPlayer did not render a first frame from the locally encoded $mimeType fixture",
                 playbackFinishedSignal.await(25, TimeUnit.SECONDS)
             )
             playbackError.get()?.let {
@@ -251,8 +266,8 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                 outputSize.get()
             )
             assertTrue(
-                "The input format did not identify the AVC fixture",
-                inputFormat.get()?.sampleMimeType.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                "The input format did not identify the $mimeType fixture",
+                inputFormat.get()?.sampleMimeType.equals(mimeType, ignoreCase = true)
             )
             assertTrue("The output dimensions were invalid", outputSize.get()?.let { it.first > 0 && it.second > 0 } == true)
             assertTrue(
@@ -369,42 +384,40 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         }
     }
 
-    private fun assumeAvcDecoderSupports(width: Int, height: Int, frameRate: Int) {
+    private fun assumeDecoderSupports(width: Int, height: Int, frameRate: Int, mimeType: String) {
         val supported = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-            if (info.isEncoder || info.supportedTypes.none {
-                    it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
-                }
-            ) {
-                false
-            } else {
+            !info.isEncoder &&
+                info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
                 runCatching {
-                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                        .videoCapabilities
+                    info.getCapabilitiesForType(mimeType).videoCapabilities
                         ?.areSizeAndRateSupported(width, height, frameRate.toDouble()) == true
                 }.getOrDefault(false)
-            }
         }
         if (!supported) {
             Log.i(
                 "MalekPlayVideoTest",
                 "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
-                    "requestedFrameRate=$frameRate codec=video/avc environment=${Build.MANUFACTURER}/${Build.MODEL} " +
+                    "requestedFrameRate=$frameRate codec=$mimeType environment=${Build.MANUFACTURER}/${Build.MODEL} " +
                     "api=${Build.VERSION.SDK_INT} reason=no_decoder_advertises_size_and_rate"
             )
         }
         assumeTrue(
-            "SKIPPED: no AVC decoder advertises ${width}x${height} at $frameRate FPS",
+            "SKIPPED: no $mimeType decoder advertises ${width}x${height} at $frameRate FPS",
             supported
         )
     }
 
-    private fun createAvcFixture(outputFile: File, width: Int, height: Int, frameRate: Int) {
-        val mimeType = MediaFormat.MIMETYPE_VIDEO_AVC
+    private fun createCodecFixture(
+        outputFile: File,
+        width: Int,
+        height: Int,
+        frameRate: Int,
+        mimeType: String
+    ) {
         val flexibleYuv = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            if (!info.isEncoder || info.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) {
-                false
-            } else {
+            info.isEncoder &&
+                info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
                 runCatching {
                     val capabilities = info.getCapabilitiesForType(mimeType)
                     capabilities.colorFormats.contains(flexibleYuv) &&
@@ -412,20 +425,20 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                             width, height, frameRate.toDouble()
                         ) == true
                 }.getOrDefault(false)
-            }
         }
         if (encoderInfo == null) {
             Log.i(
                 "MalekPlayVideoTest",
                 "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
-                    "requestedFrameRate=$frameRate codec=video/avc environment=${Build.MANUFACTURER}/${Build.MODEL} " +
+                    "requestedFrameRate=$frameRate codec=$mimeType environment=${Build.MANUFACTURER}/${Build.MODEL} " +
                     "api=${Build.VERSION.SDK_INT} reason=no_compatible_flexible_yuv420_encoder"
             )
         }
         assumeTrue(
-            "SKIPPED: no AVC encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
+            "SKIPPED: no $mimeType encoder supports ${width}x${height} at $frameRate FPS with flexible YUV420",
             encoderInfo != null
         )
+        val mimeType = mimeType
         val selectedEncoder = requireNotNull(encoderInfo)
         // Keep high-resolution fixtures short so the instrumentation suite validates
         // decoder startup/rendering without spending minutes filling multi-megapixel
@@ -496,13 +509,13 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                     if (inputIndex >= 0) return inputIndex
                     drainEncoderOutput()
                 }
-                throw AssertionError("AVC encoder did not provide an input buffer before timeout")
+                throw AssertionError("$mimeType encoder did not provide an input buffer before timeout")
             }
 
             for (frameIndex in 0 until frameCount) {
                 val inputIndex = awaitInputBuffer()
                 val image = requireNotNull(encoder.getInputImage(inputIndex)) {
-                    "AVC encoder did not expose its flexible YUV input image"
+                    "$mimeType encoder did not expose its flexible YUV input image"
                 }
                 try {
                     fillYuvImage(image, width, height, frameIndex)
@@ -534,9 +547,9 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             while (!encoderEnded && SystemClock.elapsedRealtime() < deadline) {
                 encoderEnded = drainEncoderOutput()
             }
-            check(encoderEnded) { "AVC encoder timed out before end-of-stream" }
+            check(encoderEnded) { "$mimeType encoder timed out before end-of-stream" }
             check(muxerStarted && outputFile.length() > 0L) {
-                "AVC encoder produced no playable MP4 output"
+                "$mimeType encoder produced no playable MP4 output"
             }
         } finally {
             if (encoderStarted) runCatching { encoder.stop() }
