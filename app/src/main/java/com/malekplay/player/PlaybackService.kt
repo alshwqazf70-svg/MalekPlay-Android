@@ -209,6 +209,13 @@ class PlaybackService : MediaSessionService() {
         setShowNotificationForIdlePlayer(
             MediaSessionService.SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER
         )
+        // Populate API 29+ platform HW/SW codec classifications off the player
+        // looper. DecoderInfo intentionally avoids doing MediaCodecList enumeration
+        // from a playback/UI callback; without this one-time warm-up, real decoder
+        // names on Android 10+ could remain UNKNOWN in the diagnostics panel.
+        serviceScope.launch(Dispatchers.Default) {
+            DecoderInfo.cachePlatformCodecClassifications()
+        }
         profileStore = NetworkProfileStore(this)
         credentialVault = NetworkCredentialVault(this)
         networkProfilesPreferences = getSharedPreferences("malekplay_network_profiles", Context.MODE_PRIVATE)
