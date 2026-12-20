@@ -20,7 +20,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -38,15 +40,29 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
 
     @Test
     fun realMediaCodecPlaybackRendersFramesProcessedByProductionEnhancementEffect() {
+        runRealMediaCodecPlayback(320, 240, 15)
+    }
+
+    @Test fun real144pAvcPlayback() = runRealMediaCodecPlayback(256, 144, 15)
+    @Test fun real240pAvcPlayback() = runRealMediaCodecPlayback(426, 240, 15)
+    @Test fun real360pAvcPlayback() = runRealMediaCodecPlayback(640, 360, 15)
+    @Test fun real480pAvcPlayback() = runRealMediaCodecPlayback(854, 480, 15)
+    @Test fun real720pAvcPlayback() = runRealMediaCodecPlayback(1280, 720, 15)
+    @Test fun real1080pAvcPlayback() = runRealMediaCodecPlayback(1920, 1080, 15)
+    @Test fun real1440pAvcPlayback() = runRealMediaCodecPlayback(2560, 1440, 15)
+    @Test fun real2160pAvcPlayback() = runRealMediaCodecPlayback(3840, 2160, 15)
+
+    private fun runRealMediaCodecPlayback(width: Int, height: Int, frameRate: Int) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val fixture = File(context.cacheDir, "enhancement-e2e-${System.nanoTime()}.mp4")
-        createAvcFixture(fixture)
+        val fixture = File(context.cacheDir, "enhancement-e2e-${width}x${height}-${System.nanoTime()}.mp4")
+        createAvcFixture(fixture, width, height, frameRate)
 
         val decoderInitialized = CountDownLatch(1)
         val inputFormatChanged = CountDownLatch(1)
         val videoSizeChanged = CountDownLatch(1)
         val decoderReleased = CountDownLatch(1)
         val playbackFinishedSignal = CountDownLatch(1)
+        val playbackEndedSignal = CountDownLatch(1)
         val decoderName = AtomicReference<String?>(null)
         val inputFormat = AtomicReference<Format?>(null)
         val outputSize = AtomicReference<Pair<Int, Int>?>(null)
@@ -116,6 +132,15 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
                         if (decoderName.get() == decoderNameValue) decoderReleased.countDown()
                     }
 
+                    override fun onPlaybackStateChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        state: Int
+                    ) {
+                        if (state == androidx.media3.common.Player.STATE_ENDED) {
+                            playbackEndedSignal.countDown()
+                        }
+                    }
+
                     override fun onPlayerError(
                         eventTime: AnalyticsListener.EventTime,
                         error: androidx.media3.common.PlaybackException
@@ -147,6 +172,11 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             )
             assertTrue("Media3 did not publish the decoder input format", inputFormatChanged.await(5, TimeUnit.SECONDS))
             assertTrue("Media3 did not publish decoded output dimensions", videoSizeChanged.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                "Media3 output dimensions must match the actual encoded fixture",
+                width to height,
+                outputSize.get()
+            )
             assertTrue(
                 "The input format did not identify the AVC fixture",
                 inputFormat.get()?.sampleMimeType.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
@@ -162,6 +192,10 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             )
 
             val metrics = VideoEnhancementMetrics.snapshot()
+            assertTrue(
+                "The real video did not reach end-of-stream",
+                playbackEndedSignal.await(15, TimeUnit.SECONDS)
+            )
             assertTrue(
                 "The production enhancement shader was never created",
                 metrics.programCreations > initialProgramCreations
