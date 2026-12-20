@@ -999,9 +999,10 @@ class PlaybackService : MediaSessionService() {
             currentWindowIndex,
             androidx.media3.common.Timeline.Window()
         )
-        val eventUid = eventWindow.uid ?: return false
-        val currentUid = currentWindow.uid ?: return false
-        return eventUid == currentUid
+        return VideoAnalyticsWindowPolicy.belongsToCurrentWindow(
+            eventWindow.uid,
+            currentWindow.uid
+        )
     }
 
     private fun publishDecoderState() {
