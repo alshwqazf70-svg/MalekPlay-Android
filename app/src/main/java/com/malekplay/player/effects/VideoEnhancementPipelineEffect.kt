@@ -470,8 +470,17 @@ private class VideoEnhancementPipelineProgram(
                         neighborhoodMax - neighborhoodMin,
                         max(abs(base) * 0.008, vec3(0.0005))
                     );
-                    vec3 safeLow = neighborhoodMin - neighborhoodRange * 0.045;
-                    vec3 safeHigh = neighborhoodMax + neighborhoodRange * 0.045;
+                    // Keep the strict 4.5% envelope on strong edges (where
+                    // extra gain creates halos), but relax it for low-contrast
+                    // texture in magnified low-resolution footage. The previous
+                    // fixed 4.5% margin clipped almost the entire recovered signal
+                    // on subtle fabric/skin/foliage detail, making the enabled
+                    // enhancement look unchanged even though the shader ran.
+                    float lowContrastTexture = 1.0 - smoothstep(0.025, 0.22, localRange);
+                    float envelopeMargin = 0.045 +
+                        0.075 * uLowResBoost * lowContrastTexture;
+                    vec3 safeLow = neighborhoodMin - neighborhoodRange * envelopeMargin;
+                    vec3 safeHigh = neighborhoodMax + neighborhoodRange * envelopeMargin;
                     vec3 bounded = clamp(sharpened, safeLow, safeHigh);
                     vec3 haloLimit = max(
                         abs(base) * (0.105 + 0.075 * uLowResBoost),
