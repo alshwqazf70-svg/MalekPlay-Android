@@ -792,8 +792,12 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
-            Log.w(TAG, "Video decoder runtime error: ${
-            if (!isCurrentVideoAnalyticsEvent(eventTime)) returnvideoCodecError.javaClass.simpleName}")
+            if (!isCurrentVideoAnalyticsEvent(eventTime)) return
+            Log.w(
+                TAG,
+                "Video decoder runtime error: ${videoCodecError.javaClass.simpleName}",
+                videoCodecError
+            )
             lastVideoDecoderError = videoCodecError.javaClass.simpleName
             publishDecoderState()
         }
