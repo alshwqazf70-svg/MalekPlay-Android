@@ -351,7 +351,16 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
             encoderInfo != null
         )
         val selectedEncoder = requireNotNull(encoderInfo)
-        val frameCount = 30
+        // Keep high-resolution fixtures short so the instrumentation suite validates
+        // decoder startup/rendering without spending minutes filling multi-megapixel
+        // software input images on thermally constrained phones.
+        val frameCount = when {
+            width >= 3840 -> 3
+            width >= 2560 -> 5
+            width >= 1920 -> 8
+            width >= 1280 -> 12
+            else -> 30
+        }
         val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, flexibleYuv)
             setInteger(MediaFormat.KEY_BIT_RATE, (width.toLong() * height * frameRate / 8L).coerceIn(450_000L, 20_000_000L).toInt())
