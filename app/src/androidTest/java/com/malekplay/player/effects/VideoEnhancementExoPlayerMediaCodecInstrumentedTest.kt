@@ -396,9 +396,12 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         if (!supported) {
             Log.i(
                 "MalekPlayVideoTest",
-                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
-                    "requestedFrameRate=$frameRate codec=$mimeType environment=${Build.MANUFACTURER}/${Build.MODEL} " +
-                    "api=${Build.VERSION.SDK_INT} reason=no_decoder_advertises_size_and_rate"
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} actualResolution=not_decoded " +
+                    "codec=$mimeType profileLevel=not_applicable frameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=not_initialized decoderType=Unknown playbackInitialization=SKIPPED " +
+                    "frameRendering=SKIPPED playbackCompletion=SKIPPED decodingErrors=none " +
+                    "reason=no_decoder_advertises_size_and_rate"
             )
         }
         assumeTrue(
@@ -429,9 +432,12 @@ class VideoEnhancementExoPlayerMediaCodecInstrumentedTest {
         if (encoderInfo == null) {
             Log.i(
                 "MalekPlayVideoTest",
-                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} " +
-                    "requestedFrameRate=$frameRate codec=$mimeType environment=${Build.MANUFACTURER}/${Build.MODEL} " +
-                    "api=${Build.VERSION.SDK_INT} reason=no_compatible_flexible_yuv420_encoder"
+                "CLIP_REPORT overall=SKIPPED requestedResolution=${width}x${height} actualResolution=not_decoded " +
+                    "codec=$mimeType profileLevel=not_applicable frameRate=$frameRate " +
+                    "environment=${Build.MANUFACTURER}/${Build.MODEL} api=${Build.VERSION.SDK_INT} " +
+                    "decoder=not_initialized decoderType=Unknown playbackInitialization=SKIPPED " +
+                    "frameRendering=SKIPPED playbackCompletion=SKIPPED decodingErrors=none " +
+                    "reason=no_compatible_flexible_yuv420_encoder"
             )
         }
         assumeTrue(
