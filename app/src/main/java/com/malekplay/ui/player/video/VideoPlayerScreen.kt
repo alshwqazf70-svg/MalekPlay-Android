@@ -1443,13 +1443,13 @@ fun VideoPlayerScreen(
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 PlayerTopBar(
                     title = currentVideoTitle,
-                    decoderBadge = if (stats.videoMimeType != null) {
-                        if (DecoderInfo.isHardwareAccelerated(stats.videoMimeType)) {
-                            stringResource(R.string.player_hw)
-                        } else {
-                            stringResource(R.string.player_sw)
-                        }
-                    } else null,
+                    decoderBadge = when (stats.videoDecoderAcceleration) {
+                        DecoderInfo.Acceleration.HARDWARE -> stringResource(R.string.player_hw)
+                        DecoderInfo.Acceleration.SOFTWARE -> stringResource(R.string.player_sw)
+                        DecoderInfo.Acceleration.UNKNOWN -> if (stats.videoMimeType != null) {
+                            stringResource(R.string.player_decoder_unknown)
+                        } else null
+                    },
                     onBack = onBack,
                     onAudioTrack = { showAudioTracks = true },
                     onSubtitles = { showTextTracks = true },

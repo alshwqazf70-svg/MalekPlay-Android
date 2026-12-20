@@ -40,6 +40,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import com.malekplay.core.ui.util.DecoderInfo
 import androidx.media3.effect.LanczosResample
 import com.malekplay.player.effects.VideoEnhancementProfile
 import com.malekplay.player.effects.VideoEnhancementPolicy
@@ -132,6 +133,9 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var lastRendererFrameCount = 0L
     /** Latest width/height reported by the video decoder; survives a 0x0 player.videoSize. */
     @Volatile private var decodedVideoSize: Pair<Int, Int>? = null
+    @Volatile private var activeVideoDecoderName: String? = null
+    @Volatile private var videoDecoderGeneration = 0L
+    private var decoderRecoveryRetriedMediaId: String? = null
     private var displayRotationCallback: ComponentCallbacks? = null
     private var enhancementSurfaceSize: Pair<Int, Int>? = null
     private var hasPresentationObserver = false
@@ -196,6 +200,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceScope.launch(Dispatchers.IO) { DecoderInfo.cachePlatformCodecClassifications() }
         // Once playback is paused/stopped, immediately leave foreground mode so
         // Android allows the user to swipe the media notification away. Active
         // playback remains foreground and keeps its notification as expected.
@@ -289,6 +294,14 @@ class PlaybackService : MediaSessionService() {
                     // queues it after the current dispatch) and then recover.
                     runOnPlayerLooper { scheduleGpuFailureRecovery(error.errorCode) }
                 }
+                val decoderFailure = error.errorCodeName.contains("DECODER", ignoreCase = true) ||
+                    error.errorCodeName.contains("DECODING", ignoreCase = true) ||
+                    generateSequence(error.cause) { it.cause }.take(6).any { cause ->
+                        cause.javaClass.simpleName.contains("DecoderInitialization") ||
+                            cause.javaClass.simpleName.contains("DecoderFailed") ||
+                            cause.javaClass.name == "android.media.MediaCodec" + "$" + "CodecException"
+                    }
+                if (decoderFailure) runOnPlayerLooper { scheduleDecoderFailureRecovery() }
             }
         })
         // Re-evaluate GPU quality whenever Android reports a thermal-state change.
@@ -689,6 +702,7 @@ class PlaybackService : MediaSessionService() {
             format: androidx.media3.common.Format,
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
         ) {
+            publishDecoderState()
             if (format.width <= 0 || format.height <= 0) return
             decodedVideoSize = com.malekplay.player.effects.VisibleVideoDimensions.resolve(
                 format.width, format.height, format.rotationDegrees, format.pixelWidthHeightRatio
@@ -702,6 +716,48 @@ class PlaybackService : MediaSessionService() {
             // a 144p clip looked untouched while thousands of draws succeeded.
             if (!hasAnyVideoEnhancementEnabled()) return
             runOnPlayerLooper { applyVideoEnhancements() }
+        }
+
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            activeVideoDecoderName = decoderName
+            videoDecoderGeneration++
+            publishDecoderState()
+        }
+
+        override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+            if (activeVideoDecoderName == decoderName) {
+                activeVideoDecoderName = null
+                videoDecoderGeneration++
+                publishDecoderState()
+            }
+        }
+
+        override fun onVideoSizeChanged(
+            eventTime: AnalyticsListener.EventTime,
+            videoSize: androidx.media3.common.VideoSize
+        ) {
+            publishDecoderState()
+        }
+
+        override fun onVideoDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: androidx.media3.exoplayer.DecoderCounters
+        ) {
+            activeVideoDecoderName = null
+            videoDecoderGeneration++
+            publishDecoderState()
+        }
+
+        override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
+            Log.w(TAG, "Video decoder runtime error: ${videoCodecError.javaClass.simpleName}")
+            activeVideoDecoderName = null
+            videoDecoderGeneration++
+            publishDecoderState()
         }
 
         override fun onRenderedFirstFrame(
@@ -779,6 +835,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            decoderRecoveryRetriedMediaId = null
+            activeVideoDecoderName = null
+            videoDecoderGeneration++
+            publishDecoderState()
             performanceQualityCap = null
             lastObservedVideoTrackSignature = null
             // A new item gets its own single GPU-recovery attempt.
@@ -860,6 +920,35 @@ class PlaybackService : MediaSessionService() {
             lastObservedVideoTrackSignature = null
             if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
         }
+    }
+
+    private fun publishDecoderState() {
+        val session = mediaSession ?: return
+        val name = activeVideoDecoderName
+        session.setSessionExtras(Bundle(session.sessionExtras).apply {
+            putString(DecoderInfo.KEY_VIDEO_DECODER_NAME, name)
+            putString(DecoderInfo.KEY_VIDEO_DECODER_ACCELERATION, DecoderInfo.accelerationForDecoderName(name).name)
+            putLong(DecoderInfo.KEY_VIDEO_DECODER_GENERATION, videoDecoderGeneration)
+        })
+    }
+
+    /** One position preserving retry for a fatal codec failure after Media3 fallback. */
+    private fun scheduleDecoderFailureRecovery() {
+        val player = localExoPlayer ?: return
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        if (decoderRecoveryRetriedMediaId == mediaId) return
+        decoderRecoveryRetriedMediaId = mediaId
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val playbackParameters = player.playbackParameters
+        val playWhenReady = player.playWhenReady
+        activeVideoDecoderName = null
+        videoDecoderGeneration++
+        publishDecoderState()
+        player.seekTo(positionMs)
+        player.prepare()
+        player.playbackParameters = playbackParameters
+        player.playWhenReady = playWhenReady
+        Log.i(TAG, "Retrying fatal video decoder failure once for current media item")
     }
 
     /**

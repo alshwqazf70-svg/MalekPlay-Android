@@ -150,6 +150,7 @@
     <string name="player_more">المزيد</string>
     <string name="player_hw">HW</string>
     <string name="player_sw">SW</string>
+    <string name="player_decoder_unknown">غير معروف</string>
 
     <!-- Player: sub-menus -->
     <string name="menu_subtitle_style">مظهر الترجمة</string>

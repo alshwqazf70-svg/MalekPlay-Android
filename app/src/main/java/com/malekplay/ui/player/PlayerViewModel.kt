@@ -105,6 +105,9 @@ data class DlnaPlaybackState(
 data class PlaybackStats(
     val videoCodec: String = "—",
     val videoMimeType: String? = null,
+    val videoDecoderName: String? = null,
+    val videoDecoderAcceleration: com.malekplay.core.ui.util.DecoderInfo.Acceleration =
+        com.malekplay.core.ui.util.DecoderInfo.Acceleration.UNKNOWN,
     val videoCodecs: String? = null,
     val videoColorTransfer: Int? = null,
     val width: Int = 0,
@@ -411,6 +414,7 @@ class PlayerViewModel @Inject constructor(
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
                     if (_controller.value === controller) {
                         _sleepTimerState.value = PlaybackSleepTimer.read(extras)
+                        refreshStats()
                     }
                 }
             }).buildAsync()
@@ -508,6 +512,7 @@ class PlayerViewModel @Inject constructor(
                 clearOnlineSubtitleState()
             }
             currentMediaId = nextMediaId
+            _stats.value = PlaybackStats()
             _currentItemId.value = nextMediaId
             // An error belongs to the item that produced it: carrying the banner
             // into the next episode made a healthy video look broken.
@@ -1038,13 +1043,22 @@ class PlayerViewModel @Inject constructor(
         currentMediaId = nextMediaId
         _currentItemId.value = nextMediaId
         _playerError.value = null
-        player.setMediaItem(mediaItemFromUri(uri))
-        player.seekTo(startPositionMs.coerceAtLeast(0L))
-        player.setPlaybackSpeed(PlaybackValuePolicy.normalizeSpeed(speed))
-        player.prepare()
-        player.playWhenReady = true
-        refreshStats()
-        if (WebCastRegistry.state.value.running) syncWebCastQueue()
+        val requestGeneration = playbackGeneration
+        viewModelScope.launch {
+            val providerMime = withContext(Dispatchers.IO) {
+                if (uri.scheme.equals("content", ignoreCase = true)) {
+                    runCatching { app.contentResolver.getType(uri) }.getOrNull()
+                } else null
+            }
+            if (requestGeneration != playbackGeneration || _controller.value !== player) return@launch
+            player.setMediaItem(mediaItemFromUri(uri, providerMimeType = providerMime))
+            player.seekTo(startPositionMs.coerceAtLeast(0L))
+            player.setPlaybackSpeed(PlaybackValuePolicy.normalizeSpeed(speed))
+            player.prepare()
+            player.playWhenReady = true
+            refreshStats()
+            if (WebCastRegistry.state.value.running) syncWebCastQueue()
+        }
     }
 
     /**
@@ -2204,6 +2218,12 @@ class PlayerViewModel @Inject constructor(
         _stats.value = PlaybackStats(
             videoCodec = com.malekplay.core.ui.util.DecoderInfo.shortCodec(video?.sampleMimeType),
             videoMimeType = video?.sampleMimeType,
+            videoDecoderName = player.sessionExtras.getString(
+                com.malekplay.core.ui.util.DecoderInfo.KEY_VIDEO_DECODER_NAME
+            ),
+            videoDecoderAcceleration = com.malekplay.core.ui.util.DecoderInfo.accelerationForDecoderName(
+                player.sessionExtras.getString(com.malekplay.core.ui.util.DecoderInfo.KEY_VIDEO_DECODER_NAME)
+            ),
             videoCodecs = video?.codecs,
             videoColorTransfer = video?.colorInfo?.colorTransfer,
             width = video?.width ?: 0,
