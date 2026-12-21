@@ -86,10 +86,8 @@ object Mp4PayloadDiagnostics {
                         var overlap = 0L
                         var unsupportedDescription = 0L
                         val failures = ArrayList<String>()
-                        val examples = linkedSetOf<Int>()
-                        before?.let { examples.add(it) }
-                        after?.let { examples.add(it) }
-                        val reportSamples = region + examples.toList()
+                        val contextSamples = listOfNotNull(before, after).distinct()
+                        val reportSamples = region + contextSamples
                         out.append("يجري تحليل كل عينة داخل نافذة PTS؛ عينات السياق قبل/بعد تعرض للمقارنة فقط.\n")
                         for ((position, idx) in reportSamples.withIndex()) {
                             if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()
@@ -97,9 +95,11 @@ object Mp4PayloadDiagnostics {
                             val s = samples[idx]
                             val inMdat = mdats.any { s.offset >= it.first && s.offset <= it.second && s.size.toLong() <= it.second - s.offset }
                             val next = samples.getOrNull(idx + 1)
-                            val boundaryOk = if (next != null)
-                                s.offset <= next.offset && s.size.toLong() <= next.offset - s.offset
+                            val nextOffset = next?.offset
+                            val boundaryOk = if (nextOffset != null)
+                                s.offset <= nextOffset && s.size.toLong() <= nextOffset - s.offset
                             else s.offset <= s.chunkEnd && s.size.toLong() <= s.chunkEnd - s.offset
+                            val rangeSafe = mdats.any { isSampleRangeSafe(s.offset, s.size, it.first, it.second, nextOffset, s.chunkEnd) }
                             val desc = descriptions.getOrNull(s.descriptionIndex.toInt() - 1)
                             val config = desc?.avc
                             var status = ""
@@ -107,10 +107,10 @@ object Mp4PayloadDiagnostics {
                             if (s.size == 0) {
                                 empty++
                                 status = "EMPTY"
-                            } else if (!inMdat) {
-                                outsideMdat++
+                            } else if (!inMdat || !rangeSafe) {
+                                if (!inMdat) outsideMdat++ else overlap++
                                 unsafe++
-                                status = "OUTSIDE_MDAT"
+                                status = if (!inMdat) "OUTSIDE_MDAT" else "BOUNDARY_ERROR"
                             } else if (!boundaryOk) {
                                 overlap++
                                 unsafe++
@@ -130,7 +130,6 @@ object Mp4PayloadDiagnostics {
                                 }
                                 status = if (nal.valid) "PARSED" else "NAL_PARSE_FAILED"
                             }
-                            if (position < 8 || status != "PARSED" && failures.size < 24) examples.add(idx)
                             if (position % 256 == 0 || position == reportSamples.lastIndex) {
                                 progress("تحليل عينات H.264: ${position + 1}/${reportSamples.size} | اجتازت البنية: $parsed | تعذر التحليل: $malformed")
                             }
@@ -164,7 +163,8 @@ object Mp4PayloadDiagnostics {
             val type = h and 0x1f
             return (h and 0x80) == 0 && type in 1..23
         }
-        val widths = (listOf(lengthSize, 4, 2, 1).filter { it == 1 || it == 2 || it == 4 }).distinct()
+        if (lengthSize != 1 && lengthSize != 2 && lengthSize != 4) return NalCheck(false, 0, "طول NAL غير صالح حسب avcC")
+        val widths = listOf(lengthSize)
         for (width in widths) {
             var p = 0
             var count = 0
@@ -175,7 +175,7 @@ object Mp4PayloadDiagnostics {
                 var n = 0L
                 for (i in 0 until width) n = (n shl 8) or (data[p + i].toLong() and 255)
                 p += width
-                if (n <= 0L || n > (validSize - p).toLong()) { valid = false; break }
+                if (n < 2L || n > (validSize - p).toLong()) { valid = false; break }
                 if (!validHeader(p)) { valid = false; break }
                 types.add(data[p].toInt() and 0x1f)
                 count++
@@ -202,7 +202,7 @@ object Mp4PayloadDiagnostics {
             for ((index, start) in starts.withIndex()) {
                 val header = start + starts[index].second
                 val end = starts.getOrNull(index + 1)?.first ?: validSize
-                if (header >= end || !validHeader(header)) { valid = false; break }
+                if (end - header < 2 || !validHeader(header)) { valid = false; break }
                 types.add(data[header].toInt() and 0x1f)
             }
             if (valid && types.isNotEmpty()) return NalCheck(true, types.size, "Annex-B(count=${types.size},types=${types.take(12).joinToString(",")})")
@@ -214,11 +214,10 @@ object Mp4PayloadDiagnostics {
                            descriptionCount: Int, cancel: AtomicBoolean): List<Sample> {
         require(sc.isNotEmpty() && chunks.isNotEmpty() && sizes.size == pts.size && descriptionCount > 0)
         require(sc.first().firstChunk == 1L) { "أول stsc.first_chunk يجب أن يساوي 1" }
-        require(sc.zipWithNext().all { (a, b) -> b.first > a.first } &&
+        require(sc.zipWithNext().all { (a, b) -> b.firstChunk > a.firstChunk } &&
             sc.all { it.firstChunk in 1..chunks.size.toLong() && it.samplesPerChunk in 1..sizes.size.toLong() &&
                 it.descriptionIndex in 1..descriptionCount.toLong() }) { "تسلسل stsc أو sample_description_index غير صالح" }
         var expectedSamples = 0L
-        var countRule = 0
         for (ci in chunks.indices) {
             if (cancel.get()) throw CancellationException()
             val entry = stscEntryForChunk(ci + 1L, sc) ?: error("لا توجد قاعدة stsc للـ chunk")
@@ -386,7 +385,7 @@ object Mp4PayloadDiagnostics {
             else -> error("نوع جدول أحجام غير مدعوم")
         }
     }
-    private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<Sc> {
+    private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<StscEntry> {
         require(b.end - b.payload >= 8L) { "stsc مبتور" }
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*12<=b.end-b.payload)
         return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();StscEntry(u32(ch,b.payload+8+i*12L),u32(ch,b.payload+12+i*12L),u32(ch,b.payload+16+i*12L))}
