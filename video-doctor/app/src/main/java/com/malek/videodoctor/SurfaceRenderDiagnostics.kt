@@ -16,8 +16,8 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-internal fun shouldRenderSurfaceFrame(ptsUs: Long, startUs: Long, endUs: Long, codecConfig: Boolean): Boolean =
-    !codecConfig && ptsUs >= startUs && ptsUs <= endUs
+internal fun shouldRenderSurfaceFrame(ptsUs: Long, startUs: Long, endUs: Long, codecConfig: Boolean, emptyEos: Boolean = false): Boolean =
+    !codecConfig && !emptyEos && ptsUs >= startUs && ptsUs <= endUs
 
 internal fun surfaceRenderVerdict(requested: Long, rendered: Long): String = when {
     requested <= 0L -> "لم تصل إطارات ضمن النطاق إلى مرحلة طلب العرض."
@@ -172,7 +172,10 @@ object SurfaceRenderDiagnostics {
                         outputBuffers++
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val config = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val render = shouldRenderSurfaceFrame(info.presentationTimeUs, startUs, actualEndUs, config)
+                        // An empty EOS marker is a control signal, not a decoded picture.
+                        // EOS may still accompany a non-empty final frame, which must render.
+                        val emptyEos = eos && info.size == 0
+                        val render = shouldRenderSurfaceFrame(info.presentationTimeUs, startUs, actualEndUs, config, emptyEos)
                         if (render) {
                             requests.incrementAndGet()
                             lastOutputPts = info.presentationTimeUs
