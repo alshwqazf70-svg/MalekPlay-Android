@@ -297,6 +297,8 @@ object Mp4TableDiagnostics {
                         }
                         report.append("\n")
                         extractor.unselectTrack(trackIndex)
+                        // Reset the shared extractor before selecting the next track.
+                        extractor.seekTo(0L, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                         checkedTracks++
                     }
                     report.append("المسارات المكتملة=").append(checkedTracks).append("/").append(traks.size).append("\n")
