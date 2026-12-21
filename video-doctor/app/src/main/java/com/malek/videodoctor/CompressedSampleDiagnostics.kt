@@ -199,15 +199,13 @@ object CompressedSampleDiagnostics {
         fun flushRun() {
             val zeroRun = runZero ?: return
             runTransitions++
-            if (runLines.size < 32) {
-                val kind = if (zeroRun) "صفر" else "غير صفري"
-                val lastIndex = runStartIndex + runCount - 1L
-                val line = kind + " #" + runStartIndex + "..#" + lastIndex +
-                    " PTS " + time(runStartPts) + ".." + time(lastRunPts) + " عدد=" + runCount
-                runLines.add(line)
-                lastRunLines.addLast(line)
-                while (lastRunLines.size > 8) lastRunLines.removeFirst()
-            }
+            val kind = if (zeroRun) "صفر" else "غير صفري"
+            val lastIndex = runStartIndex + runCount - 1L
+            val line = kind + " #" + runStartIndex + "..#" + lastIndex +
+                " PTS " + time(runStartPts) + ".." + time(lastRunPts) + " عدد=" + runCount
+            if (runLines.size < 32) runLines.add(line)
+            lastRunLines.addLast(line)
+            while (lastRunLines.size > 8) lastRunLines.removeFirst()
             if (zeroRun && runCount > longestZeroRun) {
                 longestZeroRun = runCount
                 longestZeroRunStartIndex = runStartIndex
