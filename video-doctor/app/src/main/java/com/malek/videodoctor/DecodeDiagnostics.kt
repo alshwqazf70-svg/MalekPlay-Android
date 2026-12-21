@@ -113,11 +113,14 @@ object DecodeDiagnostics {
                         "المفكك لم ينتج بيانات جديدة؛ آخر إدخال " + time(lastInputUs) + " وآخر إخراج " + time(lastOutputUs))
                 }
             }
+            if (samples == 0L || outputs == 0L) throw IllegalStateException("لم ينتج المفكك عينات أو إطارات ضمن النطاق المطلوب؛ تحقق من مدة الملف ونطاق الفحص.")
             return buildString {
                 append(if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت")
                 append(" ($mime)\nالمفكك: ").append(codecName)
                 append("\nالعينات المرسلة: ").append(samples)
                 append("\nمخازن الإخراج المفكوكة: ").append(outputs)
+                append("\nمخازن الإخراج غير الفارغة: ").append(nonEmptyOutputs)
+                append("\nحجم البيانات المفكوكة: ").append(decodedBytes / 1024L).append(" KiB")
                 append("\nآخر توقيت إدخال: ").append(time(lastInputUs))
                 append("\nآخر توقيت إخراج: ").append(time(lastOutputUs))
                 append("\nالنتيجة: اكتمل فك ترميز المسار في النطاق المحدد دون استثناء.")
