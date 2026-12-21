@@ -21,6 +21,7 @@ object Mp4TableDiagnostics {
     private data class Stsc(val firstChunk: Long, val samplesPerChunk: Long, val descriptionIndex: Long)
     private data class Run(val count: Long, val value: Long)
     private data class Mdat(val start: Long, val end: Long)
+    private val primitiveBuffers = ThreadLocal.withInitial { ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN) }
     private data class TrackTables(
         val handler: String,
         val trackId: Long,
@@ -51,6 +52,9 @@ object Mp4TableDiagnostics {
                     if (fileSize < 16L) return "الملف أصغر من أن يحتوي بنية MP4 صالحة."
                     val top = boxes(channel, 0L, fileSize, cancelled)
                     val moov = top.filter { it.type == "moov" }
+                    if (top.any { it.type == "moof" } || (moov.size == 1 && children(channel, moov[0], cancelled).any { it.type == "mvex" })) {
+                        return "اكتُشف MP4 مجزأ (fragmented MP4 / moof-mvex). هذه النسخة لا تحلل trun/tfhd بعد؛ أوقفنا التقييم بدل إعطاء نتيجة مضللة. الملف الأصلي لم يتغير."
+                    }
                     val mdats = top.filter { it.type == "mdat" }.map { Mdat(it.payload, it.end) }
                     if (moov.size != 1) return "نتيجة فحص MP4: عدد صناديق moov هو ${moov.size}؛ المتوقع صندوق واحد."
                     if (mdats.isEmpty()) return "لم يتم العثور على صندوق mdat في المستوى الأعلى؛ لا يمكن ربط جداول العينات ببيانات الوسائط."
@@ -77,6 +81,7 @@ object Mp4TableDiagnostics {
                             .append(" | zero=").append(sizes.count { it == 0L })
                             .append(" | nonzero=").append(sizes.count { it > 0L })
                             .append(" | total_bytes=").append(sizes.fold(0L) { a, b -> safeAdd(a, b) }).append("\n")
+                        out.append("stsd: sample descriptions=").append(tables.sampleDescriptionCount).append("\n")
                         out.append("stsc: entries=").append(tables.stsc.size)
                             .append(" | stco/co64: chunks=").append(tables.chunkOffsets.size).append("\n")
                         out.append("stts: entries=").append(tables.stts.size)
