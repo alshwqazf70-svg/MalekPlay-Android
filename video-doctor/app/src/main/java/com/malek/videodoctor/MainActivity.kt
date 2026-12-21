@@ -1029,7 +1029,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // Interrupt the worker and explicitly cancel native FFmpeg sessions. Interrupting
+        // an executor thread alone does not stop FFmpegKit's native processing session.
         scanCancellation?.set(true)
+        VideoRescue.cancelActive()
+        FFmpegDiagnostics.cancelActive()
         worker.shutdownNow()
         super.onDestroy()
     }
