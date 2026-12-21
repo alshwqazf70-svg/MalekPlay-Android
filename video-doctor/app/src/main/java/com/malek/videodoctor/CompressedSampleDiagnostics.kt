@@ -79,7 +79,8 @@ object CompressedSampleDiagnostics {
                 report.append("أعلام العينات: Sync=").append(stats.sync)
                     .append(" | مشفرة/DRM=").append(stats.encrypted)
                     .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
-                    .append(stats.ptsRegressions).append("\n")
+                    .append(stats.ptsRegressions)
+                    .append(" (قد يعكس التراجع إعادة ترتيب الإطارات؛ ليس دليل تلف بمفرده)\n")
                 if (mime == "video/avc") {
                     report.append("بيانات تهيئة الترميز CSD: SPS=").append(stats.configSps)
                         .append(" | PPS=").append(stats.configPps)
@@ -94,8 +95,10 @@ object CompressedSampleDiagnostics {
                     if (stats.nalUnparsed > 0L) {
                         report.append("تنبيه: بعض العينات لم تتطابق بوضوح مع أطوال NAL الشائعة؛ قد يكون تنسيق العينة أو بيانات CSD مختلفًا، وهذا وحده لا يثبت تلفها.\n")
                     }
-                    if (stats.samples > 0L && stats.idr == 0L) {
-                        report.append("تنبيه: لم تُرصد وحدة IDR في العينات المفحوصة؛ تحقق من بداية النافذة وحدود GOP قبل استنتاج وجود خلل.\n")
+                    if (stats.nalParsed > 0L && stats.idr == 0L) {
+                        report.append("ملاحظة: لم تُرصد وحدة IDR بين العينات التي أمكن تحليلها؛ قد تكون نافذة الفحص داخل GOP ولا يدل ذلك وحده على تلف.\n")
+                    } else if (stats.nalParsed == 0L && stats.nalUnparsed > 0L) {
+                        report.append("تعذر التحقق من وجود IDR لأن تنسيق NAL لم يُحلل؛ لا يمكن استنتاج غياب IDR من هذه النتيجة.\n")
                     }
                 } else {
                     report.append("عينات AAC التي تبدأ بترويسة ADTS: ").append(stats.adtsHeaders)
