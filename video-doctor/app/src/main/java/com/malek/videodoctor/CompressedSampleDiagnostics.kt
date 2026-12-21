@@ -5,6 +5,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.CancellationException
@@ -17,6 +19,7 @@ import java.util.concurrent.CancellationException
 object CompressedSampleDiagnostics {
     private const val MAX_SAMPLE_BYTES = 64L * 1024L * 1024L
     private const val FALLBACK_BUFFER_BYTES = 16 * 1024 * 1024
+    private const val MAX_TRACK_SCAN_MS = 10L * 60L * 1000L
 
     internal data class NalResult(val parsed: Boolean, val count: Int, val idr: Int,
                                  val sps: Int, val pps: Int, val vcl: Int)
@@ -61,7 +64,7 @@ object CompressedSampleDiagnostics {
             for ((index, mime, format) in tracks) {
                 checkCancelled(cancelled)
                 onProgress("فحص العينات المضغوطة للمسار $index ($mime)...")
-                val stats = scanTrack(context, uri, index, mime, format, startUs, endUs, cancelled)
+                val stats = scanTrack(context, uri, index, mime, format, startUs, endUs, cancelled, onProgress)
                 report.append("المسار ").append(index).append(" (").append(mime).append(")\n")
                 report.append("العينات المفحوصة ضمن نافذة القراءة: ").append(stats.samples)
                     .append(" | قبل النطاق: ").append(stats.before)
@@ -119,7 +122,7 @@ object CompressedSampleDiagnostics {
 
     private fun scanTrack(context: Context, uri: Uri, index: Int, mime: String,
                           format: MediaFormat, startUs: Long, endUs: Long,
-                          cancelled: java.util.concurrent.atomic.AtomicBoolean): TrackStats {
+                          cancelled: java.util.concurrent.atomic.AtomicBoolean, onProgress: (String) -> Unit): TrackStats {
         val extractor = MediaExtractor()
         var samples = 0L
         val avcConfig = if (mime == "video/avc") readAvcConfig(format) else AvcConfig(4, 0, 0, false)
@@ -145,6 +148,9 @@ object CompressedSampleDiagnostics {
         var pps = 0L
         var vcl = 0L
         var adts = 0L
+        val startedAt = SystemClock.elapsedRealtime()
+        var lastThermalCheckAt = startedAt
+        var lastProgressAt = startedAt
         try {
             context.contentResolver.openFileDescriptor(uri, "r")!!.use {
                 extractor.setDataSource(it.fileDescriptor)
@@ -154,6 +160,17 @@ object CompressedSampleDiagnostics {
             var buffer = ByteBuffer.allocate(FALLBACK_BUFFER_BYTES)
             while (true) {
                 checkCancelled(cancelled)
+                val now = SystemClock.elapsedRealtime()
+                if (now - startedAt > MAX_TRACK_SCAN_MS) {
+                    throw IllegalStateException("تجاوز فحص المسار الحد الوقائي البالغ 10 دقائق؛ يمكنك تضييق النطاق وإعادة المحاولة.")
+                }
+                if (Build.VERSION.SDK_INT >= 29 && now - lastThermalCheckAt >= 2_000L) {
+                    lastThermalCheckAt = now
+                    val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (powerManager != null && powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        throw IllegalStateException("أوقفنا فحص العينات لحماية الهاتف من الحرارة الشديدة؛ اتركه يبرد ثم أعد المحاولة.")
+                    }
+                }
                 val pts = extractor.sampleTime
                 val flags = extractor.sampleFlags
                 val isSync = (flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
@@ -166,6 +183,11 @@ object CompressedSampleDiagnostics {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
                 samples++
+                val progressNow = SystemClock.elapsedRealtime()
+                if (samples % 500L == 0L || progressNow - lastProgressAt >= 2_000L) {
+                    lastProgressAt = progressNow
+                    onProgress("المسار $index ($mime): تمت قراءة $samples عينة؛ آخر PTS ${time(pts)}")
+                }
                 if (pts < startUs) before++ else if (pts > endUs) after++
                 if (pts >= 0L && previousPts >= 0L) {
                     val delta = pts - previousPts
