@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Independent MP4 demux/decode diagnostic using FFmpegKit.
@@ -53,13 +54,13 @@ object FFmpegDiagnostics {
             )
 
             val done = CountDownLatch(1)
-            @Volatile var completed: FFmpegSession? = null
+            val completed = AtomicReference<FFmpegSession?>(null)
             val logLines = java.util.Collections.synchronizedList(mutableListOf<String>())
             val startedAt = SystemClock.elapsedRealtime()
             val session = FFmpegKit.executeWithArgumentsAsync(
                 args,
                 { finished ->
-                    completed = finished
+                    completed.set(finished)
                     done.countDown()
                 },
                 { log ->
@@ -79,23 +80,24 @@ object FFmpegDiagnostics {
                 }
             )
             activeSessionId.set(session.sessionId)
+            var cancelSent = false
+            var timedOut = false
             try {
                 while (!done.await(300, TimeUnit.MILLISECONDS)) {
-                    if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                    if ((cancelled.get() || Thread.currentThread().isInterrupted ||
+                         SystemClock.elapsedRealtime() - startedAt > 20L * 60L * 1000L) && !cancelSent) {
+                        timedOut = !cancelled.get()
                         FFmpegKit.cancel(session.sessionId)
+                        cancelSent = true
                     }
-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
-                    if (elapsed > 20L * 60L * 1000L) {
-                        FFmpegKit.cancel(session.sessionId)
-                        throw IllegalStateException("تجاوز الاختبار الحد الوقائي البالغ 20 دقيقة.")
-                    }
-                    if (cancelled.get()) throw java.util.concurrent.CancellationException()
                 }
+                if (cancelled.get()) throw java.util.concurrent.CancellationException()
+                if (timedOut) throw IllegalStateException("تجاوز الاختبار الحد الوقائي البالغ 20 دقيقة.")
             } finally {
                 activeSessionId.compareAndSet(session.sessionId, -1L)
             }
 
-            val finished = completed ?: throw IllegalStateException("انتهت جلسة FFmpeg دون نتيجة.")
+            val finished = completed.get() ?: throw IllegalStateException("انتهت جلسة FFmpeg دون نتيجة.")
             val logCopy = synchronized(logLines) { logLines.toList() }
             val warnings = logCopy.filter {
                 it.contains("error", true) || it.contains("invalid", true) ||
