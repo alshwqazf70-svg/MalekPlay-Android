@@ -362,6 +362,7 @@ class MainActivity : Activity() {
                     }
                     report.append("  العينات: ").append(samples)
                         .append(" | عينات مفتاحية: ").append(syncSamples)
+                        .append(" | عينات مشفرة/DRM: ").append(encryptedSamples)
                         .append(" | أكبر عينة: ").append(largestSampleBytes).append(" bytes\n")
                     report.append("  التوقيت: ").append(if (firstPts >= 0L) String.format(java.util.Locale.US, "%.3f", firstPts / 1_000_000.0) else "غير متاح")
                         .append(" إلى ").append(if (lastPts >= 0L) String.format(java.util.Locale.US, "%.3f", lastPts / 1_000_000.0) else "غير متاح").append(" ثانية\n")
