@@ -9,9 +9,10 @@ android {
         applicationId = "com.malek.videodoctor"
         minSdk = 23
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.6.5"
+        versionCode = 21
+        versionName = "0.7.0"
     }
+    ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -24,5 +25,6 @@ kotlin {
     }
 }
 dependencies {
+    implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full:8.1.9")
     testImplementation("junit:junit:4.13.2")
 }

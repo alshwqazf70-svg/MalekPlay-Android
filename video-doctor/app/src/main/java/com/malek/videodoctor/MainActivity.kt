@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var tableButton: Button
     private lateinit var crossCheckButton: Button
     private lateinit var payloadButton: Button
+    private lateinit var ffmpegButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -103,6 +104,11 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runExtractorTableCrossCheck() }
         }
+        ffmpegButton = Button(this).apply {
+            text = "اختبار FFmpeg المستقل (فك H.264 + AAC)"
+            isEnabled = false
+            setOnClickListener { runFfmpegScan() }
+        }
         payloadButton = Button(this).apply {
             text = "قراءة بايتات عينات H.264 مباشرة من MP4"
             isEnabled = false
@@ -136,6 +142,7 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener {
                 scanCancellation?.set(true)
+                FFmpegDiagnostics.cancelActive()
                 text = "جارٍ إيقاف الفحص بأمان..."
                 isEnabled = false
             }
@@ -201,6 +208,7 @@ class MainActivity : Activity() {
         root.addView(tableButton)
         root.addView(crossCheckButton)
         root.addView(payloadButton)
+        root.addView(ffmpegButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -231,6 +239,7 @@ class MainActivity : Activity() {
             tableButton.isEnabled = true
             crossCheckButton.isEnabled = true
             payloadButton.isEnabled = true
+            ffmpegButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
@@ -282,6 +291,66 @@ class MainActivity : Activity() {
         startActivityForResult(launch, REQ_SURFACE_TEST)
     }
 
+
+
+    /**
+     * Runs a completely independent FFmpeg demux + software decode pass.
+     * The SAF file descriptor is exposed through /proc/self/fd; the source is never copied
+     * or opened for writing. FFmpegKit runs on the existing worker executor.
+     */
+    private fun runFfmpegScan() {
+        val uri = input ?: return
+        if (busy) return
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null ||
+            !startMinutes.isFinite() || !endMinutes.isFinite() ||
+            startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        ffmpegButton.isEnabled = false
+        chooseButton.isEnabled = false
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء فحص FFmpeg"
+        report.text = "جارٍ تشغيل FFmpeg بمحلل MP4 ومفكك H.264/AAC مستقلين عن MediaExtractor...\\nالملف الأصلي للقراءة فقط. قد يستغرق فك 19 دقيقة عدة دقائق."
+        worker.execute {
+            val result = try {
+                FFmpegDiagnostics.scan(
+                    this, uri,
+                    (startMinutes * 60_000_000.0).toLong(),
+                    (endMinutes * 60_000_000.0).toLong(),
+                    cancellation
+                ) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغي اختبار FFmpeg. الملف الأصلي لم يتم تعديله."
+            } catch (t: Throwable) {
+                "تعذر إكمال اختبار FFmpeg: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                ffmpegButton.isEnabled = input != null
+                repairButton.isEnabled = input != null
+                decodeButton.isEnabled = input != null
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
+    }
 
     private fun runExtractorTableCrossCheck() {
         val uri = input ?: return
