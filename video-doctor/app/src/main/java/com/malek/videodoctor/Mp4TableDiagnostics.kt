@@ -533,7 +533,7 @@ object Mp4TableDiagnostics {
         require(b.end - b.payload >= 12L) { "stsz truncated" }
         val fixed = u32(ch, b.payload + 4L)
         val count = u32(ch, b.payload + 8L)
-        require(count <= 5_000_000L) { "stsz sample_count exceeds safety limit" }
+        require(count <= 1_000_000L) { "stsz sample_count exceeds 1,000,000 safety limit" }
         val result = LongArray(count.toInt())
         if (fixed != 0L) {
             java.util.Arrays.fill(result, fixed)
@@ -551,7 +551,7 @@ object Mp4TableDiagnostics {
         require(b.end - b.payload >= 12L) { "stz2 truncated" }
         val fieldSize = u8(ch, b.payload + 7L)
         val count = u32(ch, b.payload + 8L)
-        require(count <= 5_000_000L) { "stz2 sample_count exceeds safety limit" }
+        require(count <= 1_000_000L) { "stz2 sample_count exceeds 1,000,000 safety limit" }
         val requiredBytes = when (fieldSize) {
             4 -> (count + 1L) / 2L
             8 -> count
@@ -623,7 +623,7 @@ object Mp4TableDiagnostics {
     private fun parseStsc(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): List<Stsc> {
         require(b.end - b.payload >= 8L) { "stsc truncated" }
         val count = u32(ch, b.payload + 4L)
-        require(count <= 1_000_000L && 8L + count * 12L <= b.end - b.payload) { "stsc entries invalid" }
+        require(count <= 500_000L && 8L + count * 12L <= b.end - b.payload) { "stsc entries exceed safety limit or are invalid" }
         return (0 until count.toInt()).map { i ->
             if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             val p = b.payload + 8L + i * 12L
@@ -636,7 +636,7 @@ object Mp4TableDiagnostics {
         val count = u32(ch, b.payload + 4L)
         val wide = b.type == "co64"
         val width = if (wide) 8L else 4L
-        require(count <= 5_000_000L && 8L + count * width <= b.end - b.payload) { "chunk offsets invalid" }
+        require(count <= 1_000_000L && 8L + count * width <= b.end - b.payload) { "chunk offsets exceed safety limit or are invalid" }
         return LongArray(count.toInt()) { i ->
             if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             if (wide) {
@@ -652,7 +652,7 @@ object Mp4TableDiagnostics {
         val version = u8(ch, b.payload)
         require(version == 0 || (composition && version == 1)) { "unsupported timing table version $version" }
         val count = u32(ch, b.payload + 4L)
-        require(count <= 1_000_000L && 8L + count * 8L <= b.end - b.payload) { "timing entries invalid" }
+        require(count <= 500_000L && 8L + count * 8L <= b.end - b.payload) { "timing entries exceed safety limit or are invalid" }
         val runs = (0 until count.toInt()).map { i ->
             if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             val p = b.payload + 8L + i * 8L
@@ -667,7 +667,7 @@ object Mp4TableDiagnostics {
     private fun parseSync(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): LongArray {
         require(b.end - b.payload >= 8L) { "stss truncated" }
         val count = u32(ch, b.payload + 4L)
-        require(count <= 5_000_000L && 8L + count * 4L <= b.end - b.payload) { "stss entries invalid" }
+        require(count <= 1_000_000L && 8L + count * 4L <= b.end - b.payload) { "stss entries exceed safety limit or are invalid" }
         return LongArray(count.toInt()) { i ->
             if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             u32(ch, b.payload + 8L + i * 4L)
