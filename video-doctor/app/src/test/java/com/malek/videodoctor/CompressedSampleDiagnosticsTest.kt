@@ -23,6 +23,14 @@ class CompressedSampleDiagnosticsTest {
         assertEquals(1, result.idr)
     }
 
+    @Test fun annexBParserIgnoresUnusedBufferCapacityAfterCurrentSample() {
+        val buffer = byteArrayOf(0, 0, 1, 0x65, 0x01, 0, 0, 0, 8, 0x00)
+        val result = CompressedSampleDiagnostics.parseAvcSampleAuto(buffer, 5, 4)
+        assertTrue(result.parsed)
+        assertEquals(1, result.count)
+        assertEquals(1, result.idr)
+    }
+
     @Test fun rejectsSampleLengthOutsideBufferCapacity() {
         val result = CompressedSampleDiagnostics.parseAvcSampleAuto(byteArrayOf(0, 0, 1), 4, 4)
         assertFalse(result.parsed)
