@@ -12,7 +12,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Reads selected AVC samples directly from ISO-BMFF chunk offsets.
+ * Reads every AVC sample in the requested PTS interval directly from ISO-BMFF chunk offsets.
  * The source descriptor is opened read-only; no output or mutation is performed.
  */
 object Mp4PayloadDiagnostics {
@@ -137,7 +137,9 @@ object Mp4PayloadDiagnostics {
                             }
                         }
                         out.append("\nنتيجة فحص النطاق الكامل:\n")
-                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription\n")
+                        val classified = parsed + malformed + empty + unsafe + unsupportedDescription
+                        val unclassified = (region.size.toLong() - classified).coerceAtLeast(0L)
+                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
                         out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
                         if (failures.isNotEmpty()) {
                             out.append("أمثلة فشل تحليل NAL (حتى 24؛ لا تعني وحدها تلف H.264):\n")
@@ -359,7 +361,7 @@ object Mp4PayloadDiagnostics {
         require(b.end - b.payload >= 12L) { "جدول الأحجام مبتور" }
         require(u32(ch, b.payload) == 0L) { "إصدار جدول الأحجام غير مدعوم" }
         val n = u32(ch, b.payload + 8)
-        require(n in 1..1_000_000L) { "عدد العينات خارج حد الذاكرة الآمن" }
+        require(n in 1..500_000L) { "عدد العينات يتجاوز حد الذاكرة الوقائي (500,000)" }
         return when (b.type) {
             "stsz" -> {
                 val fixed = u32(ch, b.payload + 4)
@@ -391,19 +393,19 @@ object Mp4PayloadDiagnostics {
     }
     private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<StscEntry> {
         require(b.end - b.payload >= 8L) { "stsc مبتور" }
-        val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*12<=b.end-b.payload)
+        val n=u32(ch,b.payload+4); require(n<=500_000&&8+n*12<=b.end-b.payload)
         return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();StscEntry(u32(ch,b.payload+8+i*12L),u32(ch,b.payload+12+i*12L),u32(ch,b.payload+16+i*12L))}
     }
     private fun parseOffsets(ch:FileChannel,b:Box,c:AtomicBoolean):LongArray {
         require(b.end - b.payload >= 8L) { "جدول chunk offsets مبتور" }
         val n=u32(ch,b.payload+4); val w=if(b.type=="co64")8 else 4
-        require(n<=1_000_000&&8+n*w<=b.end-b.payload)
+        require(n<=500_000&&8+n*w<=b.end-b.payload)
         return LongArray(n.toInt()){i->if(i%8192==0&&c.get())throw CancellationException();if(w==8) ch.readLong(b.payload+8+i*8L) else u32(ch,b.payload+8+i*4L)}
     }
     private fun parseRuns(ch:FileChannel,b:Box,composition:Boolean,c:AtomicBoolean):List<Run> {
         require(b.end - b.payload >= 8L) { "جدول التوقيت مبتور" }
         val version=u8(ch,b.payload); require(version==0 || (composition&&version==1))
-        val n=u32(ch,b.payload+4); require(n in 1..1_000_000L&&8+n*8<=b.end-b.payload)
+        val n=u32(ch,b.payload+4); require(n in 1..500_000L&&8+n*8<=b.end-b.payload)
         return (0 until n.toInt()).map{i->
             if(i%8192==0&&c.get())throw CancellationException()
             val p=b.payload+8+i*8L
