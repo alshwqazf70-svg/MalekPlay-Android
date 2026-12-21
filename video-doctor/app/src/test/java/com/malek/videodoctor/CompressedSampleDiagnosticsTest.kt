@@ -43,6 +43,28 @@ class CompressedSampleDiagnosticsTest {
         assertEquals(1, r.idr)
     }
 
+    @Test fun parsesAnnexBAccessUnitWithThreeAndFourByteStartCodes() {
+        val data = byteArrayOf(
+            0, 0, 0, 1, 0x67, 0x01,
+            0, 0, 1, 0x68, 0x01,
+            0, 0, 0, 1, 0x65, 0x01
+        )
+        val r = CompressedSampleDiagnostics.parseAvcSampleAuto(data, 4)
+        assertTrue(r.parsed)
+        assertEquals(3, r.count)
+        assertEquals(1, r.sps)
+        assertEquals(1, r.pps)
+        assertEquals(1, r.idr)
+    }
+
+    @Test fun doesNotInventNalCountsWhenAnnexBIsMalformed() {
+        val data = byteArrayOf(0, 0, 1, 0x00, 0x01)
+        val r = CompressedSampleDiagnostics.parseAvcSampleAuto(data, 4)
+        assertFalse(r.parsed)
+        assertEquals(0, r.count)
+        assertEquals(0, r.idr)
+    }
+
     @Test fun parsesAvcDecoderConfigurationRecordSpsPpsAndLengthSize() {
         val avcc = byteArrayOf(1, 100, 0, 31, 0xff.toByte(), 0xe1.toByte(),
             0, 2, 0x67, 1, 1, 0, 2, 0x68, 1)
