@@ -18,8 +18,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 object Mp4PayloadDiagnostics {
     private data class Box(val type: String, val payload: Long, val end: Long)
     private data class Run(val count: Long, val value: Long)
-    private data class Sc(val first: Long, val perChunk: Long)
-    private data class Sample(val index: Int, val offset: Long, val size: Int, val pts: Long, val chunk: Int, val chunkEnd: Long)
+    private data class Sc(val first: Long, val perChunk: Long, val descriptionIndex: Long)
+    private data class Sample(val index: Int, val offset: Long, val size: Int, val pts: Long, val chunk: Int, val chunkEnd: Long, val descriptionIndex: Long)
+    private data class Description(val codec: String, val avc: AvcConfig?)
+    private data class AvcConfig(val lengthSize: Int, val valid: Boolean, val detail: String)
+    internal data class NalCheck(val valid: Boolean, val count: Int, val summary: String)
 
     fun inspect(context: Context, uri: Uri, startUs: Long, endUs: Long,
                 cancelled: AtomicBoolean, progress: (String) -> Unit): String {
@@ -66,47 +69,80 @@ object Mp4PayloadDiagnostics {
                         val compRuns = if (cttsBox != null) parseRuns(ch, cttsBox, true, cancelled) else emptyList()
                         val pts = presentationTimes(sizes.size, decodeRuns, compRuns, timescale, cancelled)
                         require(pts.size == sizes.size) { "تغطية جداول التوقيت لا تطابق عدد العينات" }
-                        val samples = mapSamples(sizes, sc, chunks, pts, cancelled)
-                        progress("اكتملت مطابقة جداول الفيديو؛ جارٍ تحديد العينات المرجعية.")
-                        val avc = findAvcConfig(ch, tb.firstOrNull { it.type == "stsd" })
-                        val lengthSize = avc?.takeIf { it.size > 4 }?.let { ((it[4].toInt() and 3) + 1).takeIf { width -> width == 1 || width == 2 || width == 4 } } ?: 4
-                        out.append("\nالمسار $trackNo: video/avc | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
-                        out.append("حقل طول NAL من avcC: ${if (avc != null) "$lengthSize bytes" else "avcC غير مستخرج؛ جُرّبت أطوال 4/2/1"}\n")
-                        val targets = listOf(startUs - 2_000_000L, startUs,
-                            startUs + (endUs - startUs) / 2, endUs - 2_000_000L, endUs)
-                        val chosen = linkedSetOf<Int>()
-                        for (t in targets) {
-                            val idx = nearestIndex(pts, t, timescale)
-                            if (idx >= 0) {
-                                for (d in -1..1) if (idx+d in samples.indices) chosen.add(idx+d)
+                        val descriptions = parseSampleDescriptions(ch, tb.firstOrNull { it.type == "stsd" }, cancelled)
+                        val samples = mapSamples(sizes, sc, chunks, pts, descriptions.size, cancelled)
+                        progress("اكتملت مطابقة جداول الفيديو؛ يجري تجهيز فحص جميع عينات النطاق.")
+                        out.append("\nالمسار $trackNo: video | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
+                        out.append("أوصاف العينات stsd: ${descriptions.size} | أنواعها: ${descriptions.mapIndexed { i, d -> "${i + 1}:${d.codec}" }.joinToString(", ")}\n")
+                        val before = samples.indices.filter { pts[it] < startUs }.maxOrNull()
+                        val after = samples.indices.filter { pts[it] > endUs }.minOrNull()
+                        val region = samples.indices.filter { pts[it] in startUs..endUs }
+                        out.append("عينات النطاق المطلوب: ${region.size} | عينة سياقية قبله: ${before?.plus(1) ?: "لا يوجد"} | بعده: ${after?.plus(1) ?: "لا يوجد"}\n")
+                        var parsed = 0L
+                        var malformed = 0L
+                        var empty = 0L
+                        var unsafe = 0L
+                        var outsideMdat = 0L
+                        var overlap = 0L
+                        var unsupportedDescription = 0L
+                        val failures = ArrayList<String>()
+                        val examples = linkedSetOf<Int>()
+                        before?.let { examples.add(it) }
+                        after?.let { examples.add(it) }
+                        val reportSamples = region + examples.toList()
+                        out.append("يجري تحليل كل عينة داخل نافذة PTS؛ عينات السياق قبل/بعد تعرض للمقارنة فقط.\n")
+                        for ((position, idx) in reportSamples.withIndex()) {
+                            if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()
+                            if (position % 128 == 0) check(cancelled, started, context)
+                            val s = samples[idx]
+                            val inMdat = mdats.any { s.offset >= it.first && s.offset <= it.second && s.size.toLong() <= it.second - s.offset }
+                            val next = samples.getOrNull(idx + 1)
+                            val boundaryOk = if (next != null && next.chunk == s.chunk)
+                                s.offset <= next.offset && s.size.toLong() <= next.offset - s.offset
+                            else s.offset <= s.chunkEnd && s.size.toLong() <= s.chunkEnd - s.offset
+                            val desc = descriptions.getOrNull(s.descriptionIndex.toInt() - 1)
+                            val config = desc?.avc
+                            var status = ""
+                            var nal = NalCheck(false, 0, "لم يُحلل")
+                            if (s.size == 0) {
+                                empty++
+                                status = "EMPTY"
+                            } else if (!inMdat) {
+                                outsideMdat++
+                                unsafe++
+                                status = "OUTSIDE_MDAT"
+                            } else if (!boundaryOk) {
+                                overlap++
+                                unsafe++
+                                status = "BOUNDARY_ERROR"
+                            } else if (s.size > 16 * 1024 * 1024) {
+                                unsafe++
+                                status = "OVERSIZE"
+                            } else if (desc == null || config == null || !config.valid) {
+                                unsupportedDescription++
+                                status = "NO_VALID_AVCC"
+                            } else {
+                                val bytes = read(ch, s.offset, s.size)
+                                nal = inspectAvcPayload(bytes, bytes.size, config.lengthSize)
+                                if (nal.valid) parsed++ else {
+                                    malformed++
+                                    if (failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
+                                }
+                                status = if (nal.valid) "PARSED" else "NAL_PARSE_FAILED"
+                            }
+                            if (position < 8 || status != "PARSED" && failures.size < 24) examples.add(idx)
+                            if (position % 256 == 0 || position == reportSamples.lastIndex) {
+                                progress("تحليل عينات H.264: ${position + 1}/${reportSamples.size} | اجتازت البنية: $parsed | تعذر التحليل: $malformed")
                             }
                         }
-                        // Also sample evenly across the requested interval to detect a sustained pattern.
-                        for (n in 0..12) {
-                            val t = startUs + (endUs-startUs)*n/12
-                            val idx = nearestIndex(pts, t, timescale)
-                            if (idx >= 0) chosen.add(idx)
+                        out.append("\nنتيجة فحص النطاق الكامل:\n")
+                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription\n")
+                        out.append("عينات سياق إضافية قبل/بعد النطاق: ${reportSamples.size - region.size}\n")
+                        if (failures.isNotEmpty()) {
+                            out.append("أمثلة فشل تحليل NAL (حتى 24؛ لا تعني وحدها تلف H.264):\n")
+                            failures.forEach { out.append("- ").append(it).append("\n") }
                         }
-                        out.append("عينات ممثلة قبل/داخل/بعد المنطقة (العدد ${chosen.size}):\n")
-                        for (idx in chosen.sorted()) {
-                            check(cancelled, started, context)
-                            val s = samples[idx]
-                            progress("فحص العينة #${idx + 1} من ${chosen.size} عينة مرجعية.")
-                            val inMdat = mdats.any { s.offset >= it.first && s.offset + s.size <= it.second }
-                            val next = samples.getOrNull(idx+1)
-                            val boundaryOk = if (next != null && next.chunk == s.chunk) s.offset + s.size <= next.offset
-                                else s.offset + s.size <= s.chunkEnd
-                            val safeToRead = inMdat && boundaryOk && s.size in 1..(16 * 1024 * 1024)
-                            val bytes = if (safeToRead) read(ch, s.offset, s.size) else ByteArray(0)
-                            val nal = if (safeToRead) inspectNals(bytes, lengthSize)
-                                else NalResult("تُركت القراءة: العينة خارج mdat أو حدودها/حجمها غير آمن")
-                            val prefix = bytes.take(16).joinToString(" ") { "%02X".format(it) }
-                            out.append("#${idx+1} PTS=${fmt(s.pts)} size=${s.size} offset=${s.offset} chunk=${s.chunk}")
-                                .append(" mdat=${if(inMdat) "داخل" else "خارج"} sample-boundary=${if(boundaryOk) "OK" else "OVERLAP"}\n")
-                            out.append("  prefix=$prefix | NAL=${nal.summary}\n")
-                        }
-                        out.append("\nتفسير الحدود: فحص sample-boundary يقارن نهاية العينة ببداية التالية داخل chunk، أو بنهاية chunk عند آخر عينة فيه.\n")
-                        out.append("مهم: سلامة حدود العينة وظهور NAL لا يثبتان وحدهما صلاحية H.264؛ يلزم فك ترميز مستقل.\n")
+                        out.append("\nمهم: فشل تحليل بنية NAL لا يثبت تلف الترميز؛ قد ينتج عن صيغة عينة غير مدعومة أو اختلافات في التهيئة. إثبات صلاحية H.264 يتطلب فك ترميز مستقل. الملف الأصلي للقراءة فقط.\n")
                     }
                     if (!foundVideo) out.append("لم يُعثر على مسار فيديو في trak.\n")
                     return out.toString()
@@ -119,52 +155,76 @@ object Mp4PayloadDiagnostics {
         }
     }
 
-    private data class NalResult(val summary: String)
-    private fun inspectNals(b: ByteArray, len: Int): NalResult {
-        if (b.isEmpty()) return NalResult("عينة فارغة")
-        for (width in listOf(len, 4, 2, 1).distinct()) {
-            var p=0; var count=0; val types=mutableListOf<Int>(); var valid=true
-            while (p < b.size && count < 128) {
-                if (p+width>b.size) { valid=false; break }
-                var n=0L
-                for (i in 0 until width) n=(n shl 8) or (b[p+i].toLong() and 255)
-                p+=width
-                if (n<=0 || n>b.size-p) { valid=false; break }
-                val header=b[p].toInt() and 255
-                if ((header and 0x80)!=0 || (header and 0x1f)==0) { valid=false; break }
-                types.add(header and 0x1f); count++; p+=n.toInt()
+    internal fun inspectAvcPayload(data: ByteArray, validSize: Int, lengthSize: Int): NalCheck {
+        if (validSize < 0 || validSize > data.size) return NalCheck(false, 0, "حجم العينة خارج سعة الذاكرة")
+        if (validSize == 0) return NalCheck(false, 0, "عينة فارغة")
+        fun validHeader(at: Int): Boolean {
+            if (at !in 0 until validSize) return false
+            val h = data[at].toInt() and 255
+            val type = h and 0x1f
+            return (h and 0x80) == 0 && type in 1..23
+        }
+        val widths = (listOf(lengthSize, 4, 2, 1).filter { it == 1 || it == 2 || it == 4 }).distinct()
+        for (width in widths) {
+            var p = 0
+            var count = 0
+            val types = ArrayList<Int>()
+            var valid = true
+            while (p < validSize && count < 512) {
+                if (p > validSize - width) { valid = false; break }
+                var n = 0L
+                for (i in 0 until width) n = (n shl 8) or (data[p + i].toLong() and 255)
+                p += width
+                if (n <= 0L || n > (validSize - p).toLong()) { valid = false; break }
+                if (!validHeader(p)) { valid = false; break }
+                types.add(data[p].toInt() and 0x1f)
+                count++
+                p += n.toInt()
             }
-            if (valid && p==b.size && count>0) return NalResult("length-prefixed(width=$width,count=$count,types=${types.take(12).joinToString(",")})")
+            if (valid && p == validSize && count > 0) {
+                return NalCheck(true, count, "length-prefixed(width=$width,count=$count,types=${types.take(12).joinToString(",")})")
+            }
         }
-        val starts=mutableListOf<Int>(); var i=0
-        while(i+3<=b.size) {
-            if (b[i]==0.toByte() && b[i+1]==0.toByte() && (b[i+2]==1.toByte() || (i+3<b.size && b[i+2]==0.toByte() && b[i+3]==1.toByte()))) {
-                starts.add(i); i += if(b[i+2]==1.toByte()) 3 else 4
-            } else i++
+        val starts = ArrayList<Pair<Int, Int>>()
+        var i = 0
+        while (i + 3 <= validSize) {
+            val width = when {
+                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte() -> 3
+                i + 4 <= validSize && data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                    data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
+                else -> 0
+            }
+            if (width > 0) { starts.add(i to width); i += width } else i++
         }
-        if(starts.isNotEmpty()) {
-            val types=starts.mapNotNull { p -> val h=p+if(b[p+2]==1.toByte()) 3 else 4; if(h<b.size) b[h].toInt() and 31 else null }
-            if(types.isNotEmpty()) return NalResult("Annex-B(count=${types.size},types=${types.take(12).joinToString(",")})")
+        if (starts.isNotEmpty() && starts.first().first == 0) {
+            val types = ArrayList<Int>()
+            var valid = true
+            for ((index, start) in starts.withIndex()) {
+                val header = start + starts[index].second
+                val end = starts.getOrNull(index + 1)?.first ?: validSize
+                if (header >= end || !validHeader(header)) { valid = false; break }
+                types.add(data[header].toInt() and 0x1f)
+            }
+            if (valid && types.isNotEmpty()) return NalCheck(true, types.size, "Annex-B(count=${types.size},types=${types.take(12).joinToString(",")})")
         }
-        return NalResult("تعذر تفسير NAL كبنية length-prefixed أو Annex-B")
+        return NalCheck(false, 0, "تعذر تفسير العينة كبنية NAL مكتملة")
     }
 
-    private fun mapSamples(sizes: LongArray, sc: List<Sc>, chunks: LongArray, pts: LongArray, cancel: AtomicBoolean): List<Sample> {
-        require(sc.isNotEmpty() && chunks.isNotEmpty() && sizes.size == pts.size)
+    private fun mapSamples(sizes: LongArray, sc: List<Sc>, chunks: LongArray, pts: LongArray,
+                           descriptionCount: Int, cancel: AtomicBoolean): List<Sample> {
+        require(sc.isNotEmpty() && chunks.isNotEmpty() && sizes.size == pts.size && descriptionCount > 0)
         require(sc.first().first == 1L) { "أول stsc.first_chunk يجب أن يساوي 1" }
         require(sc.zipWithNext().all { (a, b) -> b.first > a.first } &&
-            sc.all { it.first in 1..chunks.size.toLong() && it.perChunk in 1..sizes.size.toLong() }) {
-            "تسلسل stsc غير صالح"
-        }
+            sc.all { it.first in 1..chunks.size.toLong() && it.perChunk in 1..sizes.size.toLong() &&
+                it.descriptionIndex in 1..descriptionCount.toLong() }) { "تسلسل stsc أو sample_description_index غير صالح" }
         var expectedSamples = 0L
         var countRule = 0
         for (ci in chunks.indices) {
+            if (cancel.get()) throw CancellationException()
             while (countRule + 1 < sc.size && sc[countRule + 1].first <= ci + 1L) countRule++
             expectedSamples = Math.addExact(expectedSamples, sc[countRule].perChunk)
         }
-        require(expectedSamples == sizes.size.toLong()) {
-            "stsc يوزع $expectedSamples عينة بينما stsz/stz2 يحتوي ${sizes.size}"
-        }
+        require(expectedSamples == sizes.size.toLong()) { "توزيع stsc لا يطابق عدد عينات stsz/stz2" }
         val out = ArrayList<Sample>(sizes.size)
         var sample = 0
         var rule = 0
@@ -172,7 +232,6 @@ object Mp4PayloadDiagnostics {
             if (cancel.get()) throw CancellationException()
             while (rule + 1 < sc.size && sc[rule + 1].first <= ci + 1L) rule++
             val r = sc[rule]
-            require(r.first <= ci + 1L && r.perChunk > 0L)
             val chunkStart = chunks[ci]
             var off = chunkStart
             val first = sample
@@ -181,7 +240,7 @@ object Mp4PayloadDiagnostics {
                 val size = sizes[sample]
                 require(size in 0..(16L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #" + (sample + 1) + ": " + size }
                 require(off <= Long.MAX_VALUE - size)
-                out.add(Sample(sample, off, size.toInt(), pts[sample], ci + 1, 0))
+                out.add(Sample(sample, off, size.toInt(), pts[sample], ci + 1, 0, r.descriptionIndex))
                 off += size
                 sample++
             }
@@ -227,16 +286,32 @@ object Mp4PayloadDiagnostics {
     }
     private fun nearestIndex(pts:LongArray, targetUs:Long, scale:Long)=nearestIndex(pts,targetUs)
 
-    private fun findAvcConfig(ch:FileChannel, stsd:Box?):ByteArray? {
-        if(stsd==null) return null
-        val descriptionBytes = stsd.end - stsd.payload
-        if (descriptionBytes !in 8L..(4L * 1024L * 1024L)) return null
-        val bytes=read(ch,stsd.payload,descriptionBytes.toInt())
-        for(i in 4 until bytes.size-8) if(bytes[i]==97.toByte()&&bytes[i+1]==118.toByte()&&bytes[i+2]==99.toByte()&&bytes[i+3]==67.toByte()) {
-            val size=((bytes[i-4].toInt() and 255) shl 24) or ((bytes[i-3].toInt() and 255) shl 16) or ((bytes[i-2].toInt() and 255) shl 8) or (bytes[i-1].toInt() and 255)
-            if(size>=8 && i-4+size<=bytes.size) return bytes.copyOfRange(i+4,i-4+size)
+    private fun parseSampleDescriptions(ch: FileChannel, stsd: Box?, cancelled: AtomicBoolean): List<Description> {
+        require(stsd != null && stsd.end - stsd.payload >= 8L) { "stsd مفقود أو مبتور" }
+        require(u32(ch, stsd.payload) == 0L) { "إصدار stsd غير مدعوم" }
+        val count = u32(ch, stsd.payload + 4)
+        require(count in 1..256L) { "عدد sample descriptions خارج الحد الآمن" }
+        val entries = boxes(ch, stsd.payload + 8L, stsd.end, cancelled)
+        require(entries.size == count.toInt()) { "عدد stsd entries لا يطابق entry_count" }
+        return entries.mapIndexed { index, entry ->
+            if (cancelled.get()) throw CancellationException()
+            val codec = entry.type
+            if (codec != "avc1" && codec != "avc3") return@mapIndexed Description(codec, null)
+            val childrenStart = entry.payload + 78L
+            if (childrenStart > entry.end) return@mapIndexed Description(codec, null)
+            val children = boxes(ch, childrenStart, entry.end, cancelled)
+            val avcBox = children.firstOrNull { it.type == "avcC" }
+                ?: return@mapIndexed Description(codec, null)
+            val bytes = read(ch, avcBox.payload, (avcBox.end - avcBox.payload).toInt())
+            if (bytes.size < 7 || (bytes[0].toInt() and 255) != 1) {
+                return@mapIndexed Description(codec, AvcConfig(4, false, "avcC مبتور/إصدار غير مدعوم"))
+            }
+            val lengthMinusOne = bytes[4].toInt() and 3
+            val lengthSize = lengthMinusOne + 1
+            val validLength = lengthSize == 1 || lengthSize == 2 || lengthSize == 4
+            Description(codec, AvcConfig(if (validLength) lengthSize else 4, validLength,
+                if (validLength) "avcC صالح بنيويًا" else "lengthSizeMinusOne محجوز"))
         }
-        return null
     }
     private fun parseSizes(ch: FileChannel, b: Box, c: AtomicBoolean): LongArray {
         require(b.end - b.payload >= 12L) { "جدول الأحجام مبتور" }
@@ -275,7 +350,7 @@ object Mp4PayloadDiagnostics {
     private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<Sc> {
         require(b.end - b.payload >= 8L) { "stsc مبتور" }
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*12<=b.end-b.payload)
-        return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();Sc(u32(ch,b.payload+8+i*12L),u32(ch,b.payload+12+i*12L))}
+        return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();Sc(u32(ch,b.payload+8+i*12L),u32(ch,b.payload+12+i*12L),u32(ch,b.payload+16+i*12L))}
     }
     private fun parseOffsets(ch:FileChannel,b:Box,c:AtomicBoolean):LongArray {
         require(b.end - b.payload >= 8L) { "جدول chunk offsets مبتور" }
