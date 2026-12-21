@@ -54,11 +54,11 @@ object Mp4PayloadDiagnostics {
                         val minf = mc.first { it.type == "minf" }
                         val stbl = boxes(ch, minf.payload, minf.end, cancelled).first { it.type == "stbl" }
                         val tb = boxes(ch, stbl.payload, stbl.end, cancelled)
-                        val stsz = tb.firstOrNull { it.type == "stsz" } ?: error("stsz مفقود")
+                        val sizeBox = tb.firstOrNull { it.type == "stsz" || it.type == "stz2" } ?: error("stsz/stz2 مفقود")
                         val stsc = tb.firstOrNull { it.type == "stsc" } ?: error("stsc مفقود")
                         val offsetsBox = tb.firstOrNull { it.type == "stco" || it.type == "co64" } ?: error("stco/co64 مفقود")
                         val stts = tb.firstOrNull { it.type == "stts" } ?: error("stts مفقود")
-                        val sizes = parseSizes(ch, stsz, cancelled)
+                        val sizes = parseSizes(ch, sizeBox, cancelled)
                         val sc = parseSc(ch, stsc, cancelled)
                         val chunks = parseOffsets(ch, offsetsBox, cancelled)
                         val decodeRuns = parseRuns(ch, stts, false, cancelled)
@@ -202,11 +202,38 @@ object Mp4PayloadDiagnostics {
         }
         return null
     }
-    private fun parseSizes(ch:FileChannel,b:Box,c:AtomicBoolean):LongArray {
-        require(u32(ch,b.payload+4)==0L) { "stsz fixed-size form غير مدعوم في هذا الفحص" }
-        val n=u32(ch,b.payload+8); require(n<=5_000_000)
-        require(12+n*4<=b.end-b.payload)
-        return LongArray(n.toInt()){i->if(i%8192==0&&c.get())throw CancellationException();u32(ch,b.payload+12+i*4L)}
+    private fun parseSizes(ch: FileChannel, b: Box, c: AtomicBoolean): LongArray {
+        require(u32(ch, b.payload) == 0L) { "إصدار جدول الأحجام غير مدعوم" }
+        val n = u32(ch, b.payload + 8)
+        require(n in 1..1_000_000L) { "عدد العينات خارج حد الذاكرة الآمن" }
+        return when (b.type) {
+            "stsz" -> {
+                val fixed = u32(ch, b.payload + 4)
+                if (fixed != 0L) LongArray(n.toInt()) { fixed }
+                else {
+                    require(12L + n * 4L <= b.end - b.payload)
+                    LongArray(n.toInt()) { i ->
+                        if (i % 8192 == 0 && c.get()) throw CancellationException()
+                        u32(ch, b.payload + 12L + i * 4L)
+                    }
+                }
+            }
+            "stz2" -> {
+                val fieldSize = u8(ch, b.payload + 7)
+                require(fieldSize == 4 || fieldSize == 8 || fieldSize == 16) { "stz2 field_size غير صالح" }
+                val bytes = when (fieldSize) { 4 -> (n + 1L) / 2L; 8 -> n; else -> n * 2L }
+                require(12L + bytes <= b.end - b.payload)
+                LongArray(n.toInt()) { i ->
+                    if (i % 8192 == 0 && c.get()) throw CancellationException()
+                    when (fieldSize) {
+                        4 -> { val v = u8(ch, b.payload + 12L + i / 2L); if (i % 2 == 0) (v ushr 4).toLong() else (v and 15).toLong() }
+                        8 -> u8(ch, b.payload + 12L + i).toLong()
+                        else -> { val p = b.payload + 12L + i * 2L; ((u8(ch, p) shl 8) or u8(ch, p + 1)).toLong() }
+                    }
+                }
+            }
+            else -> error("نوع جدول أحجام غير مدعوم")
+        }
     }
     private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<Sc> {
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*12<=b.end-b.payload)
