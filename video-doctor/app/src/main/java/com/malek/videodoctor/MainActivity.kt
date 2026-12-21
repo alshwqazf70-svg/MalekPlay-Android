@@ -212,7 +212,6 @@ class MainActivity : Activity() {
         val cancellation = AtomicBoolean(false)
         scanCancellation = cancellation
         chooseButton.isEnabled = false
-        chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
@@ -358,6 +357,7 @@ class MainActivity : Activity() {
         busy = true
         val cancellation = AtomicBoolean(false)
         scanCancellation = cancellation
+        chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
