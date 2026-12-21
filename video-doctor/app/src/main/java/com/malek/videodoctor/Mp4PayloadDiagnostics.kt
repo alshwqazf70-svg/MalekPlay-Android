@@ -67,6 +67,7 @@ object Mp4PayloadDiagnostics {
                         val pts = presentationTimes(sizes.size, decodeRuns, compRuns, timescale, cancelled)
                         require(pts.size == sizes.size) { "تغطية جداول التوقيت لا تطابق عدد العينات" }
                         val samples = mapSamples(sizes, sc, chunks, pts, cancelled)
+                        progress("اكتملت مطابقة جداول الفيديو؛ جارٍ تحديد العينات المرجعية.")
                         val avc = findAvcConfig(ch, tb.firstOrNull { it.type == "stsd" })
                         val lengthSize = avc?.let { ((it[4].toInt() and 3) + 1) } ?: 4
                         out.append("\nالمسار $trackNo: video/avc | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
@@ -90,6 +91,7 @@ object Mp4PayloadDiagnostics {
                         for (idx in chosen.sorted()) {
                             check(cancelled, started, context)
                             val s = samples[idx]
+                            progress("فحص العينة #${idx + 1} من ${chosen.size} عينة مرجعية.")
                             val inMdat = mdats.any { s.offset >= it.first && s.offset + s.size <= it.second }
                             val next = samples.getOrNull(idx+1)
                             val boundaryOk = if (next != null && next.chunk == s.chunk) s.offset + s.size <= next.offset
@@ -182,17 +184,20 @@ object Mp4PayloadDiagnostics {
     }
 
     private fun presentationTimes(n:Int, stts:List<Run>, ctts:List<Run>, scale:Long, cancel:AtomicBoolean):LongArray {
+        require(scale > 0L)
+        require(stts.sumOf { it.count } == n.toLong()) { "مجموع stts لا يطابق عدد العينات" }
+        if (ctts.isNotEmpty()) require(ctts.sumOf { it.count } == n.toLong()) { "مجموع ctts لا يطابق عدد العينات" }
         val result=LongArray(n); var index=0; var dts=0L
         for(r in stts) repeat(r.count.toInt()) {
             if(index>=n) return@repeat
             if(index%8192==0 && cancel.get()) throw CancellationException()
-            result[index++]=dts; dts+=r.value
+            result[index++]=dts; dts=Math.addExact(dts,r.value)
         }
         require(index==n) { "stts لا يغطي جميع العينات" }
         if(ctts.isNotEmpty()) {
             index=0
             for(r in ctts) repeat(r.count.toInt()) {
-                if(index<n) result[index++]+=r.value
+                if(index<n) result[index++]=Math.addExact(result[index],r.value)
             }
             require(index==n) { "ctts لا يغطي جميع العينات" }
         }
@@ -262,7 +267,14 @@ object Mp4PayloadDiagnostics {
     private fun parseRuns(ch:FileChannel,b:Box,composition:Boolean,c:AtomicBoolean):List<Run> {
         val version=u8(ch,b.payload); require(version==0 || (composition&&version==1))
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*8<=b.end-b.payload)
-        return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();val p=b.payload+8+i*8L;val raw=u32(ch,p+4);Run(u32(ch,p),if(composition&&version==1)raw.toInt().toLong() else raw)}
+        return (0 until n.toInt()).map{i->
+            if(i%8192==0&&c.get())throw CancellationException()
+            val p=b.payload+8+i*8L
+            val count=u32(ch,p)
+            require(count in 1..1_000_000L) { "عدد عينات run غير صالح" }
+            val raw=u32(ch,p+4)
+            Run(count,if(composition&&version==1)raw.toInt().toLong() else raw)
+        }
     }
     private fun boxes(ch:FileChannel,start:Long,end:Long,c:AtomicBoolean):List<Box>{
         val a=mutableListOf<Box>();var p=start
