@@ -355,7 +355,9 @@ object Mp4PayloadDiagnostics {
             val bytes = read(ch, avcBox.payload, avcBytes.toInt())
             val lengthSize = avcLengthSizeFromConfig(bytes, allowInBandParameterSets = codec == "avc3")
             Description(codec, AvcConfig(lengthSize ?: 4, lengthSize != null,
-                if (lengthSize != null) "avcC وسلاسل SPS/PPS صالحة بنيويًا" else "avcC أو SPS/PPS مبتور/غير صالح"))
+                if (lengthSize == null) "avcC أو SPS/PPS مبتور/غير صالح"
+                else if (codec == "avc3") "avcC صالح؛ قد تكون SPS/PPS داخل العينات"
+                else "avcC وسلاسل SPS/PPS صالحة بنيويًا"))
         }
     }
     private fun parseSizes(ch: FileChannel, b: Box, c: AtomicBoolean): LongArray {
