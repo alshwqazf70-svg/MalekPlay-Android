@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -22,6 +23,8 @@ class MainActivity : Activity() {
     private lateinit var repairButton: Button
     private lateinit var decodeButton: Button
     private lateinit var saveButton: Button
+    private lateinit var cancelButton: Button
+    @Volatile private var scanCancellation: AtomicBoolean? = null
     private var input: Uri? = null
     private var busy = false
 
@@ -64,6 +67,15 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runDecodeScan() }
         }
+        cancelButton = Button(this).apply {
+            text = "إلغاء الفحص الجاري"
+            isEnabled = false
+            setOnClickListener {
+                scanCancellation?.set(true)
+                text = "جارٍ إيقاف الفحص بأمان..."
+                isEnabled = false
+            }
+        }
         saveButton = Button(this).apply {
             text = "إنشاء نسخة MP4 مُعاد تغليفها"
             isEnabled = false
@@ -87,6 +99,7 @@ class MainActivity : Activity() {
         root.addView(choose)
         root.addView(repairButton)
         root.addView(decodeButton)
+        root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(report)
         setContentView(ScrollView(this).apply { addView(root) })
@@ -166,19 +179,35 @@ class MainActivity : Activity() {
         val uri = input ?: return
         if (busy) return
         busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\nقد يستغرق عدة دقائق. أوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\nالحد الوقائي 10 دقائق لكل مسار، والتوقف التلقائي عند انعدام التقدم 45 ثانية.\nأوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
         worker.execute {
-            val result = DecodeDiagnostics.scan(
-                this, uri, 40L * 60L * 1_000_000L, 59L * 60L * 1_000_000L
-            ) { progress -> runOnUiThread { report.text = progress } }
+            val result = try {
+                DecodeDiagnostics.scan(
+                    this, uri, 40L * 60L * 1_000_000L, 59L * 60L * 1_000_000L,
+                    cancellation
+                ) { progress ->
+                    runOnUiThread {
+                        if (!cancellation.get()) report.text = progress
+                    }
+                }
+            } catch (t: Throwable) {
+                "تعذر إكمال الفحص: " + t.javaClass.simpleName + ": " + (t.message ?: "خطأ غير معروف")
+            }
             runOnUiThread {
                 report.text = result
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 saveButton.isEnabled = true
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
                 busy = false
             }
         }
@@ -240,7 +269,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        worker.shutdown()
+        scanCancellation?.set(true)
+        worker.shutdownNow()
         super.onDestroy()
     }
 
