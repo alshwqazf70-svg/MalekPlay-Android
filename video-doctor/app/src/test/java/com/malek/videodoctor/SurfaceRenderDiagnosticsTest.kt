@@ -51,5 +51,7 @@ class SurfaceRenderDiagnosticsTest {
         assertEquals(false, shouldRenderSurfaceFrame(999_999L, 1_000_000L, 2_000_000L, false))
         assertEquals(false, shouldRenderSurfaceFrame(2_000_001L, 1_000_000L, 2_000_000L, false))
         assertEquals(false, shouldRenderSurfaceFrame(1_500_000L, 1_000_000L, 2_000_000L, true))
+        assertEquals(false, shouldRenderSurfaceFrame(2_000_000L, 1_000_000L, 2_000_000L, false, true))
+        assertEquals(true, shouldRenderSurfaceFrame(2_000_000L, 1_000_000L, 2_000_000L, false, false))
     }
 }
