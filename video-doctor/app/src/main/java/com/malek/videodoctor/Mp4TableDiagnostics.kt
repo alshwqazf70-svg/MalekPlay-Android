@@ -87,7 +87,7 @@ object Mp4TableDiagnostics {
                         if (!tables.hasStsz && !tables.hasStz2) issues += "جدول أحجام العينات stsz/stz2 مفقود"
                         if (tables.hasStsz && tables.hasStz2) issues += "وجود stsz وstz2 معًا؛ يجب مراجعة الجدول"
                         if (!tables.hasStsc) issues += "stsc مفقود"
-                        issues += validateStscEntries(tables.stsc.map { Triple(it.firstChunk, it.samplesPerChunk, it.descriptionIndex) }, tables.chunkOffsets.size.toLong(), tables.sampleDescriptionCount)
+                        issues += validateStscEntries(tables.stsc.map { Triple(it.firstChunk, it.samplesPerChunk, it.descriptionIndex) }, tables.chunkOffsets.size.toLong(), tables.sampleDescriptionCount, sizes.size.toLong())
                         if (!tables.hasChunkOffsets) issues += "stco/co64 مفقود"
                         if (!tables.hasStts) issues += "stts مفقود"
                         if (tables.stsc.isEmpty()) issues += "stsc بلا entries"
@@ -339,7 +339,7 @@ object Mp4TableDiagnostics {
         return declared
     }
 
-    internal fun validateStscEntries(entries: List<Triple<Long, Long, Long>>, chunkCount: Long, descriptionCount: Long): List<String> {
+    internal fun validateStscEntries(entries: List<Triple<Long, Long, Long>>, chunkCount: Long, descriptionCount: Long, sampleCount: Long): List<String> {
         val issues = mutableListOf<String>()
         if (entries.isEmpty()) return listOf("stsc بلا entries")
         if (entries[0].first != 1L) issues += "أول stsc.first_chunk يجب أن يساوي 1"
@@ -352,6 +352,17 @@ object Mp4TableDiagnostics {
             if (description < 1L || description > descriptionCount) issues += "stsc.sample_description_index خارج stsd عند entry ${index + 1}"
             previous = first
         }
+        var expectedSamples = 0L
+        entries.forEachIndexed { index, entry ->
+            val first = entry.first
+            val last = if (index + 1 < entries.size) entries[index + 1].first - 1L else chunkCount
+            val chunksInRun = (last - first + 1L).coerceAtLeast(0L)
+            if (entry.second > 0L && chunksInRun > 0L) {
+                val addition = if (chunksInRun > Long.MAX_VALUE / entry.second) Long.MAX_VALUE else chunksInRun * entry.second
+                expectedSamples = safeAdd(expectedSamples, addition)
+            }
+        }
+        if (expectedSamples != sampleCount) issues += "stsc يوزع $expectedSamples عينة بينما جدول الأحجام يحتوي $sampleCount"
         return issues.distinct()
     }
     private fun parseStsc(ch: FileChannel, b: Box): List<Stsc> {
