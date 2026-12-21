@@ -113,6 +113,7 @@ object DecodeDiagnostics {
         var prerollSamples = 0L
         var postrollSamples = 0L
         var outputBuffers = 0L
+        var eosBuffersWithData = 0L
         var nonEmptyOutputBuffers = 0L
         var nonEmptyOutputsInRange = 0L
         var decodedBytesTotal = 0L
@@ -244,35 +245,37 @@ object DecodeDiagnostics {
                         val pts = info.presentationTimeUs
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val codecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        if (!eos && !codecConfig) {
+                        val hasDecodedData = !codecConfig && info.size > 0
+                        if (hasDecodedData) {
+                            if (eos) eosBuffersWithData++
                             if (pts == 0L) zeroPtsOutputs++
-                            if (info.size > 0) {
-                                nonEmptyOutputBuffers++
-                                decodedBytesTotal += info.size.toLong()
-                            }
+                            nonEmptyOutputBuffers++
+                            decodedBytesTotal += info.size.toLong()
                         }
-                        if (!eos && !codecConfig && pts in startUs..endUs) {
+                        // EOS may be attached to the final non-empty decoded frame.
+                        // Count that frame, but never count an empty EOS marker as a picture.
+                        if (!codecConfig && pts in startUs..endUs) {
                             outputInRange++
-                            if (info.size > 0) {
+                            if (hasDecodedData) {
                                 nonEmptyOutputsInRange++
                                 decodedBytesInRange += info.size.toLong()
-                            }
-                            if (firstOutputUs < 0L) firstOutputUs = pts
-                            minOutputUs = minOf(minOutputUs, pts)
-                            maxOutputUs = maxOf(maxOutputUs, pts)
-                            if (previousOutputUs >= 0L) {
-                                val delta = pts - previousOutputUs
-                                when {
-                                    delta < 0L -> outputRegressions++
-                                    delta == 0L -> outputDuplicates++
-                                    else -> {
-                                        outputLargestGapUs = max(outputLargestGapUs, delta)
-                                        if (outputDeltas.size < 100_000) outputDeltas.add(delta)
+                                if (firstOutputUs < 0L) firstOutputUs = pts
+                                minOutputUs = minOf(minOutputUs, pts)
+                                maxOutputUs = maxOf(maxOutputUs, pts)
+                                if (previousOutputUs >= 0L) {
+                                    val delta = pts - previousOutputUs
+                                    when {
+                                        delta < 0L -> outputRegressions++
+                                        delta == 0L -> outputDuplicates++
+                                        else -> {
+                                            outputLargestGapUs = max(outputLargestGapUs, delta)
+                                            if (outputDeltas.size < 100_000) outputDeltas.add(delta)
+                                        }
                                     }
                                 }
+                                previousOutputUs = pts
+                                lastOutputUs = pts
                             }
-                            previousOutputUs = pts
-                            lastOutputUs = pts
                         }
                         try {
                             codec.releaseOutputBuffer(outputIndex, false)
@@ -289,8 +292,8 @@ object DecodeDiagnostics {
                 if (didWork) lastActivityAt = SystemClock.elapsedRealtime()
             }
 
-            if (samplesFed == 0L || outputBuffers == 0L) {
-                throw IllegalStateException("لم ينتج المفكك عينات إدخال أو مخازن إخراج؛ تحقق من النطاق وترميز المسار.")
+            if (samplesFed == 0L || outputBuffers == 0L || nonEmptyOutputsInRange == 0L) {
+                throw IllegalStateException("لم ينتج المفكك بيانات إخراج غير فارغة داخل النطاق؛ لا يمكن اعتبار الفحص ناجحًا لهذا المسار.")
             }
             val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
             val medianDeltaUs = median(outputDeltas)
@@ -305,7 +308,8 @@ object DecodeDiagnostics {
                 append("عينات الإدخال ضمن النطاق: ").append(samplesFed).append("\n")
                 append("عينات ما قبل نقطة البداية (تهيئة المراجع): ").append(prerollSamples).append("\n")
                 append("عينات ما بعد نهاية النطاق (إعادة ترتيب إطارات الفيديو): ").append(postrollSamples).append("\n")
-                append("مخازن الإخراج الكلية: ").append(outputBuffers).append("\n")
+                append("مخازن الإخراج الكلية (بما فيها EOS): ").append(outputBuffers).append("\n")
+                append("مخازن EOS التي حملت بيانات فعلية: ").append(eosBuffersWithData).append("\n")
                 append("مخازن الإخراج ذات PTS داخل النطاق: ").append(outputInRange).append("\n")
                 append("مخازن الإخراج غير الفارغة (كل التوقيتات): ").append(nonEmptyOutputBuffers).append("\n")
                 append("مخازن الإخراج غير الفارغة داخل النطاق: ").append(nonEmptyOutputsInRange).append("\n")
