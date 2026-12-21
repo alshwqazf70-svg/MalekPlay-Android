@@ -7,12 +7,12 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.malek.videodoctor"
-        minSdk = 24
-        ndk { abiFilters += listOf("arm64-v8a") }
+        minSdk = 23
         targetSdk = 35
         versionCode = 21
         versionName = "0.7.0"
     }
+    ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -57,6 +57,7 @@ object FFmpegDiagnostics {
             val completed = AtomicReference<FFmpegSession?>(null)
             val logLines = java.util.Collections.synchronizedList(mutableListOf<String>())
             val startedAt = SystemClock.elapsedRealtime()
+            val lastMediaTimeMs = AtomicLong(0L)
             val session = FFmpegKit.executeWithArgumentsAsync(
                 args,
                 { finished ->
@@ -72,6 +73,7 @@ object FFmpegDiagnostics {
                 { stats ->
                     val elapsed = (SystemClock.elapsedRealtime() - startedAt) / 1000L
                     val time = stats.time
+                    lastMediaTimeMs.accumulateAndGet(time, ::maxOf)
                     onProgress(
                         "اختبار FFmpeg المستقل جارٍ...\n" +
                         "الوقت المنقضي: ${elapsed}s | موضع فك الترميز: ${time} ms\n" +
@@ -104,19 +106,28 @@ object FFmpegDiagnostics {
                 it.contains("corrupt", true) || it.contains("conceal", true) ||
                 it.contains("non-monoton", true) || it.contains("missing", true)
             }.take(80)
-            val success = ReturnCode.isSuccess(finished.returnCode)
+            val returnCodeSuccess = ReturnCode.isSuccess(finished.returnCode)
+            val expectedDurationMs = (endUs - startUs) / 1000L
+            val finalMediaTimeMs = lastMediaTimeMs.get()
+            val reachedRequestedEnd = finalMediaTimeMs >= (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
+            val success = returnCodeSuccess && reachedRequestedEnd
             return buildString {
                 appendLine("اختبار FFmpeg المستقل — MP4 demux + software decode")
                 appendLine("النطاق المطلوب: ${startSeconds}s إلى ${String.format(java.util.Locale.US, "%.3f", endUs / 1_000_000.0)}s")
-                appendLine("المدة: ${finished.duration} ms")
+                appendLine("زمن التنفيذ الفعلي: ${finished.duration} ms")
+                appendLine("آخر موضع وسائط أبلغ عنه FFmpeg: ${finalMediaTimeMs} ms من أصل ${expectedDurationMs} ms مطلوبة")
                 appendLine("رمز الخروج: ${finished.returnCode}")
-                appendLine("النتيجة: " + if (success) "اكتمل فك الترميز للنطاق المحدد دون فشل نهائي." else "فشل FFmpeg في إكمال فك الترميز.")
+                appendLine("النتيجة: " + when {
+                    !returnCodeSuccess -> "فشل FFmpeg في إكمال فك الترميز (رمز خروج غير ناجح)."
+                    !reachedRequestedEnd -> "انتهت الجلسة دون الوصول إلى نهاية النطاق المطلوب؛ لا نعد هذا نجاحًا."
+                    else -> "اكتمل فك الترميز ووصل تقدم الوسائط إلى نهاية النطاق المطلوب."
+                })
                 appendLine()
                 appendLine("تحذيرات/أخطاء FFmpeg ذات الصلة:")
                 if (warnings.isEmpty()) appendLine("لم يسجل FFmpeg رسائل خطأ/فساد/إخفاء أخطاء ضمن السجل الملتقط.")
                 else warnings.forEach { appendLine(it) }
                 appendLine()
-                appendLine("مهم: نجاح FFmpeg هنا يثبت أن مسار FFmpeg استطاع قراءة وفك المسارات في هذا النطاق؛ لا يثبت وحده سلامة كل إطار بصريًا أو إصلاح الملف.")
+                appendLine("مهم: هذا يثبت تقدم مفكك FFmpeg حتى نهاية النطاق فقط؛ لا يثبت وحده سلامة كل إطار بصريًا أو إصلاح الملف.")
                 appendLine("الملف الأصلي فُتح بوضع القراءة فقط ولم تُنشأ نسخة معدلة.")
                 if (!success && logCopy.isNotEmpty()) {
                     appendLine()
