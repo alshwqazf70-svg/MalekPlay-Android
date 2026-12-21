@@ -69,7 +69,7 @@ object Mp4PayloadDiagnostics {
                         val samples = mapSamples(sizes, sc, chunks, pts, cancelled)
                         progress("اكتملت مطابقة جداول الفيديو؛ جارٍ تحديد العينات المرجعية.")
                         val avc = findAvcConfig(ch, tb.firstOrNull { it.type == "stsd" })
-                        val lengthSize = avc?.let { ((it[4].toInt() and 3) + 1) } ?: 4
+                        val lengthSize = avc?.takeIf { it.size > 4 }?.let { ((it[4].toInt() and 3) + 1).takeIf { width -> width == 1 || width == 2 || width == 4 } } ?: 4
                         out.append("\nالمسار $trackNo: video/avc | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
                         out.append("حقل طول NAL من avcC: ${if (avc != null) "$lengthSize bytes" else "avcC غير مستخرج؛ جُرّبت أطوال 4/2/1"}\n")
                         val targets = listOf(startUs - 2_000_000L, startUs,
@@ -156,6 +156,15 @@ object Mp4PayloadDiagnostics {
             sc.all { it.first in 1..chunks.size.toLong() && it.perChunk in 1..sizes.size.toLong() }) {
             "تسلسل stsc غير صالح"
         }
+        var expectedSamples = 0L
+        var countRule = 0
+        for (ci in chunks.indices) {
+            while (countRule + 1 < sc.size && sc[countRule + 1].first <= ci + 1L) countRule++
+            expectedSamples = Math.addExact(expectedSamples, sc[countRule].perChunk)
+        }
+        require(expectedSamples == sizes.size.toLong()) {
+            "stsc يوزع $expectedSamples عينة بينما stsz/stz2 يحتوي ${sizes.size}"
+        }
         val out = ArrayList<Sample>(sizes.size)
         var sample = 0
         var rule = 0
@@ -220,7 +229,9 @@ object Mp4PayloadDiagnostics {
 
     private fun findAvcConfig(ch:FileChannel, stsd:Box?):ByteArray? {
         if(stsd==null) return null
-        val bytes=read(ch,stsd.payload,(stsd.end-stsd.payload).toInt())
+        val descriptionBytes = stsd.end - stsd.payload
+        if (descriptionBytes !in 8L..(4L * 1024L * 1024L)) return null
+        val bytes=read(ch,stsd.payload,descriptionBytes.toInt())
         for(i in 4 until bytes.size-8) if(bytes[i]==97.toByte()&&bytes[i+1]==118.toByte()&&bytes[i+2]==99.toByte()&&bytes[i+3]==67.toByte()) {
             val size=((bytes[i-4].toInt() and 255) shl 24) or ((bytes[i-3].toInt() and 255) shl 16) or ((bytes[i-2].toInt() and 255) shl 8) or (bytes[i-1].toInt() and 255)
             if(size>=8 && i-4+size<=bytes.size) return bytes.copyOfRange(i+4,i-4+size)
