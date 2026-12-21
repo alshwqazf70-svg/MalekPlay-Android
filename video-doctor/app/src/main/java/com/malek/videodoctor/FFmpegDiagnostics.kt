@@ -62,7 +62,7 @@ object FFmpegDiagnostics {
 
             val inputPath = "/proc/self/fd/${pfd.fd}"
             val startSeconds = String.format(Locale.US, "%.6f", startUs / 1_000_000.0)
-            val endSeconds = String.format(Locale.US, "%.3f", endUs / 1_000_000.0)
+            val endSeconds = String.format(Locale.US, "%.6f", endUs / 1_000_000.0)
             val durationSeconds = String.format(Locale.US, "%.6f", (endUs - startUs) / 1_000_000.0)
             val args = arrayOf(
                 "-hide_banner", "-nostdin", "-v", "info",
@@ -154,7 +154,6 @@ object FFmpegDiagnostics {
                     }
                 }
                 if (cancelled.get()) throw java.util.concurrent.CancellationException()
-                if (timedOut) throw IllegalStateException("تجاوز الاختبار الحد الوقائي البالغ 20 دقيقة.")
             } finally {
                 activeSessionId.compareAndSet(session.sessionId, -1L)
             }
@@ -169,12 +168,14 @@ object FFmpegDiagnostics {
             val returnCodeSuccess = ReturnCode.isSuccess(finished.returnCode)
             val expectedDurationMs = (endUs - startUs) / 1000L
             val finalMediaTimeMs = lastMediaTimeMs.get()
-            val reachedRequestedEnd = finalMediaTimeMs >=
-                (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
+            // A 1% tolerance would hide an early stop of more than 11 seconds in a
+            // 19-minute scan. Use 0.1%, with a 1.5-second floor and 5-second ceiling.
+            val endToleranceMs = minOf(5_000L, maxOf(1_500L, expectedDurationMs / 1_000L))
+            val reachedRequestedEnd = finalMediaTimeMs >= (expectedDurationMs - endToleranceMs)
             val hasAudioTrack = audioTrackDetected.get()
             val videoDecoded = videoFrames.get() > 0L
             val audioDecoded = !hasAudioTrack || audioFrames.get() > 0L
-            val success = returnCodeSuccess && reachedRequestedEnd && videoDecoded && audioDecoded
+            val success = !timedOut && returnCodeSuccess && reachedRequestedEnd && videoDecoded && audioDecoded
             val spansKnownFailure = endUs > (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong() &&
                 startUs < (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong()
 
@@ -196,9 +197,12 @@ object FFmpegDiagnostics {
                     appendLine("النطاق لا يعبر نقطة المقارنة المعروفة 42:29.647؛ وسّع النطاق لتضمينها.")
                 }
                 appendLine("حالة جلسة FFmpeg: ${sessionState}")
+                if (timedOut) appendLine("سبب الإيقاف: تجاوز الحد الوقائي 20 دقيقة؛ تم إيقاف FFmpeg مع الاحتفاظ بالتشخيصات.")
+                appendLine("هامش السماح للوصول إلى نهاية النطاق: ${endToleranceMs} ms")
                 appendLine("رمز خروج FFmpeg: ${finished.returnCode}")
                 appendLine("مكدس فشل FFmpegKit: " + if (failStackTrace.isBlank()) "لا يوجد" else failStackTrace.take(6000))
                 appendLine("النتيجة: " + when {
+                    timedOut -> "تجاوز الاختبار الحد الوقائي البالغ 20 دقيقة؛ التقرير جزئي ولا يعد نجاحًا."
                     !returnCodeSuccess -> "فشل FFmpeg في إكمال فك الترميز (رمز خروج غير ناجح)."
                     !reachedRequestedEnd -> "انتهت الجلسة دون الوصول إلى نهاية النطاق المطلوب؛ لا نعد هذا نجاحًا."
                     !videoDecoded -> "لم يرصد الاختبار أي إطار فيديو مفكوك."
