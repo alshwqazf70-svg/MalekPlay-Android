@@ -255,6 +255,9 @@ class MainActivity : Activity() {
                     if (format.containsKey(MediaFormat.KEY_WIDTH)) report.append(" | ").append(format.getInteger(MediaFormat.KEY_WIDTH)).append("×").append(format.getInteger(MediaFormat.KEY_HEIGHT))
                     if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) report.append(" | معدل الصوت: ").append(format.getInteger(MediaFormat.KEY_SAMPLE_RATE)).append(" Hz")
                     if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) report.append(" | القنوات: ").append(format.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                    if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) report.append(" | FPS: ").append(format.getInteger(MediaFormat.KEY_FRAME_RATE))
+                    if (format.containsKey(MediaFormat.KEY_BIT_RATE)) report.append(" | Bitrate: ").append(format.getInteger(MediaFormat.KEY_BIT_RATE)).append(" bit/s")
+                    if (format.containsKey(MediaFormat.KEY_ROTATION)) report.append(" | الدوران: ").append(format.getInteger(MediaFormat.KEY_ROTATION)).append("°")
                 } catch (_: Throwable) {}
                 report.append("\n")
 
@@ -347,6 +350,7 @@ class MainActivity : Activity() {
             cancelButton.isEnabled = false
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
+            saveButton.isEnabled = canRemux
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -385,7 +389,7 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\\nلا تغلق التطبيق."
+        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\nلا تغلق التطبيق."
         worker.execute {
             var extractor: MediaExtractor? = null
             var muxer: MediaMuxer? = null
@@ -442,7 +446,7 @@ class MainActivity : Activity() {
                 muxerStarted = false
                 "اكتملت محاولة إعادة التغليف. عدد العينات المكتوبة: $samplesWritten. اختبر النسخة عند موضع التوقف؛ إعادة التغليف لا تصلح تلف بيانات الترميز."
             } catch (t: Throwable) {
-                "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\\nاحتفظ بالأصل؛ لم يتم تعديله. إذا أُنشئ ملف وجهة جزئي، احذفه قبل إعادة المحاولة."
+                "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nاحتفظ بالأصل؛ لم يتم تعديله. إذا أُنشئ ملف وجهة جزئي، احذفه قبل إعادة المحاولة."
             } finally {
                 if (muxerStarted) {
                     try { muxer?.stop() } catch (_: Throwable) {}
