@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var crossCheckButton: Button
     private lateinit var payloadButton: Button
     private lateinit var ffmpegButton: Button
+    private lateinit var rescueButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -114,6 +115,18 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runPayloadScan() }
         }
+        rescueButton = Button(this).apply {
+            text = "إصلاح وإنقاذ الفيديو (إنشاء نسخة جديدة)"
+            isEnabled = false
+            setOnClickListener {
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "video/mp4"
+                    putExtra(Intent.EXTRA_TITLE, "Malek_rescued.mp4")
+                }
+                startActivityForResult(i, REQ_REPAIR_OUTPUT)
+            }
+        }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن إدخال كسور مثل 42.5):"
             textSize = 14f
@@ -143,6 +156,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 scanCancellation?.set(true)
                 FFmpegDiagnostics.cancelActive()
+                VideoRescue.cancelActive()
                 text = "جارٍ إيقاف الفحص بأمان..."
                 isEnabled = false
             }
@@ -209,6 +223,7 @@ class MainActivity : Activity() {
         root.addView(crossCheckButton)
         root.addView(payloadButton)
         root.addView(ffmpegButton)
+        root.addView(rescueButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -240,9 +255,12 @@ class MainActivity : Activity() {
             crossCheckButton.isEnabled = true
             payloadButton.isEnabled = true
             ffmpegButton.isEnabled = true
+            rescueButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
+        } else if (requestCode == REQ_REPAIR_OUTPUT) {
+            repairWithFfmpeg(input ?: return, data.data!!)
         }
     }
 
@@ -849,6 +867,52 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Salvages the selected source into a new MP4. The original is opened read-only.
+     * Work is first written to the app cache, then copied to the SAF destination.
+     */
+    private fun repairWithFfmpeg(source: Uri, target: Uri) {
+        if (busy) return
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        listOf(chooseButton, repairButton, decodeButton, surfaceButton, compressedButton,
+            tableButton, crossCheckButton, payloadButton, ffmpegButton, rescueButton, saveButton)
+            .forEach { it.isEnabled = false }
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الإصلاح"
+        report.text = "بدء محاولة إنقاذ الفيديو...\nسيبقى الملف الأصلي للقراءة فقط. قد تستغرق إعادة الترميز وقتًا طويلًا وترفع حرارة الهاتف."
+        worker.execute {
+            val result = try {
+                VideoRescue.repair(this, source, target, cancellation) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغي الإصلاح. الملف الأصلي لم يتغير؛ احذف النسخة الجزئية إذا أُنشئت."
+            } catch (t: Throwable) {
+                "تعذر إكمال الإصلاح: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nالملف الأصلي لم يتغير."
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                repairButton.isEnabled = input != null
+                decodeButton.isEnabled = input != null
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
+                ffmpegButton.isEnabled = input != null
+                rescueButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
+    }
+
     private fun remux(source: Uri, target: Uri) {
         // MediaMuxer(FileDescriptor, ...) was added in API 26. Keep the rest of the
         // read-only diagnostics available on API 24-25 without risking NoSuchMethodError.
@@ -974,5 +1038,6 @@ class MainActivity : Activity() {
         private const val REQ_INPUT = 10
         private const val REQ_OUTPUT = 11
         private const val REQ_SURFACE_TEST = 12
+        private const val REQ_REPAIR_OUTPUT = 13
     }
 }
