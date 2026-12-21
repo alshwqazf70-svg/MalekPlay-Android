@@ -5,8 +5,8 @@ import android.net.Uri
 import android.media.MediaExtractor
 import android.os.Build
 import android.os.PowerManager
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -47,8 +47,8 @@ object Mp4TableDiagnostics {
         val started = SystemClock.elapsedRealtime()
         val lastThermalCheck = AtomicLong(started)
         try {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+            context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { channel ->
                     val fileSize = channel.size()
                     if (fileSize < 16L) return "الملف أصغر من أن يحتوي بنية MP4 صالحة."
                     val top = boxes(channel, 0L, fileSize, cancelled)
@@ -175,8 +175,8 @@ object Mp4TableDiagnostics {
         val lastThermalCheck = AtomicLong(started)
         val extractor = android.media.MediaExtractor()
         try {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+            context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { channel ->
                     val top = boxes(channel, 0L, channel.size(), cancelled)
                     val moov = top.singleOrNull { it.type == "moov" }
                         ?: return "تعذر تحديد صندوق moov واحد."

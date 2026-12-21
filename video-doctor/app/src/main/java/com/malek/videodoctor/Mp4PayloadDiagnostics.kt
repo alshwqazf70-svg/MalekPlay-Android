@@ -3,8 +3,8 @@ package com.malek.videodoctor
 import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -31,8 +31,8 @@ object Mp4PayloadDiagnostics {
         if (startUs < 0 || endUs <= startUs) return "نطاق PTS غير صالح."
         val started = SystemClock.elapsedRealtime()
         try {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+            context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { ch ->
                     val fileSize = ch.size()
                     val top = boxes(ch, 0, fileSize, cancelled)
                     val moov = top.singleOrNull { it.type == "moov" } ?: return "تعذر تحديد moov واحد."
