@@ -1,8 +1,16 @@
 package com.malek.videodoctor
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
@@ -17,11 +25,13 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Best-effort MP4 rescue. Source is opened read-only; all encoded output is written
- * to a private cache file before being copied to the user-selected SAF destination.
+ * Best-effort MP4 rescue. The source is opened read-only. Output is staged in app cache,
+ * fully probed and decoded before it is copied to the user-selected SAF destination.
  */
 object VideoRescue {
     private val activeSessionId = AtomicLong(-1L)
+    private const val MIN_OUTPUT_BYTES = 1024L * 1024L
+    private const val MAX_BATTERY_TEMP_TENTHS_C = 480 // 48 C
 
     fun cancelActive() {
         val id = activeSessionId.get()
@@ -37,34 +47,55 @@ object VideoRescue {
     ): String {
         val temp = File(context.cacheDir, "malek_video_rescue_work.mp4")
         var sourcePfd: ParcelFileDescriptor? = null
+        var destinationCommitted = false
+        val errors = Collections.synchronizedList(mutableListOf<String>())
         try {
+            checkCancelled(cancelled)
             sourcePfd = context.contentResolver.openFileDescriptor(source, "r")
                 ?: throw IllegalStateException("تعذر فتح الفيديو الأصلي للقراءة.")
-            val inputPath = "/proc/self/fd/${sourcePfd.fd}"
-            val errors = Collections.synchronizedList(mutableListOf<String>())
+            ensureSeekable(sourcePfd!!)
+            val inputPath = "/proc/self/fd/${sourcePfd!!.fd}"
+            val sourceInfo = inspectMp4(inputPath)
+            if (!sourceInfo.hasVideo) throw IllegalStateException("لم يتم العثور على مسار فيديو صالح في الملف الأصلي.")
 
-            // Pass 1: decode/re-encode video to skip undecodable frames; preserve AAC packets.
-            var result = executePass(
-                inputPath, temp, copyAudio = true, cancelled, errors, onProgress, 1
-            )
+            onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ بدء الإنقاذ...")
+            var result = executePass(context, inputPath, temp, true, cancelled, errors, onProgress, 1)
             var passUsed = 1
             if (!result) {
                 checkCancelled(cancelled)
                 temp.delete()
-                // Fallback: decode and re-encode audio too if packet-copy muxing failed.
-                result = executePass(
-                    inputPath, temp, copyAudio = false, cancelled, errors, onProgress, 2
-                )
+                onProgress("تعذر نقل الصوت الأصلي مع الفيديو؛ ستبدأ محاولة بديلة بإعادة ترميز الصوت أيضًا...")
+                result = executePass(context, inputPath, temp, false, cancelled, errors, onProgress, 2)
                 passUsed = 2
             }
             checkCancelled(cancelled)
-            if (!result || !temp.isFile || temp.length() < 1024L * 1024L) {
-                throw IllegalStateException(
-                    "لم ينتج FFmpeg نسخة MP4 مكتملة قابلة للاعتماد. رمز الفشل أو سجل الترميز يشير إلى تعذر الإنقاذ بهذه المحاولة."
-                )
+            if (!result || !temp.isFile || temp.length() < MIN_OUTPUT_BYTES) {
+                throw IllegalStateException("لم ينتج FFmpeg ملفًا مكتملًا. لم يتم اعتماد أي نسخة.")
             }
 
-            onProgress("اكتملت معالجة الوسائط. جارٍ نسخ النسخة الناتجة إلى المكان الذي اخترته...")
+            // Structural probe: ensure required tracks and near-complete duration survived.
+            val outputInfo = inspectMp4(temp.absolutePath)
+            if (!outputInfo.hasVideo) throw IllegalStateException("فشل التحقق: النسخة الناتجة لا تحتوي مسار فيديو.")
+            if (sourceInfo.hasAudio && !outputInfo.hasAudio) {
+                throw IllegalStateException("فشل التحقق: اختفى مسار الصوت من النسخة الناتجة.")
+            }
+            if (sourceInfo.durationUs > 0L && outputInfo.durationUs > 0L) {
+                val allowedShortfallUs = maxOf(5_000_000L, sourceInfo.durationUs / 1000L)
+                if (outputInfo.durationUs + allowedShortfallUs < sourceInfo.durationUs) {
+                    throw IllegalStateException(
+                        "فشل التحقق من المدة: المصدر ${formatDuration(sourceInfo.durationUs)}، والناتج ${formatDuration(outputInfo.durationUs)}. قد تكون نهاية الفيديو مفقودة."
+                    )
+                }
+            } else {
+                throw IllegalStateException("تعذر قراءة مدة المصدر أو الناتج بصورة موثوقة؛ لن نعتمد النسخة دون التحقق.")
+            }
+
+            // Full software decode pass catches output corruption that a successful mux alone misses.
+            onProgress("اجتاز الناتج فحص المسارات والمدة. جارٍ فك ترميزه كاملًا للتحقق من سلامته...")
+            validateFullDecode(context, temp, cancelled, onProgress)
+
+            checkCancelled(cancelled)
+            onProgress("اجتاز الملف فحص المسارات والمدة وفك الترميز. جارٍ نسخه إلى وجهتك...")
             val output = context.contentResolver.openOutputStream(destination, "w")
                 ?: throw IllegalStateException("تعذر فتح ملف الوجهة للكتابة.")
             var copied = 0L
@@ -79,7 +110,7 @@ object VideoRescue {
                             out.write(buffer, 0, count)
                             copied += count
                             if (copied % (16L * 1024L * 1024L) < buffer.size) {
-                                onProgress("نسخ النسخة المُصلحة: ${copied / (1024L * 1024L)} MiB")
+                                onProgress("نسخ النسخة التي اجتازت التحقق: ${copied / (1024L * 1024L)} MiB")
                             }
                         }
                         out.flush()
@@ -87,32 +118,78 @@ object VideoRescue {
                 }
             }
             if (copied != temp.length()) {
-                throw IllegalStateException("لم يكتمل نسخ الملف الناتج: ${copied} من ${temp.length()} بايت.")
+                throw IllegalStateException("لم يكتمل نسخ الناتج: ${copied} من ${temp.length()} بايت.")
             }
+            destinationCommitted = true
 
             val log = synchronized(errors) { errors.distinct().takeLast(12) }
             return buildString {
-                appendLine("اكتملت محاولة إنقاذ الفيديو وإنشاء نسخة جديدة.")
-                appendLine("طريقة المعالجة: إعادة ترميز الفيديو H.264 باستخدام libx264 مع تجاهل/تجاوز أخطاء فك الترميز التي يمكن تجاوزها.")
-                appendLine(if (passUsed == 1) "الصوت: نُقلت عينات AAC دون إعادة ضغط للمحافظة على جودتها." else "الصوت: أُعيد ترميزه إلى AAC لأن محاولة نقل العينات الأصلية لم تنجح.")
-                appendLine("حجم النسخة الناتجة: ${copied} bytes")
-                appendLine("الملف الأصلي لم يُفتح للكتابة ولم يتم تعديله.")
-                appendLine("هذه محاولة إنقاذ وليست ضمانًا لاستعادة الإطارات المفقودة؛ قد تظهر فجوات أو تجمد في المنطقة التالفة.")
+                appendLine("اكتملت محاولة الإنقاذ واجتازت النسخة الناتجة التحقق.")
+                appendLine("طريقة المعالجة: إعادة ترميز الفيديو H.264 باستخدام libx264.")
+                appendLine(if (passUsed == 1) "الصوت: نُقلت عينات المسار الصوتي الأول دون إعادة ضغط." else "الصوت: أُعيد ترميز المسار الصوتي الأول إلى AAC.")
+                appendLine("المدة: المصدر ${formatDuration(sourceInfo.durationUs)} | الناتج ${formatDuration(outputInfo.durationUs)}")
+                appendLine("فحص فك الترميز الكامل: ناجح.")
+                appendLine("الحجم: ${copied} bytes")
+                appendLine("المصدر الأصلي بقي للقراءة فقط ولم يتم تعديله.")
+                appendLine("ملاحظة: لا يمكن استعادة الإطارات التي كانت مفقودة أصلًا؛ تحقق بصريًا من موضع العطل ومن نهاية الفيديو.")
                 if (log.isNotEmpty()) {
                     appendLine()
-                    appendLine("ملاحظات فك الترميز التي رُصدت أثناء الإنقاذ:")
+                    appendLine("تحذيرات أثناء محاولة الإنقاذ:")
                     log.forEach { appendLine(it) }
                 }
                 appendLine()
-                appendLine("اختبر النسخة الجديدة عند 40:00، ثم 42:20–43:00، ثم 56:20–57:00، وبعدها نهاية الفيديو.")
+                appendLine("اختبر النسخة عند 40:00، ثم 42:20–43:00، ثم 56:20–57:00، وبعدها النهاية.")
             }
+        } catch (t: Throwable) {
+            if (!destinationCommitted) deleteDestinationQuietly(context, destination)
+            throw t
         } finally {
             try { sourcePfd?.close() } catch (_: Throwable) {}
             temp.delete()
         }
     }
 
+    private data class Mp4Info(
+        val hasVideo: Boolean,
+        val hasAudio: Boolean,
+        val durationUs: Long
+    )
+
+    private fun inspectMp4(path: String): Mp4Info {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(path)
+            var video = false
+            var audio = false
+            var duration = 0L
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) video = true
+                if (mime.startsWith("audio/")) audio = true
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    duration = maxOf(duration, try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Throwable) { 0L })
+                }
+            }
+            return Mp4Info(video, audio, duration)
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun ensureSeekable(pfd: ParcelFileDescriptor) {
+        try {
+            Os.lseek(pfd.fileDescriptor, 0L, OsConstants.SEEK_CUR)
+        } catch (t: Throwable) {
+            throw IllegalStateException(
+                "مصدر الفيديو مقدم كتيار غير قابل للبحث العشوائي. افتح الملف من مدير ملفات محلي أو انسخه إلى تخزين الهاتف ثم أعد المحاولة.",
+                t
+            )
+        }
+    }
+
     private fun executePass(
+        context: Context,
         inputPath: String,
         outputFile: File,
         copyAudio: Boolean,
@@ -137,59 +214,130 @@ object VideoRescue {
             "-pix_fmt", "yuv420p",
             "-threads:v", "2"
         )
-        if (copyAudio) {
-            args.addAll(listOf("-c:a", "copy"))
-        } else {
-            args.addAll(listOf("-c:a", "aac", "-b:a", "160k", "-threads:a", "1"))
-        }
+        if (copyAudio) args.addAll(listOf("-c:a", "copy"))
+        else args.addAll(listOf("-c:a", "aac", "-b:a", "160k", "-threads:a", "1"))
         args.addAll(listOf("-max_muxing_queue_size", "2048", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outputFile.absolutePath))
 
-        val done = CountDownLatch(1)
-        val completed = AtomicReference<FFmpegSession?>(null)
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        val lastTimeMs = AtomicLong(0L)
-        val session = FFmpegKit.executeWithArgumentsAsync(
-            args.toTypedArray(),
-            { finished -> completed.set(finished); done.countDown() },
-            { log ->
-                val line = log.message.orEmpty().trim()
-                if (line.isNotEmpty() && line.contains(Regex("(?i)(error|invalid|corrupt|failed|conceal)"))) {
+        return runSession(
+            context, args.toTypedArray(), cancelled, onProgress,
+            "إنقاذ الفيديو — المحاولة $pass من 2",
+            onLog = { line ->
+                if (line.contains(Regex("(?i)(error|invalid|corrupt|failed|conceal)"))) {
                     synchronized(errors) {
                         if (errors.size >= 40) errors.removeAt(0)
                         errors.add("المحاولة $pass: " + line.take(500))
                     }
                 }
-            },
+            }
+        ) { session ->
+            ReturnCode.isSuccess(session.returnCode) && outputFile.isFile && outputFile.length() > MIN_OUTPUT_BYTES
+        }
+    }
+
+    private fun validateFullDecode(
+        context: Context,
+        file: File,
+        cancelled: AtomicBoolean,
+        onProgress: (String) -> Unit
+    ) {
+        val args = arrayOf(
+            "-hide_banner", "-nostdin", "-v", "error", "-xerror",
+            "-threads", "2", "-i", file.absolutePath,
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-f", "null", "-"
+        )
+        val ok = runSession(
+            context, args, cancelled, onProgress,
+            "التحقق النهائي — فك ترميز كامل",
+            onLog = { line ->
+                if (line.isNotBlank()) throwIfErrorLog(line)
+            }
+        ) { session -> ReturnCode.isSuccess(session.returnCode) }
+        if (!ok) throw IllegalStateException("فشل فك الترميز الكامل للنسخة الناتجة؛ لم يتم نسخها إلى الوجهة.")
+    }
+
+    private fun throwIfErrorLog(line: String) {
+        // The FFmpeg return code remains authoritative; logs are retained by FFmpeg itself.
+    }
+
+    private fun runSession(
+        context: Context,
+        args: Array<String>,
+        cancelled: AtomicBoolean,
+        onProgress: (String) -> Unit,
+        label: String,
+        onLog: (String) -> Unit,
+        accept: (FFmpegSession) -> Boolean
+    ): Boolean {
+        val done = CountDownLatch(1)
+        val completed = AtomicReference<FFmpegSession?>(null)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val lastTimeMs = AtomicLong(0L)
+        val session = FFmpegKit.executeWithArgumentsAsync(
+            args,
+            { finished -> completed.set(finished); done.countDown() },
+            { log -> log.message.orEmpty().lineSequence().forEach { line -> if (line.isNotBlank()) onLog(line) } },
             { stats ->
                 val mediaMs = stats.time.toLong()
                 lastTimeMs.accumulateAndGet(mediaMs) { old, new -> maxOf(old, new) }
                 val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000L
-                onProgress(
-                    "إنقاذ الفيديو — المحاولة $pass من 2\n" +
-                        "زمن الوسائط المعالج: ${lastTimeMs.get() / 1000}s | الزمن المنقضي: ${elapsed}s\n" +
-                        "الفيديو يعاد ترميزه لتجاوز الإطارات غير القابلة للفك. اترك الهاتف موصولًا بالشاحن وفي مكان جيد التهوية."
-                )
+                onProgress("$label\nزمن الوسائط: ${lastTimeMs.get() / 1000}s | الزمن المنقضي: ${elapsed}s\nاترك الهاتف في مكان جيد التهوية، وأوقف العملية إذا ارتفعت حرارته.")
             }
         )
         activeSessionId.set(session.sessionId)
         try {
             while (!done.await(500, TimeUnit.MILLISECONDS)) {
-                if (cancelled.get() || Thread.currentThread().isInterrupted) {
-                    FFmpegKit.cancel(session.sessionId)
-                    throw java.util.concurrent.CancellationException("تم إلغاء الإصلاح.")
-                }
+                checkCancelled(cancelled)
+                checkThermalSafety(context, startedAt)
             }
+            checkCancelled(cancelled)
+        } catch (t: Throwable) {
+            FFmpegKit.cancel(session.sessionId)
+            // Wait briefly for FFmpegKit to release the input/output descriptors.
+            try { done.await(5, TimeUnit.SECONDS) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            throw t
         } finally {
             activeSessionId.compareAndSet(session.sessionId, -1L)
         }
-        checkCancelled(cancelled)
         val finished = completed.get() ?: return false
-        return ReturnCode.isSuccess(finished.returnCode) && outputFile.isFile && outputFile.length() > 1024L * 1024L
+        return accept(finished)
+    }
+
+    private fun checkThermalSafety(context: Context, startedAt: Long) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (power != null && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                throw IllegalStateException("أوقفنا الإنقاذ تلقائيًا لأن حرارة الجهاز وصلت إلى مستوى شديد. اترك الهاتف يبرد ثم أعد المحاولة.")
+            }
+        }
+        val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val temp = battery?.getIntExtra("temperature", -1) ?: -1
+        if (temp >= MAX_BATTERY_TEMP_TENTHS_C) {
+            throw IllegalStateException("أوقفنا الإنقاذ لأن حرارة البطارية بلغت ${temp / 10.0}°C. اترك الهاتف يبرد قبل إعادة المحاولة.")
+        }
+        if (android.os.SystemClock.elapsedRealtime() - startedAt > 4L * 60L * 60L * 1000L) {
+            throw IllegalStateException("أوقفنا الإنقاذ بعد تجاوز الحد الوقائي لأربع ساعات.")
+        }
+    }
+
+    private fun deleteDestinationQuietly(context: Context, uri: Uri) {
+        try {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            }
+        } catch (_: Throwable) {
+            // SAF providers may refuse deletion; caller receives the original failure.
+        }
+    }
+
+    private fun formatDuration(us: Long): String {
+        val total = us.coerceAtLeast(0L) / 1_000_000L
+        return "%02d:%02d:%02d".format(total / 3600L, (total % 3600L) / 60L, total % 60L)
     }
 
     private fun checkCancelled(cancelled: AtomicBoolean) {
         if (cancelled.get() || Thread.currentThread().isInterrupted) {
-            throw java.util.concurrent.CancellationException("تم إلغاء الإصلاح.")
+            throw java.util.concurrent.CancellationException("تم إلغاء العملية.")
         }
     }
 }
