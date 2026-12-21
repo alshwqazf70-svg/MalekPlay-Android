@@ -170,7 +170,7 @@ object Mp4PayloadDiagnostics {
             val take = minOf(r.perChunk, (sizes.size - sample).toLong()).toInt()
             repeat(take) {
                 val size = sizes[sample]
-                require(size in 0..(16L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #\${sample + 1}: \$size" }
+                require(size in 0..(16L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #" + (sample + 1) + ": " + size }
                 require(off <= Long.MAX_VALUE - size)
                 out.add(Sample(sample, off, size.toInt(), pts[sample], ci + 1, 0))
                 off += size
@@ -201,8 +201,13 @@ object Mp4PayloadDiagnostics {
             }
             require(index==n) { "ctts لا يغطي جميع العينات" }
         }
-        // Convert presentation timestamps to microseconds, retaining signed offsets.
-        for(i in result.indices) result[i]=result[i]*1_000_000L/scale
+        // Convert presentation timestamps to microseconds without overflowing intermediate multiplication.
+        for (i in result.indices) {
+            val ticks = result[i]
+            val whole = ticks / scale
+            val remainder = ticks % scale
+            result[i] = Math.addExact(Math.multiplyExact(whole, 1_000_000L), remainder * 1_000_000L / scale)
+        }
         return result
     }
 
@@ -261,7 +266,7 @@ object Mp4PayloadDiagnostics {
     }
     private fun parseOffsets(ch:FileChannel,b:Box,c:AtomicBoolean):LongArray {
         val n=u32(ch,b.payload+4); val w=if(b.type=="co64")8 else 4
-        require(n<=5_000_000&&8+n*w<=b.end-b.payload)
+        require(n<=1_000_000&&8+n*w<=b.end-b.payload)
         return LongArray(n.toInt()){i->if(i%8192==0&&c.get())throw CancellationException();if(w==8) ch.readLong(b.payload+8+i*8L) else u32(ch,b.payload+8+i*4L)}
     }
     private fun parseRuns(ch:FileChannel,b:Box,composition:Boolean,c:AtomicBoolean):List<Run> {
