@@ -1,0 +1,219 @@
+package com.malek.videodoctor
+
+import android.app.Activity
+import android.content.Intent
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var report: TextView
+    private lateinit var repairButton: Button
+    private lateinit var saveButton: Button
+    private var input: Uri? = null
+    private var busy = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(22, 24, 22, 20)
+            setBackgroundColor(0xFF101018.toInt())
+        }
+        val title = TextView(this).apply {
+            text = "Malek Video Doctor"
+            textSize = 24f
+            setTextColor(0xFFE9D5FF.toInt())
+            gravity = Gravity.CENTER
+        }
+        val intro = TextView(this).apply {
+            text = "فحص محلي لملفات MP4 ومحاولة إعادة تغليفها دون إعادة ضغط. لا يتم رفع أي ملف إلى الإنترنت."
+            textSize = 15f
+            setTextColor(0xFFE5E5E5.toInt())
+            setPadding(0, 16, 0, 16)
+        }
+        val choose = Button(this).apply {
+            text = "اختيار ملف الفيديو"
+            setOnClickListener {
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "video/*"
+                }
+                startActivityForResult(i, REQ_INPUT)
+            }
+        }
+        repairButton = Button(this).apply {
+            text = "فحص الملف أولاً"
+            isEnabled = false
+            setOnClickListener { runDiagnostic() }
+        }
+        saveButton = Button(this).apply {
+            text = "إنشاء نسخة MP4 مُعاد تغليفها"
+            isEnabled = false
+            setOnClickListener {
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "video/mp4"
+                    putExtra(Intent.EXTRA_TITLE, "Malek_repaired.mp4")
+                }
+                startActivityForResult(i, REQ_OUTPUT)
+            }
+        }
+        report = TextView(this).apply {
+            text = "اختر الحلقة للبدء. سيبقى الملف الأصلي دون تعديل."
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 18, 0, 18)
+        }
+        root.addView(title)
+        root.addView(intro)
+        root.addView(choose)
+        root.addView(repairButton)
+        root.addView(saveButton)
+        root.addView(report)
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    @Deprecated("Deprecated for API 23 compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        if (requestCode == REQ_INPUT) {
+            input = data.data
+            try { contentResolver.takePersistableUriPermission(data.data!!, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            report.text = "تم اختيار الملف. اضغط فحص الملف أولاً."
+            repairButton.isEnabled = true
+            saveButton.isEnabled = false
+        } else if (requestCode == REQ_OUTPUT) {
+            remux(input ?: return, data.data!!)
+        }
+    }
+
+    private fun runDiagnostic() {
+        val uri = input ?: return
+        if (busy) return
+        busy = true
+        repairButton.isEnabled = false
+        report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nقد تستغرق العملية بعض الوقت."
+        worker.execute {
+            val result = try {
+                val ex = MediaExtractor()
+                contentResolver.openFileDescriptor(uri, "r")!!.use { ex.setDataSource(it.fileDescriptor) }
+                val lines = mutableListOf<String>()
+                lines += "عدد المسارات: ${ex.trackCount}"
+                for (i in 0 until ex.trackCount) {
+                    val f = ex.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: "unknown"
+                    val duration = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 else -1.0
+                    lines += "المسار $i: $mime | المدة: ${"%.2f".format(duration)} ثانية"
+                }
+                val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
+                for (i in 0 until ex.trackCount) ex.selectTrack(i)
+                var samples = 0L
+                var first = -1L
+                var last = -1L
+                var largestGap = 0L
+                while (true) {
+                    buffer.clear()
+                    val size = ex.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    val time = ex.sampleTime
+                    if (first < 0) first = time
+                    if (last >= 0 && time > last) largestGap = maxOf(largestGap, time - last)
+                    last = time
+                    samples++
+                    if (!ex.advance()) break
+                }
+                ex.release()
+                lines += "العينات المقروءة: $samples"
+                if (first >= 0 && last >= first) lines += "نطاق التوقيت المقروء: ${first / 1_000_000.0} إلى ${last / 1_000_000.0} ثانية"
+                if (largestGap > 0) lines += "أكبر فجوة بين طوابع العينات: ${largestGap / 1_000_000.0} ثانية"
+                lines += "تنبيه: هذا فحص للحاوية والعينات، وليس اختبارًا كاملًا لفك ترميز كل إطار."
+                lines.joinToString("\n")
+            } catch (t: Throwable) {
+                "تعذر إكمال الفحص: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nقد يكون هناك تلف في الحاوية أو عينة لا يستطيع Android قراءتها."
+            }
+            runOnUiThread {
+                report.text = result
+                repairButton.isEnabled = true
+                saveButton.isEnabled = true
+                busy = false
+            }
+        }
+    }
+
+    private fun remux(source: Uri, target: Uri) {
+        if (busy) return
+        busy = true
+        saveButton.isEnabled = false
+        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\nلا تغلق التطبيق."
+        worker.execute {
+            var extractor: MediaExtractor? = null
+            var muxer: MediaMuxer? = null
+            val result = try {
+                extractor = MediaExtractor()
+                contentResolver.openFileDescriptor(source, "r")!!.use { extractor.setDataSource(it.fileDescriptor) }
+                contentResolver.openFileDescriptor(target, "w")!!.use { pfd ->
+                    muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    val trackMap = mutableMapOf<Int, Int>()
+                    for (i in 0 until extractor.trackCount) {
+                        val format = extractor.getTrackFormat(i)
+                        val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                        if (mime.startsWith("video/") || mime.startsWith("audio/")) trackMap[i] = muxer!!.addTrack(format)
+                    }
+                    if (trackMap.isEmpty()) throw IllegalStateException("لم يتم العثور على مسارات صوت أو فيديو.")
+                    trackMap.keys.forEach { extractor.selectTrack(it) }
+                    muxer!!.start()
+                    val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
+                    val info = MediaMuxer.BufferInfo()
+                    while (true) {
+                        buffer.clear()
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        val outTrack = trackMap[extractor.sampleTrackIndex]
+                        if (outTrack != null) {
+                            info.offset = 0
+                            info.size = size
+                            info.presentationTimeUs = extractor.sampleTime
+                            info.flags = extractor.sampleFlags
+                            muxer!!.writeSampleData(outTrack, buffer, info)
+                        }
+                        if (!extractor.advance()) break
+                    }
+                    muxer!!.stop()
+                }
+                "اكتملت محاولة إعادة التغليف. اختبر النسخة عند موضع التوقف. إذا بقي العطل، فقد يكون التلف داخل بيانات الترميز نفسها."
+            } catch (t: Throwable) {
+                "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nاحتفظ بالأصل؛ لم يتم تعديله."
+            } finally {
+                try { extractor?.release() } catch (_: Throwable) {}
+                try { muxer?.release() } catch (_: Throwable) {}
+            }
+            runOnUiThread {
+                report.text = result
+                saveButton.isEnabled = true
+                busy = false
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val REQ_INPUT = 10
+        private const val REQ_OUTPUT = 11
+    }
+}
