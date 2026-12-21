@@ -543,7 +543,12 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 report.text = result
-                canRemux = result.contains("video/") || result.contains("audio/")
+                canRemux = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    (result.contains("video/") || result.contains("audio/"))
+                val finalReport = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O &&
+                    (result.contains("video/") || result.contains("audio/"))) {
+                    result + "\\n\\nإعادة التغليف عبر SAF تتطلب Android 8.0 (API 26) أو أحدث؛ بقية فحوصات القراءة فقط متاحة على هذا الجهاز."
+                } else result
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
@@ -763,7 +768,7 @@ class MainActivity : Activity() {
                 "تعذر إكمال الفحص: " + t.javaClass.simpleName + ": " + (t.message ?: "خطأ غير معروف")
             }
             runOnUiThread {
-                report.text = result
+                report.text = finalReport
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
@@ -838,6 +843,12 @@ class MainActivity : Activity() {
     }
 
     private fun remux(source: Uri, target: Uri) {
+        // MediaMuxer(FileDescriptor, ...) was added in API 26. Keep the rest of the
+        // read-only diagnostics available on API 24-25 without risking NoSuchMethodError.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            report.text = "إعادة التغليف عبر SAF تتطلب Android 8.0 (API 26) أو أحدث. لم يتم إنشاء ملف أو تعديل الأصل."
+            return
+        }
         if (busy) return
         busy = true
         val cancellation = AtomicBoolean(false)
