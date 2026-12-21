@@ -75,10 +75,12 @@ object Mp4PayloadDiagnostics {
                         val samples = mapSamples(sizes, sc, chunks, pts, descriptions.size, cancelled)
                         progress("اكتملت مطابقة جداول الفيديو؛ يجري تجهيز فحص جميع عينات النطاق.")
                         out.append("\nالمسار $trackNo: video | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
-                        out.append("أوصاف العينات stsd: ${descriptions.size} | أنواعها: ${descriptions.mapIndexed { i, d -> "${i + 1}:${d.codec}" }.joinToString(", ")}\n")
+                        out.append("أوصاف العينات stsd: ${descriptions.size} | أنواعها وتهيئتها: ${descriptions.mapIndexed { i, d -> "${i + 1}:${d.codec}:${d.avc?.detail ?: "لا يوجد avcC"}" }.joinToString(" | ")}\n")
                         val before = samples.indices.filter { pts[it] < startUs }.maxByOrNull { pts[it] }
                         val after = samples.indices.filter { pts[it] > endUs }.minByOrNull { pts[it] }
                         val region = samples.indices.filter { pts[it] in startUs..endUs }
+                        val descriptionCounts = region.groupingBy { samples[it].descriptionIndex }.eachCount()
+                        out.append("توزيع عينات النطاق حسب sample_description_index: ${descriptionCounts.entries.sortedBy { it.key }.joinToString(", ") { "${it.key}=${it.value}" }}\n")
                         out.append("عينات النطاق المطلوب: ${region.size} | عينة سياقية قبله: ${before?.plus(1) ?: "لا يوجد"} | بعده: ${after?.plus(1) ?: "لا يوجد"}\n")
                         var parsed = 0L
                         var malformed = 0L
@@ -136,7 +138,7 @@ object Mp4PayloadDiagnostics {
                         }
                         out.append("\nنتيجة فحص النطاق الكامل:\n")
                         out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription\n")
-                        out.append("عينات سياق إضافية قبل/بعد النطاق: ${reportSamples.size - region.size}\n")
+                        out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
                         if (failures.isNotEmpty()) {
                             out.append("أمثلة فشل تحليل NAL (حتى 24؛ لا تعني وحدها تلف H.264):\n")
                             failures.forEach { out.append("- ").append(it).append("\n") }
