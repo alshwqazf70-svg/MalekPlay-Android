@@ -326,9 +326,11 @@ object Mp4TableDiagnostics {
                     }
 
                     var completedTracks = 0
+                    var partialTracks = 0
                     for (trackIndex in 0 until trackCount) {
                         val table = tableTracks[trackIndex]
                         if (table == null) {
+                            partialTracks++
                             report.append("المسار ").append(trackIndex).append(" (").append(mimes[trackIndex])
                                 .append("): تعذر تحليل جداول MP4 لهذا المسار.\n\n")
                             continue
@@ -343,13 +345,21 @@ object Mp4TableDiagnostics {
                                 .append(": handler=").append(table.handler)
                                 .append(" لا يطابق MIME=").append(mimes[trackIndex])
                                 .append("؛ لا نعتمد نتائج مطابقة هذا المسار.\n\n")
+                            partialTracks++
                             continue
                         }
-                        completedTracks++
+                        val stoppedAtSafeBoundary = boundaryIndexes[trackIndex] > 0L
+                        val consumedWholeTrack = table.sampleSizes.isNotEmpty() &&
+                            visited[trackIndex] == table.sampleSizes.size.toLong()
+                        val trackComparisonComplete = stoppedAtSafeBoundary || consumedWholeTrack
+                        if (trackComparisonComplete) completedTracks++ else partialTracks++
                         report.append("المسار ").append(trackIndex).append(" (").append(mimes[trackIndex])
                             .append(", track_ID=").append(table.trackId).append(")\n")
                         report.append("عينات جدول الأحجام=").append(table.sampleSizes.size)
                             .append(" | عينات تم تجاوزها من بداية المسار=").append(visited[trackIndex]).append("\n")
+                        report.append("حالة المقارنة: ").append(if (trackComparisonComplete)
+                            if (stoppedAtSafeBoundary) "اكتملت عند حد آمن بعد النطاق" else "وصلت إلى نهاية عينات المسار"
+                            else "جزئية؛ لم يُثبت الوصول إلى حد آمن أو نهاية المسار").append("\n")
                         report.append("داخل نافذة PTS=").append(windowCounts[trackIndex])
                             .append(" | قبلها=").append(beforeCounts[trackIndex])
                             .append(" | بعد النطاق قبل حد التوقف=").append(afterCounts[trackIndex]).append("\n")
@@ -383,7 +393,8 @@ object Mp4TableDiagnostics {
                     }
                     report.append("إجمالي العينات التي مر بها المستخرج=").append(totalVisited)
                         .append(" | وصل إلى نهاية المستخرج=").append(if (reachedEndOfExtractor) "نعم" else "لا؛ توقفت المسارات عند حدود آمنة").append("\n")
-                    report.append("المسارات المكتملة=").append(completedTracks).append("/").append(trackCount).append("\n")
+                    report.append("المسارات المكتملة=").append(completedTracks).append("/").append(trackCount)
+                        .append(" | المسارات الجزئية/غير المطابقة=").append(partialTracks).append("\n")
                     report.append("تنبيه: مطابقة الفهارس تعتمد على ترتيب المسارات الذي يعرضه MediaExtractor مقابل ترتيب trak داخل moov؛ عند وجود مسارات متعددة من النوع نفسه يجب التحقق من track_ID وhandler.\n")
                     report.append("هذه مقارنة بنيوية ثلاثية؛ لا تفك H.264 ولا تثبت سلامة الصورة المعروضة.")
                     return report.toString()
