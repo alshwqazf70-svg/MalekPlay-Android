@@ -469,8 +469,19 @@ class MainActivity : Activity() {
         cancelButton.text = "إلغاء الفحص الجاري"
         report.text = "جارٍ قراءة بايتات عينات الفيديو مباشرة من إزاحاتها داخل mdat...\nالملف الأصلي للقراءة فقط."
         worker.execute {
-            val result = Mp4PayloadDiagnostics.inspect(this, uri, (startMinutes * 60_000_000.0).toLong(), (endMinutes * 60_000_000.0).toLong(), cancellation) { progress ->
-                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            val result = try {
+                Mp4PayloadDiagnostics.inspect(
+                    this, uri,
+                    (startMinutes * 60_000_000.0).toLong(),
+                    (endMinutes * 60_000_000.0).toLong(),
+                    cancellation
+                ) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغي فحص بايتات العينات. الملف الأصلي لم يتم تعديله."
+            } catch (t: Throwable) {
+                "تعذر فحص بايتات العينات: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
             }
             runOnUiThread {
                 report.text = result
@@ -482,6 +493,8 @@ class MainActivity : Activity() {
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 payloadButton.isEnabled = input != null
+                ffmpegButton.isEnabled = input != null
+                rescueButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
