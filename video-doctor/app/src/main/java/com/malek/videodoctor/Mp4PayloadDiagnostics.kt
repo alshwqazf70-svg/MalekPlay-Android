@@ -168,6 +168,10 @@ object Mp4PayloadDiagnostics {
                         val unclassified = (region.size.toLong() - classified).coerceAtLeast(0L)
                         out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | chunks متداخلة في المسار: ${overlappingChunks.size} | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
                         out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
+                        if (contextResults.isNotEmpty()) {
+                            out.append("مقارنة العينات السياقية قبل/بعد النطاق:\\n")
+                            contextResults.forEach { out.append("- ").append(it).append("\\n") }
+                        }
                         if (validExamples.isNotEmpty()) {
                             out.append("أمثلة عينات اجتازت تحليل بنية NAL (حتى 8):\n")
                             validExamples.forEach { out.append("- ").append(it).append("\n") }
