@@ -273,6 +273,59 @@ class MainActivity : Activity() {
         startActivityForResult(launch, REQ_SURFACE_TEST)
     }
 
+
+    private fun runExtractorTableCrossCheck() {
+        val uri = input ?: return
+        if (busy) return
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
+            !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
+        crossCheckButton.isEnabled = false
+        saveButton.isEnabled = false
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "جارٍ مطابقة أحجام العينات من بداية المسارات حتى نهاية النطاق...\nلا تتم قراءة أو تعديل محتوى الملف المضغوط."
+        worker.execute {
+            val result = Mp4TableDiagnostics.crossCheckExtractor(
+                this, uri, (startMinutes * 60_000_000.0).toLong(),
+                (endMinutes * 60_000_000.0).toLong(), cancellation
+            ) { progress ->
+                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                repairButton.isEnabled = input != null
+                decodeButton.isEnabled = input != null
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
+    }
+
     private fun runMp4TableScan() {
         val uri = input ?: return
         if (busy) return
@@ -285,6 +338,7 @@ class MainActivity : Activity() {
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -307,6 +361,8 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -328,6 +384,7 @@ class MainActivity : Activity() {
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -351,6 +408,8 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -517,6 +576,7 @@ class MainActivity : Activity() {
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -560,6 +620,8 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -589,6 +651,7 @@ class MainActivity : Activity() {
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
@@ -607,6 +670,8 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 scanCancellation = null
@@ -626,6 +691,7 @@ class MainActivity : Activity() {
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -711,6 +777,8 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+        crossCheckButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
