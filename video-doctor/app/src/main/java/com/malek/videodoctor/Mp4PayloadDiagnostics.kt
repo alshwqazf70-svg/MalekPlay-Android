@@ -71,8 +71,8 @@ object Mp4PayloadDiagnostics {
                         val lengthSize = avc?.let { ((it[4].toInt() and 3) + 1) } ?: 4
                         out.append("\nالمسار $trackNo: video/avc | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
                         out.append("حقل طول NAL من avcC: ${if (avc != null) "$lengthSize bytes" else "avcC غير مستخرج؛ جُرّبت أطوال 4/2/1"}\n")
-                        val targets = listOf(startUs, 42L*60*1_000_000+29_500_000, 45L*60*1_000_000,
-                            50L*60*1_000_000, 56L*60*1_000_000+30_000_000, endUs)
+                        val targets = listOf(startUs - 2_000_000L, startUs,
+                            startUs + (endUs - startUs) / 2, endUs - 2_000_000L, endUs)
                         val chosen = linkedSetOf<Int>()
                         for (t in targets) {
                             val idx = nearestIndex(pts, t, timescale)
@@ -94,8 +94,10 @@ object Mp4PayloadDiagnostics {
                             val next = samples.getOrNull(idx+1)
                             val boundaryOk = if (next != null && next.chunk == s.chunk) s.offset + s.size <= next.offset
                                 else s.offset + s.size <= s.chunkEnd
-                            val bytes = read(ch, s.offset, s.size)
-                            val nal = inspectNals(bytes, lengthSize)
+                            val safeToRead = inMdat && boundaryOk && s.size in 1..(16 * 1024 * 1024)
+                            val bytes = if (safeToRead) read(ch, s.offset, s.size) else ByteArray(0)
+                            val nal = if (safeToRead) inspectNals(bytes, lengthSize)
+                                else NalResult("تُركت القراءة: العينة خارج mdat أو حدودها/حجمها غير آمن")
                             val prefix = bytes.take(16).joinToString(" ") { "%02X".format(it) }
                             out.append("#${idx+1} PTS=${fmt(s.pts)} size=${s.size} offset=${s.offset} chunk=${s.chunk}")
                                 .append(" mdat=${if(inMdat) "داخل" else "خارج"} sample-boundary=${if(boundaryOk) "OK" else "OVERLAP"}\n")
