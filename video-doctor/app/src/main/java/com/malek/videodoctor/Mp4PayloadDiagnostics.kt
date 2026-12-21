@@ -91,6 +91,7 @@ object Mp4PayloadDiagnostics {
                         var overlap = 0L
                         var unsupportedDescription = 0L
                         val failures = ArrayList<String>()
+                        val validExamples = ArrayList<String>()
                         val contextSamples = listOfNotNull(before, after).distinct()
                         val reportSamples = region + contextSamples
                         out.append("يجري تحليل كل عينة داخل نافذة PTS؛ عينات السياق قبل/بعد تعرض للمقارنة فقط.\n")
@@ -128,7 +129,14 @@ object Mp4PayloadDiagnostics {
                                 }
                                 readSampleBytes(ch, s.offset, bytes, s.size, fileSize)
                                 nal = inspectAvcPayload(bytes, s.size, config.lengthSize)
-                                if (nal.valid) { if (countedInRange) parsed++ } else {
+                                if (nal.valid) {
+                                    if (countedInRange) {
+                                        parsed++
+                                        if (validExamples.size < 8) validExamples.add(
+                                            "#${idx + 1} PTS=${fmt(s.pts)} size=${s.size} offset=${s.offset} desc=${s.descriptionIndex} | ${nal.summary}"
+                                        )
+                                    }
+                                } else {
                                     if (countedInRange) malformed++
                                     if (countedInRange && failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
                                 }
@@ -142,6 +150,10 @@ object Mp4PayloadDiagnostics {
                         val unclassified = (region.size.toLong() - classified).coerceAtLeast(0L)
                         out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
                         out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
+                        if (validExamples.isNotEmpty()) {
+                            out.append("أمثلة عينات اجتازت تحليل بنية NAL (حتى 8):\n")
+                            validExamples.forEach { out.append("- ").append(it).append("\n") }
+                        }
                         if (failures.isNotEmpty()) {
                             out.append("أمثلة فشل تحليل NAL (حتى 24؛ لا تعني وحدها تلف H.264):\n")
                             failures.forEach { out.append("- ").append(it).append("\n") }
