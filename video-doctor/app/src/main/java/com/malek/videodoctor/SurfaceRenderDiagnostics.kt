@@ -21,9 +21,10 @@ internal fun shouldRenderSurfaceFrame(ptsUs: Long, startUs: Long, endUs: Long, c
 
 internal fun surfaceRenderVerdict(requested: Long, rendered: Long): String = when {
     requested <= 0L -> "لم تصل إطارات ضمن النطاق إلى مرحلة طلب العرض."
-    rendered <= 0L -> "لم تصل أي إشارة اكتمال عرض من Surface رغم طلب عرض الإطارات."
-    rendered < requested -> "وصلت إشارات عرض لبعض الإطارات فقط؛ توجد فجوة بين طلبات العرض وإشعارات Surface."
-    else -> "وصلت إشعارات Surface لجميع طلبات العرض المسجلة."
+    rendered <= 0L -> "لم تصل أي إشارة اكتمال عرض من Surface رغم طلب عرض الإطارات؛ تحقق من توافق المفكك والجهاز."
+    rendered < requested -> "وصلت إشارات عرض لبعض الإطارات فقط؛ توجد فجوة بين طلبات العرض وإشعارات Surface أو أن بعض الإشعارات تأخرت."
+    rendered > requested -> "عدد إشعارات العرض تجاوز عدد طلبات العرض؛ توجد حالة عدم تطابق في العدّ ويجب عدم اعتبار الاختبار ناجحًا."
+    else -> "تطابق عدد إشعارات اكتمال العرض مع عدد طلبات العرض المسجلة."
 }
 
 object SurfaceRenderDiagnostics {
