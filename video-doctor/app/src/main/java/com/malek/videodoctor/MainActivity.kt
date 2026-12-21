@@ -588,6 +588,10 @@ class MainActivity : Activity() {
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
             surfaceButton.isEnabled = input != null
+            compressedButton.isEnabled = input != null
+            tableButton.isEnabled = input != null
+            crossCheckButton.isEnabled = input != null
+            cancelButton.text = "إلغاء الفحص الجاري"
             saveButton.isEnabled = canRemux
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
             return
