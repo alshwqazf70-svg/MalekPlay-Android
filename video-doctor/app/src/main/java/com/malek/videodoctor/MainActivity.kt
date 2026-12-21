@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var decodeButton: Button
     private lateinit var surfaceButton: Button
     private lateinit var compressedButton: Button
+    private lateinit var tableButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -89,6 +90,11 @@ class MainActivity : Activity() {
             text = "فحص العينات المضغوطة (H.264 / AAC)"
             isEnabled = false
             setOnClickListener { runCompressedScan() }
+        }
+        tableButton = Button(this).apply {
+            text = "الفحص الجنائي لجداول MP4 (stsz / stsc / stco / stts)"
+            isEnabled = false
+            setOnClickListener { runMp4TableScan() }
         }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن تغييره):"
@@ -180,6 +186,7 @@ class MainActivity : Activity() {
         root.addView(decodeButton)
         root.addView(surfaceButton)
         root.addView(compressedButton)
+        root.addView(tableButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -207,6 +214,7 @@ class MainActivity : Activity() {
             decodeButton.isEnabled = true
             surfaceButton.isEnabled = true
             compressedButton.isEnabled = true
+            tableButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
@@ -256,6 +264,48 @@ class MainActivity : Activity() {
             putExtra(SurfaceRenderTestActivity.EXTRA_END_US, (endMinutes * 60_000_000.0).toLong())
         }
         startActivityForResult(launch, REQ_SURFACE_TEST)
+    }
+
+    private fun runMp4TableScan() {
+        val uri = input ?: return
+        if (busy) return
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
+        saveButton.isEnabled = false
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "جارٍ فحص جداول MP4 الداخلية وربط العينات بمناطق mdat...\nالملف الأصلي للقراءة فقط."
+        worker.execute {
+            val result = try {
+                Mp4TableDiagnostics.inspect(this, uri, cancellation) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغي فحص جداول MP4. الملف الأصلي لم يتم تعديله."
+            } catch (t: Throwable) {
+                "تعذر فحص جداول MP4: " + t.javaClass.simpleName + ": " + (t.message ?: "خطأ غير معروف")
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                repairButton.isEnabled = input != null
+                decodeButton.isEnabled = input != null
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
     }
 
     private fun runDiagnostic() {
