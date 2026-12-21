@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var compressedButton: Button
     private lateinit var tableButton: Button
     private lateinit var crossCheckButton: Button
+    private lateinit var payloadButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -101,6 +102,10 @@ class MainActivity : Activity() {
             text = "مطابقة جداول MP4 مع MediaExtractor (فحص ثلاثي)"
             isEnabled = false
             setOnClickListener { runExtractorTableCrossCheck() }
+        }        payloadButton = Button(this).apply {
+            text = "قراءة بايتات عينات H.264 مباشرة من MP4"
+            isEnabled = false
+            setOnClickListener { runPayloadScan() }
         }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن تغييره):"
@@ -194,6 +199,7 @@ class MainActivity : Activity() {
         root.addView(compressedButton)
         root.addView(tableButton)
         root.addView(crossCheckButton)
+        root.addView(payloadButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -295,6 +301,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -315,6 +322,51 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
+    }
+
+    private fun runPayloadScan() {
+        val uri = input ?: return
+        if (busy) return
+        val startMinutes = startMinuteInput.text.toString().toDoubleOrNull() ?: 40.0
+        val endMinutes = endMinuteInput.text.toString().toDoubleOrNull() ?: 59.0
+        if (startMinutes < 0.0 || endMinutes <= startMinutes) { report.text = "نطاق الدقائق غير صالح."; return }
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
+        saveButton.isEnabled = false
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "جارٍ قراءة بايتات عينات الفيديو مباشرة من إزاحاتها داخل mdat...\nالملف الأصلي للقراءة فقط."
+        worker.execute {
+            val result = Mp4PayloadDiagnostics.inspect(this, uri, (startMinutes * 60_000_000.0).toLong(), (endMinutes * 60_000_000.0).toLong(), cancellation) { progress ->
+                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                repairButton.isEnabled = input != null
+                decodeButton.isEnabled = input != null
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
+                crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -337,6 +389,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -360,6 +413,7 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -382,6 +436,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -406,6 +461,7 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -573,6 +629,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -591,6 +648,7 @@ class MainActivity : Activity() {
             compressedButton.isEnabled = input != null
             tableButton.isEnabled = input != null
             crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
             cancelButton.text = "إلغاء الفحص الجاري"
             saveButton.isEnabled = canRemux
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
@@ -621,6 +679,7 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -651,6 +710,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
@@ -670,6 +730,7 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 scanCancellation = null
@@ -690,6 +751,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -776,6 +838,7 @@ class MainActivity : Activity() {
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
+                payloadButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
