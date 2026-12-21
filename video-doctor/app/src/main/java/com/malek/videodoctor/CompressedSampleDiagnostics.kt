@@ -18,6 +18,7 @@ import java.util.concurrent.CancellationException
  */
 object CompressedSampleDiagnostics {
     private const val MAX_SAMPLE_BYTES = 64L * 1024L * 1024L
+    private const val INITIAL_BUFFER_BYTES = 256 * 1024
     private const val FALLBACK_BUFFER_BYTES = 16 * 1024 * 1024
     private const val MAX_TRACK_SCAN_MS = 10L * 60L * 1000L
 
@@ -223,7 +224,7 @@ object CompressedSampleDiagnostics {
             }
             extractor.selectTrack(index)
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            var buffer = ByteBuffer.allocate(FALLBACK_BUFFER_BYTES)
+            var buffer = ByteBuffer.allocate(if (Build.VERSION.SDK_INT >= 28) INITIAL_BUFFER_BYTES else FALLBACK_BUFFER_BYTES)
             while (true) {
                 checkCancelled(cancelled)
                 val now = SystemClock.elapsedRealtime()
