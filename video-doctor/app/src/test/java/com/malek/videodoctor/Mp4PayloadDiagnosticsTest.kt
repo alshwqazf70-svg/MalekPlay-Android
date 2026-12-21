@@ -134,4 +134,10 @@ class Mp4PayloadDiagnosticsTest {
         }
     }
 
+    @Test fun allowsAvc3ConfigurationToCarryParameterSetsInBand() {
+        val inBandConfig = byteArrayOf(1, 100, 0, 31, 0xff.toByte(), 0xe0.toByte(), 0)
+        assertNull(Mp4PayloadDiagnostics.avcLengthSizeFromConfig(inBandConfig))
+        assertEquals(4, Mp4PayloadDiagnostics.avcLengthSizeFromConfig(inBandConfig, allowInBandParameterSets = true))
+    }
+
 }
