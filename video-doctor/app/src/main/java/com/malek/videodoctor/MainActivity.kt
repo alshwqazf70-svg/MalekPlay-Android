@@ -169,7 +169,7 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\\nقد يستغرق عدة دقائق. أوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
+        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\nقد يستغرق عدة دقائق. أوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
         worker.execute {
             val result = DecodeDiagnostics.scan(
                 this, uri, 40L * 60L * 1_000_000L, 59L * 60L * 1_000_000L

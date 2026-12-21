@@ -44,6 +44,8 @@ object DecodeDiagnostics {
         var codec: MediaCodec? = null
         var samples = 0L
         var outputs = 0L
+        var nonEmptyOutputs = 0L
+        var decodedBytes = 0L
         var lastInputUs = -1L
         var lastOutputUs = -1L
         var codecName = "غير معروف"
@@ -97,6 +99,7 @@ object DecodeDiagnostics {
                     outputIndex >= 0 -> {
                         lastOutputUs = info.presentationTimeUs
                         outputs++
+                        if (info.size > 0) { nonEmptyOutputs++; decodedBytes += info.size.toLong() }
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         codec.releaseOutputBuffer(outputIndex, false)
                         if (eos) outputDone = true
