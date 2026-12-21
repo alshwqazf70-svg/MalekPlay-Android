@@ -94,22 +94,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        startMinuteInput = EditText(this).apply {
-            setSingleLine(true)
-            setText("40")
-            hint = "من"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setTextColor(0xFFFFFFFF.toInt())
-            setHintTextColor(0xFFBBBBBB.toInt())
-        }
-        endMinuteInput = EditText(this).apply {
-            setSingleLine(true)
-            setText("59")
-            hint = "إلى"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setTextColor(0xFFFFFFFF.toInt())
-            setHintTextColor(0xFFBBBBBB.toInt())
-        }
+        startMinuteInput = createMinuteInput("40", "بداية بالدقائق")
+        endMinuteInput = createMinuteInput("59", "نهاية بالدقائق")
         rangeRow.addView(TextView(this).apply {
             text = "من"
             setTextColor(0xFFE5E5E5.toInt())
@@ -216,6 +202,33 @@ class MainActivity : Activity() {
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
+        }
+    }
+
+    /**
+     * Use an explicit high-contrast numeric field instead of relying on the device theme's
+     * default EditText styling. Integer minutes are sufficient for the diagnostic ranges.
+     * LTR input direction keeps digits readable inside the Arabic RTL screen.
+     */
+    private fun createMinuteInput(initialValue: String, accessibilityLabel: String): EditText {
+        return EditText(this).apply {
+            setSingleLine(true)
+            setText(initialValue)
+            hint = accessibilityLabel
+            contentDescription = accessibilityLabel
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789")
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFBDBDCC.toInt())
+            setBackgroundColor(0xFF292938.toInt())
+            setPadding(12, 0, 12, 0)
+            gravity = Gravity.CENTER
+            textDirection = android.view.View.TEXT_DIRECTION_LTR
+            textAlignment = android.view.View.TEXT_ALIGNMENT_CENTER
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setSelectAllOnFocus(false)
         }
     }
 
