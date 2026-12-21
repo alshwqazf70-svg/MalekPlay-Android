@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var surfaceButton: Button
     private lateinit var compressedButton: Button
     private lateinit var tableButton: Button
+    private lateinit var crossCheckButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -95,6 +96,11 @@ class MainActivity : Activity() {
             text = "الفحص الجنائي لجداول MP4 (stsz / stsc / stco / stts)"
             isEnabled = false
             setOnClickListener { runMp4TableScan() }
+        }
+        crossCheckButton = Button(this).apply {
+            text = "مطابقة stsz مع MediaExtractor (فحص حاسم)"
+            isEnabled = false
+            setOnClickListener { runExtractorTableCrossCheck() }
         }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن تغييره):"
@@ -187,6 +193,7 @@ class MainActivity : Activity() {
         root.addView(surfaceButton)
         root.addView(compressedButton)
         root.addView(tableButton)
+        root.addView(crossCheckButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
