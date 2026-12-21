@@ -145,18 +145,30 @@ object FFmpegDiagnostics {
             }
 
             val finished = completed.get() ?: throw IllegalStateException("انتهت جلسة FFmpeg دون نتيجة.")
-            val logCopy = synchronized(logLines) { logLines.toList() }
-            val warnings = logCopy.filter {
-                it.contains("error", true) || it.contains("invalid", true) ||
-                    it.contains("corrupt", true) || it.contains("conceal", true) ||
-                    it.contains("non-monoton", true) || it.contains("missing", true)
-            }.take(80)
+            // Read the session-owned complete log after completion. The callback buffer is
+            // intentionally only a small fallback; showinfo emits one line per decoded frame.
+            val fullSessionLog = try {
+                finished.getAllLogsAsString(2_000).orEmpty()
+            } catch (t: Throwable) {
+                "تعذر جلب السجل الكامل: ${t.javaClass.simpleName}: ${t.message.orEmpty()}"
+            }
+            val sessionOutput = try { finished.output.orEmpty() } catch (_: Throwable) { "" }
+            val failStackTrace = try { finished.failStackTrace.orEmpty() } catch (_: Throwable) { "" }
+            val sessionState = try { finished.state.toString() } catch (_: Throwable) { "UNKNOWN" }
+            val logCopy = fullSessionLog.lineSequence().map { it.trim() }
+                .filter { it.isNotEmpty() }.toList()
+                .ifEmpty { synchronized(logLines) { logLines.toList() } }
+            val diagnosticPattern = Regex(
+                """(?i)(error|warning|failed|failure|invalid|corrupt|conceal|non[- ]?monoton|missing|unable|could not|not found|overflow|underflow|unexpected|eof|end of file|i/o error|moov|mdat|aac|h264|avc|decoder|muxer|filter|signal|conversion failed|exiting)"""
+            )
+            val warnings = logCopy.filter { diagnosticPattern.containsMatchIn(it) }.takeLast(120)
+            val fallbackTail = synchronized(logLines) { logLines.takeLast(40) }
             val returnCodeSuccess = ReturnCode.isSuccess(finished.returnCode)
             val expectedDurationMs = (endUs - startUs) / 1000L
             val finalMediaTimeMs = lastMediaTimeMs.get()
             val reachedRequestedEnd = finalMediaTimeMs >=
                 (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
-            val hasAudioTrack = logCopy.any { it.contains("Audio:", true) }
+            val hasAudioTrack = logCopy.any { it.contains("Audio:", true) } || fallbackTail.any { it.contains("Audio:", true) }
             val videoDecoded = videoFrames.get() > 0L
             val audioDecoded = !hasAudioTrack || audioFrames.get() > 0L
             val success = returnCodeSuccess && reachedRequestedEnd && videoDecoded && audioDecoded
@@ -180,7 +192,10 @@ object FFmpegDiagnostics {
                 } else {
                     appendLine("النطاق لا يعبر نقطة المقارنة المعروفة 42:29.647؛ وسّع النطاق لتضمينها.")
                 }
+                appendLine("حالة جلسة FFmpeg: ${sessionState}")
                 appendLine("رمز خروج FFmpeg: ${finished.returnCode}")
+                appendLine("مكدس فشل FFmpegKit: " + if (failStackTrace.isBlank()) "لا يوجد" else failStackTrace.take(6000))
+                appendLine("مخرجات الجلسة الإضافية: " + if (sessionOutput.isBlank()) "لا توجد" else sessionOutput.takeLast(6000))
                 appendLine("النتيجة: " + when {
                     !returnCodeSuccess -> "فشل FFmpeg في إكمال فك الترميز (رمز خروج غير ناجح)."
                     !reachedRequestedEnd -> "انتهت الجلسة دون الوصول إلى نهاية النطاق المطلوب؛ لا نعد هذا نجاحًا."
@@ -190,15 +205,18 @@ object FFmpegDiagnostics {
                 })
                 appendLine()
                 appendLine("تحذيرات/أخطاء FFmpeg ذات الصلة:")
-                if (warnings.isEmpty()) appendLine("لم يسجل FFmpeg رسائل خطأ/فساد/إخفاء أخطاء ضمن السجل الملتقط.")
+                if (warnings.isEmpty()) appendLine("لم تظهر أسطر تشخيصية مطابقة في السجل الكامل المتاح.")
                 else warnings.forEach { appendLine(it) }
+                appendLine("عدد أسطر السجل الكامل المسترجعة: ${logCopy.size}")
+                appendLine("مصدر السجل: " + if (fullSessionLog.isNotBlank()) "سجل الجلسة الكامل بعد انتظار الرسائل المعلّقة" else "مخزن الرسائل الاحتياطي");
+
                 appendLine()
                 appendLine("مهم: عدادات showinfo/ashowinfo تسجل إطارات المفكك لكل مسار، لكنها لا تثبت وحدها سلامة الصورة بصريًا أو إصلاح الملف.")
                 appendLine("الملف الأصلي فُتح بوضع القراءة فقط ولم تُنشأ نسخة معدلة.")
-                if (!success && logCopy.isNotEmpty()) {
+                if (!success && fallbackTail.isNotEmpty()) {
                     appendLine()
-                    appendLine("آخر رسائل FFmpeg:")
-                    logCopy.takeLast(35).forEach { appendLine(it) }
+                    appendLine("آخر رسائل FFmpeg من مخزن المتابعة:")
+                    fallbackTail.forEach { appendLine(it) }
                 }
             }
         } finally {
