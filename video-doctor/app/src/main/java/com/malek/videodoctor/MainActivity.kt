@@ -285,6 +285,7 @@ class MainActivity : Activity() {
                     var buffer = ByteBuffer.allocate(if (Build.VERSION.SDK_INT >= 28) 1024 * 1024 else 16 * 1024 * 1024)
                     var samples = 0L
                     var syncSamples = 0L
+                    var encryptedSamples = 0L
                     var firstPts = -1L
                     var lastPts = -1L
                     var previousPts = -1L
@@ -320,6 +321,7 @@ class MainActivity : Activity() {
                             lastPts = pts
                         }
                         if ((flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) syncSamples++
+                        if ((flags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) encryptedSamples++
                         largestSampleBytes = maxOf(largestSampleBytes, size)
                         samples++
                         if (!trackExtractor.advance()) break
@@ -461,12 +463,16 @@ class MainActivity : Activity() {
                     buffer.clear()
                     val size = extractor.readSampleData(buffer, 0)
                     if (size < 0) break
+                    val sampleFlags = extractor.sampleFlags
+                    if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) {
+                        throw IllegalStateException("المسار يحتوي عينات مشفرة/DRM؛ لا يمكن إعادة تغليفها بهذه الأداة.")
+                    }
                     val outTrack = trackMap[extractor.sampleTrackIndex]
                     if (outTrack != null) {
                         info.offset = 0
                         info.size = size
                         info.presentationTimeUs = extractor.sampleTime
-                        info.flags = extractor.sampleFlags
+                        info.flags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0
                         muxer!!.writeSampleData(outTrack, buffer, info)
                         samplesWritten++
                     }
