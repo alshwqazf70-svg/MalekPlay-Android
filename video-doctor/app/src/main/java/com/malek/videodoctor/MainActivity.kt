@@ -2,6 +2,7 @@ package com.malek.videodoctor
 
 import android.app.Activity
 import android.content.Intent
+import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -175,7 +176,7 @@ class MainActivity : Activity() {
                     trackMap.keys.forEach { extractor.selectTrack(it) }
                     muxer!!.start()
                     val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
-                    val info = MediaMuxer.BufferInfo()
+                    val info = MediaCodec.BufferInfo()
                     while (true) {
                         buffer.clear()
                         val size = extractor.readSampleData(buffer, 0)
