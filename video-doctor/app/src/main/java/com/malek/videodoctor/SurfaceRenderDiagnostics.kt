@@ -53,8 +53,11 @@ object SurfaceRenderDiagnostics {
         var codecName = "غير معروف"
         var actualEndUs = endUs
         var samplesFed = 0L
+        var inputSamplesQueued = 0L
         var preroll = 0L
         var postroll = 0L
+        var minInputPtsUs = Long.MAX_VALUE
+        var maxInputPtsUs = Long.MIN_VALUE
         var outputBuffers = 0L
         var emptyOutputBuffers = 0L
         var codecConfigBuffers = 0L
@@ -158,6 +161,10 @@ object SurfaceRenderDiagnostics {
                                     MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
+                                if (pts >= 0L) {
+                                    minInputPtsUs = minOf(minInputPtsUs, pts)
+                                    maxInputPtsUs = maxOf(maxInputPtsUs, pts)
+                                }
                                 when {
                                     pts < startUs -> preroll++
                                     pts > actualEndUs -> postroll++
@@ -165,6 +172,7 @@ object SurfaceRenderDiagnostics {
                                 }
                                 codec.queueInputBuffer(inIndex, 0, size, pts,
                                     if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                                inputSamplesQueued++
                                 extractor.advance()
                             }
                         }
@@ -222,6 +230,10 @@ object SurfaceRenderDiagnostics {
                 append("المفكك: ").append(codecName).append("\n")
                 append("النطاق: ").append(time(startUs)).append(" إلى ").append(time(actualEndUs)).append("\n")
                 append("عينات الفيديو المرسلة ضمن النطاق: ").append(samplesFed).append("\n")
+                append("إجمالي عينات الإدخال المرسلة فعليًا: ").append(inputSamplesQueued).append("\n")
+                append("أدنى/أعلى PTS لعينات الإدخال (بما فيها عينات GOP الإضافية): ")
+                    .append(if (minInputPtsUs == Long.MAX_VALUE) "غير متاح" else time(minInputPtsUs))
+                    .append(" إلى ").append(if (maxInputPtsUs == Long.MIN_VALUE) "غير متاح" else time(maxInputPtsUs)).append("\n")
                 append("عينات ما قبل البداية: ").append(preroll).append("\n")
                 append("عينات ما بعد النهاية لإكمال GOP: ").append(postroll).append("\n")
                 append("مخازن إخراج المفكك: ").append(outputBuffers).append("\n")
