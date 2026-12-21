@@ -217,7 +217,7 @@ object Mp4PayloadDiagnostics {
             val types = ArrayList<Int>()
             var valid = true
             for ((index, start) in starts.withIndex()) {
-                val header = start + starts[index].second
+                val header = start.first + start.second
                 val end = starts.getOrNull(index + 1)?.first ?: validSize
                 if (end - header < 2 || !validHeader(header)) { valid = false; break }
                 types.add(data[header].toInt() and 0x1f)
