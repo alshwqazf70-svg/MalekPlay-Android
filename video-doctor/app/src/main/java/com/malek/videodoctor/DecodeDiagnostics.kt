@@ -96,6 +96,7 @@ object DecodeDiagnostics {
         var codec: MediaCodec? = null
         var samplesFed = 0L
         var prerollSamples = 0L
+        var postrollSamples = 0L
         var outputBuffers = 0L
         var nonEmptyOutputBuffers = 0L
         var nonEmptyOutputsInRange = 0L
@@ -158,7 +159,16 @@ object DecodeDiagnostics {
                             ?: throw IllegalStateException("تعذر الوصول إلى مخزن إدخال المفكك")
                         inputBuffer.clear()
                         val samplePts = extractor.sampleTime
-                        val sampleSize = if (samplePts >= 0L && samplePts <= endUs) {
+                        val sampleFlags = extractor.sampleFlags
+                        val isSyncSample = (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                        // Video samples are commonly returned in decode order. B-frame
+                        // presentation timestamps can cross the requested end before all
+                        // pictures belonging to the interval have been submitted. For video,
+                        // stop only at the next sync sample beyond the end; for audio, PTS
+                        // ordering is normally monotonic and no video-style reordering applies.
+                        val reachedSafeBoundary = samplePts < 0L ||
+                            (samplePts > endUs && (!mime.startsWith("video/") || isSyncSample))
+                        val sampleSize = if (!reachedSafeBoundary) {
                             extractor.readSampleData(inputBuffer, 0)
                         } else {
                             -1
@@ -173,6 +183,8 @@ object DecodeDiagnostics {
                         } else {
                             if (samplePts < startUs) {
                                 prerollSamples++
+                            } else if (samplePts > endUs) {
+                                postrollSamples++
                             } else {
                                 if (firstInputUs < 0L) firstInputUs = samplePts
                                 if (previousInputUs >= 0L) {
@@ -187,7 +199,7 @@ object DecodeDiagnostics {
                                 lastInputUs = samplePts
                                 samplesFed++
                             }
-                            codec.queueInputBuffer(inputIndex, 0, sampleSize, samplePts, extractor.sampleFlags)
+                            codec.queueInputBuffer(inputIndex, 0, sampleSize, samplePts, sampleFlags)
                             if (!extractor.advance()) {
                                 // The next loop iteration queues EOS using the last valid PTS.
                             }
@@ -269,7 +281,8 @@ object DecodeDiagnostics {
                 append("المفكك: ").append(codecName).append("\n")
                 append("صيغة الإخراج التي أبلغ عنها المفكك: ").append(outputFormatDescription).append("\n")
                 append("عينات الإدخال ضمن النطاق: ").append(samplesFed).append("\n")
-                append("عينات ما قبل نقطة البداية (لتهيئة الإطارات المرجعية): ").append(prerollSamples).append("\n")
+                append("عينات ما قبل نقطة البداية (تهيئة المراجع): ").append(prerollSamples).append("\n")
+                append("عينات ما بعد نهاية النطاق (إعادة ترتيب إطارات الفيديو): ").append(postrollSamples).append("\n")
                 append("مخازن الإخراج الكلية: ").append(outputBuffers).append("\n")
                 append("مخازن الإخراج ذات PTS داخل النطاق: ").append(outputInRange).append("\n")
                 append("مخازن الإخراج غير الفارغة (كل التوقيتات): ").append(nonEmptyOutputBuffers).append("\n")
@@ -290,7 +303,10 @@ object DecodeDiagnostics {
                 append("توقيتات إدخال مكررة/متراجعة: ").append(inputDuplicates).append(" / ").append(inputRegressions).append("\n")
                 append("توقيتات إخراج مكررة/متراجعة: ").append(outputDuplicates).append(" / ").append(outputRegressions).append("\n")
                 append("زمن الفحص لهذا المسار: ").append(elapsedMs / 1000.0).append(" ثانية\n")
-                append("النتيجة: انتهى المفكك حتى نهاية النطاق دون استثناء. هذا لا يثبت سلامة كل إطار بصريًا.")
+                if (nonEmptyOutputsInRange == 0L) {
+                    append("تحذير: لم ينتج المفكك أي مخزن غير فارغ داخل النطاق؛ لا تعتبر هذا المسار فحصًا ناجحًا للبيانات المرئية.\\n")
+                }
+                append("النتيجة: انتهى المفكك حتى حد النطاق الآمن دون استثناء. هذا لا يثبت سلامة كل إطار بصريًا.")
             }
         } catch (cancel: CancellationException) {
             throw cancel
