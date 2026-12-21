@@ -42,4 +42,23 @@ class CompressedSampleDiagnosticsTest {
         assertTrue(r.parsed)
         assertEquals(1, r.idr)
     }
+
+    @Test fun parsesAvcDecoderConfigurationRecordSpsPpsAndLengthSize() {
+        val avcc = byteArrayOf(1, 100, 0, 31, 0xff.toByte(), 0xe1.toByte(),
+            0, 2, 0x67, 1, 1, 0, 2, 0x68, 1)
+        val r = CompressedSampleDiagnostics.parseAvcConfigBytes(avcc, null)
+        assertTrue(r.parsed)
+        assertEquals(4, r.lengthSize)
+        assertEquals(1, r.sps)
+        assertEquals(1, r.pps)
+    }
+
+    @Test fun parsesAnnexBCodecSpecificData() {
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 1)
+        val pps = byteArrayOf(0, 0, 1, 0x68, 1)
+        val r = CompressedSampleDiagnostics.parseAvcConfigBytes(sps, pps)
+        assertTrue(r.parsed)
+        assertEquals(1, r.sps)
+        assertEquals(1, r.pps)
+    }
 }
