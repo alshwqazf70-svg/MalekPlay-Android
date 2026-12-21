@@ -2,6 +2,7 @@ package com.malek.videodoctor
 
 import android.content.Context
 import android.net.Uri
+import android.media.MediaExtractor
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
