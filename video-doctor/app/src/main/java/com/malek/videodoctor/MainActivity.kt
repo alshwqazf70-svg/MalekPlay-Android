@@ -314,6 +314,14 @@ class MainActivity : Activity() {
         scanCancellation = cancellation
         ffmpegButton.isEnabled = false
         chooseButton.isEnabled = false
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
+        crossCheckButton.isEnabled = false
+        payloadButton.isEnabled = false
+        saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء فحص FFmpeg"
         report.text = "جارٍ تشغيل FFmpeg بمحلل MP4 ومفكك H.264/AAC مستقلين عن MediaExtractor...\\nالملف الأصلي للقراءة فقط. قد يستغرق فك 19 دقيقة عدة دقائق."
