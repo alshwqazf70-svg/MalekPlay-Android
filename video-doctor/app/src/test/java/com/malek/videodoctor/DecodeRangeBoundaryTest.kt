@@ -36,4 +36,19 @@ class DecodeRangeBoundaryTest {
     fun exhaustedExtractorStops() {
         assertTrue(shouldStopBeforeSample("video/avc", -1L, endUs, false))
     }
+
+    @Test
+    fun decoderCoverageWarnsWhenInputsReachEndButDecodedFramesStopEarly() {
+        assertTrue(decoderCoverageWarning(endUs, endUs - 150_000_000L, endUs))
+    }
+
+    @Test
+    fun decoderCoverageDoesNotWarnWhenOutputReachesEnd() {
+        assertFalse(decoderCoverageWarning(endUs, endUs - 33_000L, endUs))
+    }
+
+    @Test
+    fun decoderCoverageDoesNotWarnWhenInputsNeverReachedEnd() {
+        assertFalse(decoderCoverageWarning(endUs - 10_000_000L, endUs - 20_000_000L, endUs))
+    }
 }
