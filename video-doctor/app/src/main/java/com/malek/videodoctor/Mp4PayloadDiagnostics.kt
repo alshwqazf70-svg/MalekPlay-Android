@@ -147,24 +147,37 @@ object Mp4PayloadDiagnostics {
         return NalResult("تعذر تفسير NAL كبنية length-prefixed أو Annex-B")
     }
 
-    private fun mapSamples(sizes:LongArray, sc:List<Sc>, chunks:LongArray, pts:LongArray, cancel:AtomicBoolean):List<Sample> {
-        require(sc.isNotEmpty() && chunks.isNotEmpty())
-        val out=ArrayList<Sample>(sizes.size); var sample=0; var rule=0
-        for(ci in chunks.indices) {
-            while(rule+1<sc.size && sc[rule+1].first<=ci+1L) rule++
-            val r=sc[rule]; require(r.first<=ci+1L && r.perChunk>0)
-            val chunkStart=chunks[ci]; var off=chunkStart
-            val first=sample
-            repeat(r.perChunk.toInt().coerceAtMost(sizes.size-sample)) {
-                val size=sizes[sample]; require(size in 0..(64L*1024*1024).toLong()) { "حجم عينة غير صالح عند #${sample+1}: $size" }
-                require(off<=Long.MAX_VALUE-size)
-                out.add(Sample(sample,off,size.toInt(),pts[sample],ci+1,0))
-                off+=size; sample++
-            }
-            for(j in first until sample) out[j]=out[j].copy(chunkEnd=off)
-            if(sample>=sizes.size) break
+    private fun mapSamples(sizes: LongArray, sc: List<Sc>, chunks: LongArray, pts: LongArray, cancel: AtomicBoolean): List<Sample> {
+        require(sc.isNotEmpty() && chunks.isNotEmpty() && sizes.size == pts.size)
+        require(sc.first().first == 1L) { "أول stsc.first_chunk يجب أن يساوي 1" }
+        require(sc.zipWithNext().all { (a, b) -> b.first > a.first } &&
+            sc.all { it.first in 1..chunks.size.toLong() && it.perChunk in 1..sizes.size.toLong() }) {
+            "تسلسل stsc غير صالح"
         }
-        require(sample==sizes.size) { "توزيع stsc/stco لم يغط كل العينات" }
+        val out = ArrayList<Sample>(sizes.size)
+        var sample = 0
+        var rule = 0
+        for (ci in chunks.indices) {
+            if (cancel.get()) throw CancellationException()
+            while (rule + 1 < sc.size && sc[rule + 1].first <= ci + 1L) rule++
+            val r = sc[rule]
+            require(r.first <= ci + 1L && r.perChunk > 0L)
+            val chunkStart = chunks[ci]
+            var off = chunkStart
+            val first = sample
+            val take = minOf(r.perChunk, (sizes.size - sample).toLong()).toInt()
+            repeat(take) {
+                val size = sizes[sample]
+                require(size in 0..(16L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #\${sample + 1}: \$size" }
+                require(off <= Long.MAX_VALUE - size)
+                out.add(Sample(sample, off, size.toInt(), pts[sample], ci + 1, 0))
+                off += size
+                sample++
+            }
+            for (j in first until sample) out[j] = out[j].copy(chunkEnd = off)
+            if (sample == sizes.size) break
+        }
+        require(sample == sizes.size) { "توزيع stsc/stco لم يغط كل العينات" }
         return out
     }
 
