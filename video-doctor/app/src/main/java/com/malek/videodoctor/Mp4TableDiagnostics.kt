@@ -279,6 +279,68 @@ object Mp4TableDiagnostics {
         return result
     }
 
+    private fun parseStz2(ch: FileChannel, b: Box): LongArray {
+        require(b.end - b.payload >= 12L) { "stz2 truncated" }
+        val fieldSize = u8(ch, b.payload + 7L)
+        val count = u32(ch, b.payload + 8L)
+        require(count <= 5_000_000L) { "stz2 sample_count exceeds safety limit" }
+        val requiredBytes = when (fieldSize) {
+            4 -> (count + 1L) / 2L
+            8 -> count
+            16 -> count * 2L
+            else -> throw IllegalArgumentException("unsupported stz2 field_size=$fieldSize")
+        }
+        require(12L + requiredBytes <= b.end - b.payload) { "stz2 entries truncated" }
+        val raw = read(ch, b.payload + 12L, requiredBytes.toInt())
+        return unpackCompactSizes(raw, fieldSize, count.toInt())
+    }
+
+    internal fun unpackCompactSizes(raw: ByteArray, fieldSize: Int, count: Int): LongArray {
+        require(count >= 0)
+        val needed = when (fieldSize) {
+            4 -> (count.toLong() + 1L) / 2L
+            8 -> count.toLong()
+            16 -> count.toLong() * 2L
+            else -> throw IllegalArgumentException("unsupported compact sample size width")
+        }
+        require(needed <= raw.size.toLong()) { "compact sample-size data truncated" }
+        return LongArray(count) { i ->
+            when (fieldSize) {
+                4 -> {
+                    val v = raw[i / 2].toInt() and 0xff
+                    if (i % 2 == 0) (v ushr 4).toLong() else (v and 0x0f).toLong()
+                }
+                8 -> (raw[i].toInt() and 0xff).toLong()
+                else -> (((raw[i * 2].toInt() and 0xff) shl 8) or
+                    (raw[i * 2 + 1].toInt() and 0xff)).toLong()
+            }
+        }
+    }
+
+    private fun parseStsdCount(ch: FileChannel, b: Box): Long {
+        require(b.end - b.payload >= 8L) { "stsd truncated" }
+        val declared = u32(ch, b.payload + 4L)
+        require(declared <= 100_000L) { "stsd entry_count exceeds safety limit" }
+        val entries = boxes(ch, b.payload + 8L, b.end, java.util.concurrent.atomic.AtomicBoolean(false))
+        require(entries.size.toLong() == declared) { "stsd entry_count does not match sample-entry boxes" }
+        return declared
+    }
+
+    internal fun validateStscEntries(entries: List<Triple<Long, Long, Long>>, chunkCount: Long, descriptionCount: Long): List<String> {
+        val issues = mutableListOf<String>()
+        if (entries.isEmpty()) return listOf("stsc بلا entries")
+        if (entries[0].first != 1L) issues += "أول stsc.first_chunk يجب أن يساوي 1"
+        var previous = 0L
+        entries.forEachIndexed { index, entry ->
+            val (first, perChunk, description) = entry
+            if (first <= previous) issues += "stsc.first_chunk غير متزايد عند entry ${index + 1}"
+            if (perChunk <= 0L) issues += "stsc.samples_per_chunk يساوي صفرًا عند entry ${index + 1}"
+            if (first < 1L || first > chunkCount) issues += "stsc.first_chunk خارج عدد chunks عند entry ${index + 1}"
+            if (description < 1L || description > descriptionCount) issues += "stsc.sample_description_index خارج stsd عند entry ${index + 1}"
+            previous = first
+        }
+        return issues.distinct()
+    }
     private fun parseStsc(ch: FileChannel, b: Box): List<Stsc> {
         require(b.end - b.payload >= 8L) { "stsc truncated" }
         val count = u32(ch, b.payload + 4L)
