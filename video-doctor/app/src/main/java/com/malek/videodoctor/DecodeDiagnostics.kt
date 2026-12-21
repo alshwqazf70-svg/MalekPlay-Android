@@ -30,6 +30,17 @@ internal fun decoderCoverageWarning(inputMaxPtsUs: Long, decodedOutputMaxPtsUs: 
         (decodedOutputMaxPtsUs < 0L || decodedOutputMaxPtsUs < endUs - toleranceUs)
 }
 
+internal fun bothTracksStopEarly(
+    videoInputMaxPtsUs: Long, videoOutputMaxPtsUs: Long,
+    audioInputMaxPtsUs: Long, audioOutputMaxPtsUs: Long,
+    endUs: Long, toleranceUs: Long = 1_000_000L
+): Boolean {
+    return videoInputMaxPtsUs >= endUs - toleranceUs &&
+        audioInputMaxPtsUs >= endUs - toleranceUs &&
+        (videoOutputMaxPtsUs < 0L || videoOutputMaxPtsUs < endUs - toleranceUs) &&
+        (audioOutputMaxPtsUs < 0L || audioOutputMaxPtsUs < endUs - toleranceUs)
+}
+
 /**
  * Read-only decoder diagnostics. The selected source is opened in read-only mode
  * and is never rewritten. This checks decoder output timing, not visual pixel quality.
@@ -97,17 +108,18 @@ object DecodeDiagnostics {
                 val videoProgress = trackProgress[videoTrack.first]
                 val audioProgress = trackProgress[audioTrack.first]
                 report.append("مقارنة نهاية فك الترميز بين الصوت والصورة:\n")
-                if (videoProgress != null && audioProgress != null &&
-                    videoProgress.outputMaxPtsUs >= 0L && audioProgress.outputMaxPtsUs >= 0L) {
-                    val deltaUs = kotlin.math.abs(videoProgress.outputMaxPtsUs - audioProgress.outputMaxPtsUs)
+                if (videoProgress != null && audioProgress != null) {
                     report.append("أعلى PTS مفكوك للفيديو: ").append(time(videoProgress.outputMaxPtsUs)).append("\n")
                     report.append("أعلى PTS مفكوك للصوت: ").append(time(audioProgress.outputMaxPtsUs)).append("\n")
-                    report.append("الفارق بين نهايتي الإخراج: ").append(String.format(Locale.US, "%.3f ms", deltaUs / 1000.0)).append("\n")
-                    if (videoProgress.inputMaxPtsUs >= effectiveEndUs - 1_000_000L &&
-                        audioProgress.inputMaxPtsUs >= effectiveEndUs - 1_000_000L &&
-                        videoProgress.outputMaxPtsUs < effectiveEndUs - 1_000_000L &&
-                        audioProgress.outputMaxPtsUs < effectiveEndUs - 1_000_000L) {
-                        report.append("الاستنتاج: وصل إدخال المسارين قرب نهاية النطاق، لكن إخراج المسارين توقف مبكرًا؛ هذا نمط مشترك يستحق فحص مصدر البيانات أو سلوك المفككين، ولا يثبت وحده تلف الملف.\n")
+                    if (videoProgress.outputMaxPtsUs >= 0L && audioProgress.outputMaxPtsUs >= 0L) {
+                        val deltaUs = kotlin.math.abs(videoProgress.outputMaxPtsUs - audioProgress.outputMaxPtsUs)
+                        report.append("الفارق بين نهايتي الإخراج: ").append(String.format(Locale.US, "%.3f ms", deltaUs / 1000.0)).append("\n")
+                    } else {
+                        report.append("تعذر حساب الفارق؛ أحد المسارين لم ينتج PTS إخراج صالحًا.\n")
+                    }
+                    if (bothTracksStopEarly(videoProgress.inputMaxPtsUs, videoProgress.outputMaxPtsUs,
+                            audioProgress.inputMaxPtsUs, audioProgress.outputMaxPtsUs, effectiveEndUs)) {
+                        report.append("الاستنتاج: وصل إدخال المسارين قرب نهاية النطاق، لكن إخراج المسارين توقف مبكرًا أو لم ينتج PTS صالحًا؛ هذا نمط مشترك يستحق فحص مصدر البيانات أو سلوك المفككين، ولا يثبت وحده تلف الملف.\n")
                     }
                 } else {
                     report.append("تعذر إجراء مقارنة مكتملة؛ أحد المسارين لم ينتج ملخص توقيت صالحًا.\n")
