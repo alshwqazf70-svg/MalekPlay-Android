@@ -60,8 +60,7 @@ object DecodeDiagnostics {
         startUs: Long,
         endUs: Long,
         cancelled: AtomicBoolean,
-        onProgress: (String) -> Unit,
-        trackProgress: MutableMap<Int, TrackProgress>
+        onProgress: (String) -> Unit
     ): String {
         if (startUs < 0L || endUs <= startUs) return "نطاق الفحص غير صالح."
         val metadata = MediaExtractor()
@@ -151,7 +150,8 @@ object DecodeDiagnostics {
         startUs: Long,
         endUs: Long,
         cancelled: AtomicBoolean,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        trackProgress: MutableMap<Int, TrackProgress>
     ): String {
         var extractor: MediaExtractor? = null
         var codec: MediaCodec? = null
