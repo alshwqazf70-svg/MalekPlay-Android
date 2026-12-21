@@ -542,13 +542,13 @@ class MainActivity : Activity() {
                 "تعذر إكمال الفحص: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
             }
             runOnUiThread {
-                report.text = result
                 canRemux = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     (result.contains("video/") || result.contains("audio/"))
                 val finalReport = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O &&
                     (result.contains("video/") || result.contains("audio/"))) {
                     result + "\n\nإعادة التغليف عبر SAF تتطلب Android 8.0 (API 26) أو أحدث؛ بقية فحوصات القراءة فقط متاحة على هذا الجهاز."
                 } else result
+                report.text = finalReport
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
