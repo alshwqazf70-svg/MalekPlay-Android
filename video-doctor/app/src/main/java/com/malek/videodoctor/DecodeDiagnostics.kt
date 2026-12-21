@@ -22,6 +22,14 @@ internal fun shouldStopBeforeSample(mime: String, samplePtsUs: Long, endUs: Long
     return samplePtsUs < 0L || (samplePtsUs > endUs && (!mime.startsWith("video/") || isSyncSample))
 }
 
+/** Flags a decoder that accepts samples through the requested end but emits no decoded
+ * frame timestamps near that end. EOS control-buffer timestamps are deliberately excluded. */
+internal fun decoderCoverageWarning(inputMaxPtsUs: Long, decodedOutputMaxPtsUs: Long, endUs: Long,
+                                    toleranceUs: Long = 1_000_000L): Boolean {
+    return inputMaxPtsUs >= endUs - toleranceUs &&
+        (decodedOutputMaxPtsUs < 0L || decodedOutputMaxPtsUs < endUs - toleranceUs)
+}
+
 /**
  * Read-only decoder diagnostics. The selected source is opened in read-only mode
  * and is never rewritten. This checks decoder output timing, not visual pixel quality.
@@ -141,6 +149,13 @@ object DecodeDiagnostics {
         var lastThermalCheckAt = startedAt
         var previousInputUs = -1L
         var previousOutputUs = -1L
+        var minInputPtsUs = Long.MAX_VALUE
+        var maxInputPtsUs = Long.MIN_VALUE
+        var eosQueued = false
+        var eosObserved = false
+        var eosOutputPtsUs = -1L
+        var emptyOutputBuffers = 0L
+        var codecConfigBuffers = 0L
 
         try {
             extractor = MediaExtractor()
@@ -197,13 +212,15 @@ object DecodeDiagnostics {
                             -1
                         }
                         if (sampleSize < 0) {
-                            codec.queueInputBuffer(
-                                inputIndex, 0, 0,
-                                if (lastInputUs >= 0L) lastInputUs else endUs,
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                            )
+                            val eosPts = if (lastInputUs >= 0L) lastInputUs else endUs
+                            codec.queueInputBuffer(inputIndex, 0, 0, eosPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosQueued = true
                             inputDone = true
                         } else {
+                            if (samplePts >= 0L) {
+                                minInputPtsUs = minOf(minInputPtsUs, samplePts)
+                                maxInputPtsUs = maxOf(maxInputPtsUs, samplePts)
+                            }
                             if (samplePts < startUs) {
                                 prerollSamples++
                             } else if (samplePts > endUs) {
@@ -250,6 +267,12 @@ object DecodeDiagnostics {
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val codecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val hasDecodedData = !codecConfig && info.size > 0
+                        if (eos) {
+                            eosObserved = true
+                            eosOutputPtsUs = pts
+                        }
+                        if (codecConfig) codecConfigBuffers++
+                        if (!codecConfig && info.size == 0) emptyOutputBuffers++
                         if (hasDecodedData) {
                             if (eos) eosBuffersWithData++
                             if (pts == 0L) zeroPtsOutputs++
@@ -310,9 +333,17 @@ object DecodeDiagnostics {
                 append("المفكك: ").append(codecName).append("\n")
                 append("صيغة الإخراج التي أبلغ عنها المفكك: ").append(outputFormatDescription).append("\n")
                 append("عينات الإدخال ضمن النطاق: ").append(samplesFed).append("\n")
+                append("أدنى/أعلى PTS لعينات الإدخال (كل العينات): ")
+                    .append(if (minInputPtsUs == Long.MAX_VALUE) "غير متاح" else time(minInputPtsUs))
+                    .append(" إلى ").append(if (maxInputPtsUs == Long.MIN_VALUE) "غير متاح" else time(maxInputPtsUs)).append("\n")
                 append("عينات ما قبل نقطة البداية (تهيئة المراجع): ").append(prerollSamples).append("\n")
                 append("عينات ما بعد نهاية النطاق (إعادة ترتيب إطارات الفيديو): ").append(postrollSamples).append("\n")
                 append("مخازن الإخراج الكلية (بما فيها EOS): ").append(outputBuffers).append("\n")
+                append("مخازن إخراج فارغة (بما فيها علامة EOS الفارغة): ").append(emptyOutputBuffers).append("\n")
+                append("مخازن إعداد الترميز: ").append(codecConfigBuffers).append("\n")
+                append("تم إرسال EOS إلى المفكك: ").append(if (eosQueued) "نعم" else "لا").append("\n")
+                append("استُلمت علامة EOS من المفكك: ").append(if (eosObserved) "نعم" else "لا")
+                    .append(if (eosObserved) " | PTS=" + time(eosOutputPtsUs) else "").append("\n")
                 append("مخازن EOS التي حملت بيانات فعلية: ").append(eosBuffersWithData).append("\n")
                 append("مخازن الإخراج ذات PTS داخل النطاق: ").append(outputInRange).append("\n")
                 append("مخازن الإخراج غير الفارغة (كل التوقيتات): ").append(nonEmptyOutputBuffers).append("\n")
@@ -323,6 +354,7 @@ object DecodeDiagnostics {
                 append("آخر توقيت إدخال ضمن النطاق: ").append(time(lastInputUs)).append("\n")
                 append("أول توقيت إخراج ضمن النطاق: ").append(time(firstOutputUs)).append("\n")
                 append("آخر توقيت إخراج ضمن النطاق: ").append(time(lastOutputUs)).append("\n")
+                append("أعلى PTS لإطار مفكوك داخل النطاق: ").append(if (maxOutputUs == Long.MIN_VALUE) "غير متاح" else time(maxOutputUs)).append("\n")
                 append("مدى توقيتات الإخراج: ").append(if (minOutputUs == Long.MAX_VALUE) "غير متاح" else time(minOutputUs))
                     .append(" إلى ").append(if (maxOutputUs == Long.MIN_VALUE) "غير متاح" else time(maxOutputUs)).append("\n")
                 append("مخرجات بتوقيت صفري (PTS=0): ").append(zeroPtsOutputs).append("\n")
@@ -336,7 +368,13 @@ object DecodeDiagnostics {
                 if (nonEmptyOutputsInRange == 0L) {
                     append("تحذير: لم ينتج المفكك أي مخزن غير فارغ داخل النطاق؛ لا تعتبر هذا المسار فحصًا ناجحًا للبيانات المرئية.\\n")
                 }
-                append("النتيجة: انتهى المفكك حتى حد النطاق الآمن دون استثناء. هذا لا يثبت سلامة كل إطار بصريًا.")
+                if (decoderCoverageWarning(maxInputPtsUs, maxOutputUs, endUs)) {
+                    append("تحذير مهم: وصلت عينات الإدخال إلى نهاية النطاق تقريبًا، لكن آخر PTS لإطار مفكوك بقي بعيدًا عن نهاية النطاق. هذا يشير إلى نقص تغطية الإخراج أو توقف مبكر داخل المفكك، رغم عدم وقوع استثناء.")
+                } else if (!eosObserved) {
+                    append("تحذير: انتهى مسار الفحص دون رصد علامة EOS من المفكك؛ لا يمكن اعتبار اكتمال التدفق مؤكدًا.")
+                } else {
+                    append("النتيجة: رُصدت علامة EOS ووصل إخراج الإطارات إلى نهاية النطاق تقريبًا. هذا لا يثبت سلامة كل إطار بصريًا.")
+                }
             }
         } catch (cancel: CancellationException) {
             throw cancel
