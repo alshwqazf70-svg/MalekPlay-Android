@@ -51,4 +51,19 @@ class DecodeRangeBoundaryTest {
     fun decoderCoverageDoesNotWarnWhenInputsNeverReachedEnd() {
         assertFalse(decoderCoverageWarning(endUs - 10_000_000L, endUs - 20_000_000L, endUs))
     }
+
+    @Test
+    fun simultaneousTrackEarlyStopIsDetected() {
+        assertTrue(bothTracksStopEarly(endUs, endUs - 150_000_000L, endUs, endUs - 149_000_000L, endUs))
+    }
+
+    @Test
+    fun simultaneousTrackEarlyStopIsNotReportedIfOneTrackReachesEnd() {
+        assertFalse(bothTracksStopEarly(endUs, endUs - 150_000_000L, endUs, endUs - 33_000L, endUs))
+    }
+
+    @Test
+    fun missingOutputTimestampCountsAsEarlyStopWhenInputReachedEnd() {
+        assertTrue(bothTracksStopEarly(endUs, -1L, endUs, endUs - 150_000_000L, endUs))
+    }
 }
