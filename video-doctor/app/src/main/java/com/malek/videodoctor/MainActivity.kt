@@ -422,7 +422,15 @@ class MainActivity : Activity() {
                     try { trackExtractor.release() } catch (_: Throwable) {}
                 }
             }
-            report.append("\nتنبيه: هذا فحص للحاوية والعينات المضغوطة؛ ليس اختبارًا كاملًا لفك الترميز أو العرض المرئي.")
+            report.append("\n")
+            if (failedTracks > 0L) {
+                report.append("تحذير اكتمال الفحص: تعذرت قراءة ").append(failedTracks)
+                    .append(" من أصل ").append(trackCount)
+                    .append(" مسارًا؛ التقرير جزئي ولا يجوز اعتباره فحصًا كاملًا لكل المسارات.\n")
+            } else {
+                report.append("حالة القراءة: اكتملت قراءة جميع المسارات التي أبلغت عنها الحاوية دون أخطاء قراءة.\n")
+            }
+            report.append("تنبيه: هذا فحص للحاوية والعينات المضغوطة؛ ليس اختبارًا كاملًا لفك الترميز أو العرض المرئي.")
             return report.toString()
         } finally {
             try { metadata.release() } catch (_: Throwable) {}
