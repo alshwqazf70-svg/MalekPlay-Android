@@ -207,43 +207,7 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nقد تستغرق العملية بعض الوقت."
         worker.execute {
-            val result = try {
-                val ex = MediaExtractor()
-                contentResolver.openFileDescriptor(uri, "r")!!.use { ex.setDataSource(it.fileDescriptor) }
-                val lines = mutableListOf<String>()
-                lines += "عدد المسارات: ${ex.trackCount}"
-                for (i in 0 until ex.trackCount) {
-                    val f = ex.getTrackFormat(i)
-                    val mime = f.getString(MediaFormat.KEY_MIME) ?: "unknown"
-                    val duration = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 else -1.0
-                    lines += "المسار $i: $mime | المدة: ${"%.2f".format(duration)} ثانية"
-                }
-                val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
-                for (i in 0 until ex.trackCount) ex.selectTrack(i)
-                var samples = 0L
-                var first = -1L
-                var last = -1L
-                var largestGap = 0L
-                while (true) {
-                    buffer.clear()
-                    val size = ex.readSampleData(buffer, 0)
-                    if (size < 0) break
-                    val time = ex.sampleTime
-                    if (first < 0) first = time
-                    if (last >= 0 && time > last) largestGap = maxOf(largestGap, time - last)
-                    last = time
-                    samples++
-                    if (!ex.advance()) break
-                }
-                ex.release()
-                lines += "العينات المقروءة: $samples"
-                if (first >= 0 && last >= first) lines += "نطاق التوقيت المقروء: ${first / 1_000_000.0} إلى ${last / 1_000_000.0} ثانية"
-                if (largestGap > 0) lines += "أكبر فجوة بين طوابع العينات: ${largestGap / 1_000_000.0} ثانية"
-                lines += "تنبيه: هذا فحص للحاوية والعينات، وليس اختبارًا كاملًا لفك ترميز كل إطار."
-                lines.joinToString("\n")
-            } catch (t: Throwable) {
-                "تعذر إكمال الفحص: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nقد يكون هناك تلف في الحاوية أو عينة لا يستطيع Android قراءتها."
-            }
+            inspectContainer(uri)
             runOnUiThread {
                 report.text = result
                 repairButton.isEnabled = true
@@ -251,6 +215,97 @@ class MainActivity : Activity() {
                 saveButton.isEnabled = true
                 busy = false
             }
+        }
+    }
+
+    /**
+     * Container inspection is performed per track. Mixing audio and video samples
+     * into one timestamp sequence would make the reported gap metric misleading.
+     */
+    private fun inspectContainer(uri: Uri): String {
+        val metadata = MediaExtractor()
+        try {
+            contentResolver.openFileDescriptor(uri, "r")!!.use {
+                metadata.setDataSource(it.fileDescriptor)
+            }
+            val trackCount = metadata.trackCount
+            if (trackCount == 0) return "لم يتم العثور على أي مسارات داخل الملف."
+            val report = StringBuilder()
+            report.append("فحص الحاوية ومسارات الوسائط\n")
+            report.append("عدد المسارات: ").append(trackCount).append("\n")
+            for (index in 0 until trackCount) {
+                val format = metadata.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: "unknown"
+                val durationUs = try {
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+                } catch (_: Throwable) { -1L }
+                report.append("\nالمسار ").append(index).append(": ").append(mime)
+                if (durationUs >= 0L) report.append(" | المدة: ").append(String.format(java.util.Locale.US, "%.2f", durationUs / 1_000_000.0)).append(" ثانية")
+                try {
+                    if (format.containsKey(MediaFormat.KEY_WIDTH)) report.append(" | ").append(format.getInteger(MediaFormat.KEY_WIDTH)).append("×").append(format.getInteger(MediaFormat.KEY_HEIGHT))
+                    if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) report.append(" | معدل الصوت: ").append(format.getInteger(MediaFormat.KEY_SAMPLE_RATE)).append(" Hz")
+                    if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) report.append(" | القنوات: ").append(format.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                } catch (_: Throwable) {}
+                report.append("\n")
+
+                val trackExtractor = MediaExtractor()
+                try {
+                    contentResolver.openFileDescriptor(uri, "r")!!.use {
+                        trackExtractor.setDataSource(it.fileDescriptor)
+                    }
+                    trackExtractor.selectTrack(index)
+                    val buffer = ByteBuffer.allocate(16 * 1024 * 1024)
+                    var samples = 0L
+                    var syncSamples = 0L
+                    var firstPts = -1L
+                    var lastPts = -1L
+                    var previousPts = -1L
+                    var largestGapUs = 0L
+                    var duplicatePts = 0L
+                    var regressivePts = 0L
+                    var largestSampleBytes = 0
+                    while (true) {
+                        buffer.clear()
+                        val size = trackExtractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        val pts = trackExtractor.sampleTime
+                        val flags = trackExtractor.sampleFlags
+                        if (firstPts < 0L && pts >= 0L) firstPts = pts
+                        if (pts >= 0L && previousPts >= 0L) {
+                            val delta = pts - previousPts
+                            when {
+                                delta < 0L -> regressivePts++
+                                delta == 0L -> duplicatePts++
+                                else -> largestGapUs = maxOf(largestGapUs, delta)
+                            }
+                        }
+                        if (pts >= 0L) {
+                            previousPts = pts
+                            lastPts = pts
+                        }
+                        if ((flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) syncSamples++
+                        largestSampleBytes = maxOf(largestSampleBytes, size)
+                        samples++
+                        if (!trackExtractor.advance()) break
+                    }
+                    report.append("  العينات: ").append(samples)
+                        .append(" | عينات مفتاحية: ").append(syncSamples)
+                        .append(" | أكبر عينة: ").append(largestSampleBytes).append(" bytes\n")
+                    report.append("  التوقيت: ").append(if (firstPts >= 0L) String.format(java.util.Locale.US, "%.3f", firstPts / 1_000_000.0) else "غير متاح")
+                        .append(" إلى ").append(if (lastPts >= 0L) String.format(java.util.Locale.US, "%.3f", lastPts / 1_000_000.0) else "غير متاح").append(" ثانية\n")
+                    report.append("  أكبر فجوة داخل هذا المسار: ").append(String.format(java.util.Locale.US, "%.3f", largestGapUs / 1_000_000.0))
+                        .append(" ثانية | توقيتات مكررة/متراجعة: ").append(duplicatePts).append("/").append(regressivePts).append("\n")
+                } catch (t: Throwable) {
+                    report.append("  تعذر إكمال قراءة هذا المسار: ").append(t.javaClass.simpleName)
+                        .append(": ").append(t.message ?: "خطأ غير معروف").append("\n")
+                } finally {
+                    try { trackExtractor.release() } catch (_: Throwable) {}
+                }
+            }
+            report.append("\nتنبيه: هذا فحص للحاوية والعينات المضغوطة؛ ليس اختبارًا كاملًا لفك الترميز أو العرض المرئي.")
+            return report.toString()
+        } finally {
+            try { metadata.release() } catch (_: Throwable) {}
         }
     }
 
