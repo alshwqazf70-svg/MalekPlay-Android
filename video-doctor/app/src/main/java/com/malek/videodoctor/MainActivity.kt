@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var repairButton: Button
     private lateinit var decodeButton: Button
     private lateinit var surfaceButton: Button
+    private lateinit var compressedButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -83,6 +84,11 @@ class MainActivity : Activity() {
             text = "اختبار عرض الإطارات على Surface"
             isEnabled = false
             setOnClickListener { launchSurfaceTest() }
+        }
+        compressedButton = Button(this).apply {
+            text = "فحص العينات المضغوطة (H.264 / AAC)"
+            isEnabled = false
+            setOnClickListener { runCompressedScan() }
         }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن تغييره):"
@@ -173,6 +179,7 @@ class MainActivity : Activity() {
         root.addView(rangeRow)
         root.addView(decodeButton)
         root.addView(surfaceButton)
+        root.addView(compressedButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -199,6 +206,7 @@ class MainActivity : Activity() {
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
             surfaceButton.isEnabled = true
+            compressedButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
@@ -455,6 +463,50 @@ class MainActivity : Activity() {
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
+                busy = false
+            }
+        }
+    }
+
+
+    private fun runCompressedScan() {
+        val uri = input ?: return
+        if (busy) return
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
+            !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        saveButton.isEnabled = false
+        cancelButton.isEnabled = true
+        report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
+        worker.execute {
+            val result = CompressedSampleDiagnostics.scan(
+                this, uri, (startMinutes * 60_000_000.0).toLong(),
+                (endMinutes * 60_000_000.0).toLong(), cancellation
+            ) { progress ->
+                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            }
+            runOnUiThread {
+                report.text = result
+                chooseButton.isEnabled = true
+                repairButton.isEnabled = true
+                decodeButton.isEnabled = true
+                surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
                 scanCancellation = null
                 busy = false
             }
