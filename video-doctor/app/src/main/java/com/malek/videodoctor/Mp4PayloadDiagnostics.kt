@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * The source descriptor is opened read-only; no output or mutation is performed.
  */
 object Mp4PayloadDiagnostics {
-    private val scalarBuffer = ThreadLocal.withInitial { ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN) }
-    private val sampleBuffer = ThreadLocal.withInitial { ByteArray(256 * 1024) }
+    private val scalarBuffer = ThreadLocal<ByteBuffer>()
+    private val sampleBuffer = ThreadLocal<ByteArray>()
     private data class Box(val type: String, val payload: Long, val end: Long)
     private data class Run(val count: Long, val value: Long)
     internal data class StscEntry(val firstChunk: Long, val samplesPerChunk: Long, val descriptionIndex: Long)
@@ -126,7 +126,7 @@ object Mp4PayloadDiagnostics {
                                 if (countedInRange) unsupportedDescription++
                                 status = "NO_VALID_AVCC"
                             } else {
-                                var bytes = sampleBuffer.get()
+                                var bytes = sampleBuffer.get() ?: ByteArray(256 * 1024).also { sampleBuffer.set(it) }
                                 if (bytes.size < s.size) {
                                     bytes = ByteArray(s.size)
                                     sampleBuffer.set(bytes)
@@ -430,7 +430,7 @@ object Mp4PayloadDiagnostics {
     private fun ascii(ch:FileChannel,p:Long,n:Int)=String(read(ch,p,n),Charsets.US_ASCII)
     private fun scalar(ch: FileChannel, p: Long, n: Int): ByteBuffer {
         require(p >= 0L && n in 1..8 && p <= ch.size() - n.toLong())
-        val b = scalarBuffer.get()
+        val b = scalarBuffer.get() ?: ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).also { scalarBuffer.set(it) }
         b.clear()
         b.limit(n)
         var at = p
