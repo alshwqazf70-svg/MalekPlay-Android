@@ -6,6 +6,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import android.os.Build
+import android.os.PowerManager
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,6 +18,8 @@ import kotlin.math.max
  * and is never rewritten. This checks decoder output timing, not visual pixel quality.
  */
 object DecodeDiagnostics {
+    private class ThermalAbortException(message: String) : IllegalStateException(message)
+
     private const val DEQUEUE_TIMEOUT_US = 10_000L
     private const val MAX_TRACK_WALL_MS = 10L * 60L * 1000L
     private const val MAX_IDLE_MS = 45_000L
@@ -74,6 +78,8 @@ object DecodeDiagnostics {
             return report.toString()
         } catch (_: CancellationException) {
             return "أُلغي الفحص بناءً على طلبك.\nالملف الأصلي لم يتم تعديله."
+        } catch (thermal: ThermalAbortException) {
+            return "أوقفنا الفحص تلقائيًا لحماية الهاتف من الحرارة المرتفعة.\n" + (thermal.message ?: "") + "\nالملف الأصلي لم يتم تعديله."
         } catch (t: Throwable) {
             return "تعذر بدء الفحص: " + describeError(t)
         } finally {
@@ -122,6 +128,7 @@ object DecodeDiagnostics {
         val startedAt = SystemClock.elapsedRealtime()
         var lastActivityAt = startedAt
         var lastProgressAt = startedAt
+        var lastThermalCheckAt = startedAt
         var previousInputUs = -1L
         var previousOutputUs = -1L
 
@@ -149,6 +156,13 @@ object DecodeDiagnostics {
                 }
                 if (now - lastActivityAt > MAX_IDLE_MS) {
                     throw IllegalStateException("لم يحدث أي تقدم لمدة 45 ثانية؛ أوقفنا الفحص لتجنب التعليق.")
+                }
+                if (Build.VERSION.SDK_INT >= 29 && now - lastThermalCheckAt >= 2_000L) {
+                    lastThermalCheckAt = now
+                    val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (powerManager != null && powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        throw ThermalAbortException("وصلت حالة الحرارة إلى مستوى شديد؛ اترك الهاتف يبرد ثم أعد المحاولة.")
+                    }
                 }
                 var didWork = false
 
@@ -310,6 +324,8 @@ object DecodeDiagnostics {
             }
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (thermal: ThermalAbortException) {
+            throw thermal
         } catch (t: Throwable) {
             return buildString {
                 append(if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت")
