@@ -188,6 +188,7 @@ object Mp4TableDiagnostics {
                     context.contentResolver.openFileDescriptor(uri, "r")?.use { source ->
                         extractor.setDataSource(source.fileDescriptor)
                     } ?: return "تعذر فتح الملف لمقارنة MediaExtractor."
+                    if (extractor.trackCount == 0) return "لم يتم العثور على مسارات قابلة للمقارنة."
                     if (extractor.trackCount != traks.size) {
                         return "عدد مسارات MediaExtractor لا يطابق عدد trak؛ أوقفنا المقارنة لتجنب فهرسة خاطئة."
                     }
@@ -210,12 +211,12 @@ object Mp4TableDiagnostics {
                     val tablePositiveReadZero = LongArray(trackCount)
                     val declaredPositiveReadZero = LongArray(trackCount)
                     val readUnavailable = LongArray(trackCount)
+                    val readErrors = LongArray(trackCount)
                     val missingTableEntries = LongArray(trackCount)
                     val firstMismatch = LongArray(trackCount) { -1L }
                     val examples = Array(trackCount) { mutableListOf<String>() }
                     val finished = BooleanArray(trackCount)
                     val boundaryIndexes = LongArray(trackCount) { -1L }
-                    val trackReadErrors = Array(trackCount) { "" }
                     val maxSampleBytes = 64L * 1024L * 1024L
                     var sampleBuffer = ByteBuffer.allocate(64 * 1024)
                     var totalVisited = 0L
@@ -278,7 +279,8 @@ object Mp4TableDiagnostics {
                                                 sampleBuffer = ByteBuffer.allocate(needed)
                                             }
                                             sampleBuffer.clear()
-                                            readSize = extractor.readSampleData(sampleBuffer, 0)
+                                            readSize = try { extractor.readSampleData(sampleBuffer, 0) } catch (_: RuntimeException) { -1 }
+                                            if (readSize < 0) readErrors[trackIndex]++
                                         } else {
                                             readUnavailable[trackIndex]++
                                         }
@@ -361,7 +363,8 @@ object Mp4TableDiagnostics {
                         report.append("حالات مهمة: stsz موجب وsampleSize صفر=").append(tablePositiveDeclaredZero[trackIndex])
                             .append(" | stsz موجب وreadSampleData صفر=").append(tablePositiveReadZero[trackIndex])
                             .append(" | sampleSize موجب وreadSampleData صفر=").append(declaredPositiveReadZero[trackIndex])
-                            .append(" | تعذر قراءة العينة بسبب حجم/حجم معلن غير صالح=").append(readUnavailable[trackIndex]).append("\n")
+                            .append(" | تعذر قراءة العينة بسبب حجم/حجم معلن غير صالح=").append(readUnavailable[trackIndex])
+                            .append(" | أخطاء readSampleData=").append(readErrors[trackIndex]).append("\n")
                         if (missingTableEntries[trackIndex] > 0L) {
                             report.append("عينات بلا مدخل مقابل في جدول الأحجام=").append(missingTableEntries[trackIndex]).append("\n")
                         }
@@ -452,6 +455,7 @@ object Mp4TableDiagnostics {
             var offset = t.chunkOffsets[chunkIndex]
             var n = 0L
             while (n < rule.samplesPerChunk && sample < t.sampleSizes.size.toLong()) {
+                if (sample % 8192L == 0L) check(cancelled, started, lastThermalCheck, context)
                 val size = t.sampleSizes[sample.toInt()]
                 val end = if (size > Long.MAX_VALUE - offset) Long.MAX_VALUE else offset + size
                 mapped++
@@ -507,24 +511,24 @@ object Mp4TableDiagnostics {
         val cttsBox = tableBoxes.firstOrNull { it.type == "ctts" }
         val stssBox = tableBoxes.firstOrNull { it.type == "stss" }
         val sizes = when {
-            stszBox != null -> parseStsz(ch, stszBox)
-            stz2Box != null -> parseStz2(ch, stz2Box)
+            stszBox != null -> parseStsz(ch, stszBox, cancelled)
+            stz2Box != null -> parseStz2(ch, stz2Box, cancelled)
             else -> LongArray(0)
         }
-        val descriptionCount = stsdBox?.let { parseStsdCount(ch, it) } ?: 0L
-        val stsc = stscBox?.let { parseStsc(ch, it) } ?: emptyList()
-        val offsets = stcoBox?.let { parseOffsets(ch, it) } ?: LongArray(0)
-        val stts = sttsBox?.let { parseRuns(ch, it, false).first } ?: emptyList()
-        val cttsParsed = cttsBox?.let { parseRuns(ch, it, true) }
+        val descriptionCount = stsdBox?.let { parseStsdCount(ch, it, cancelled) } ?: 0L
+        val stsc = stscBox?.let { parseStsc(ch, it, cancelled) } ?: emptyList()
+        val offsets = stcoBox?.let { parseOffsets(ch, it, cancelled) } ?: LongArray(0)
+        val stts = sttsBox?.let { parseRuns(ch, it, false, cancelled).first } ?: emptyList()
+        val cttsParsed = cttsBox?.let { parseRuns(ch, it, true, cancelled) }
         val ctts = cttsParsed?.first ?: emptyList()
         val cttsVersion = cttsParsed?.second ?: 0
-        val sync = stssBox?.let { parseSync(ch, it) }
+        val sync = stssBox?.let { parseSync(ch, it, cancelled) }
         return TrackTables(handler, trackId, timescale, sizes, stsc, offsets, stts, ctts,
             cttsVersion, sync, stszBox != null, stz2Box != null, descriptionCount,
             stscBox != null, stcoBox != null, sttsBox != null)
     }
 
-    private fun parseStsz(ch: FileChannel, b: Box): LongArray {
+    private fun parseStsz(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): LongArray {
         require(b.end - b.payload >= 12L) { "stsz truncated" }
         val fixed = u32(ch, b.payload + 4L)
         val count = u32(ch, b.payload + 8L)
@@ -534,12 +538,15 @@ object Mp4TableDiagnostics {
             java.util.Arrays.fill(result, fixed)
         } else {
             require(12L + count * 4L <= b.end - b.payload) { "stsz entries truncated" }
-            for (i in result.indices) result[i] = u32(ch, b.payload + 12L + i * 4L)
+            for (i in result.indices) {
+                if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
+                result[i] = u32(ch, b.payload + 12L + i * 4L)
+            }
         }
         return result
     }
 
-    private fun parseStz2(ch: FileChannel, b: Box): LongArray {
+    private fun parseStz2(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): LongArray {
         require(b.end - b.payload >= 12L) { "stz2 truncated" }
         val fieldSize = u8(ch, b.payload + 7L)
         val count = u32(ch, b.payload + 8L)
@@ -577,11 +584,11 @@ object Mp4TableDiagnostics {
         }
     }
 
-    private fun parseStsdCount(ch: FileChannel, b: Box): Long {
+    private fun parseStsdCount(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): Long {
         require(b.end - b.payload >= 8L) { "stsd truncated" }
         val declared = u32(ch, b.payload + 4L)
         require(declared <= 100_000L) { "stsd entry_count exceeds safety limit" }
-        val entries = boxes(ch, b.payload + 8L, b.end, java.util.concurrent.atomic.AtomicBoolean(false))
+        val entries = boxes(ch, b.payload + 8L, b.end, cancelled)
         require(entries.size.toLong() == declared) { "stsd entry_count does not match sample-entry boxes" }
         return declared
     }
@@ -612,23 +619,25 @@ object Mp4TableDiagnostics {
         if (expectedSamples != sampleCount) issues += "stsc يوزع $expectedSamples عينة بينما جدول الأحجام يحتوي $sampleCount"
         return issues.distinct()
     }
-    private fun parseStsc(ch: FileChannel, b: Box): List<Stsc> {
+    private fun parseStsc(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): List<Stsc> {
         require(b.end - b.payload >= 8L) { "stsc truncated" }
         val count = u32(ch, b.payload + 4L)
         require(count <= 1_000_000L && 8L + count * 12L <= b.end - b.payload) { "stsc entries invalid" }
         return (0 until count.toInt()).map { i ->
+            if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             val p = b.payload + 8L + i * 12L
             Stsc(u32(ch, p), u32(ch, p + 4L), u32(ch, p + 8L))
         }
     }
 
-    private fun parseOffsets(ch: FileChannel, b: Box): LongArray {
+    private fun parseOffsets(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): LongArray {
         require(b.end - b.payload >= 8L) { "chunk offset table truncated" }
         val count = u32(ch, b.payload + 4L)
         val wide = b.type == "co64"
         val width = if (wide) 8L else 4L
         require(count <= 5_000_000L && 8L + count * width <= b.end - b.payload) { "chunk offsets invalid" }
         return LongArray(count.toInt()) { i ->
+            if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             if (wide) {
                 val v = i64(ch, b.payload + 8L + i * 8L)
                 require(v >= 0L) { "co64 offset exceeds signed address range" }
@@ -637,13 +646,14 @@ object Mp4TableDiagnostics {
         }
     }
 
-    private fun parseRuns(ch: FileChannel, b: Box, composition: Boolean): Pair<List<Run>, Int> {
+    private fun parseRuns(ch: FileChannel, b: Box, composition: Boolean, cancelled: java.util.concurrent.atomic.AtomicBoolean): Pair<List<Run>, Int> {
         require(b.end - b.payload >= 8L) { "timing table truncated" }
         val version = u8(ch, b.payload)
         require(version == 0 || (composition && version == 1)) { "unsupported timing table version $version" }
         val count = u32(ch, b.payload + 4L)
         require(count <= 1_000_000L && 8L + count * 8L <= b.end - b.payload) { "timing entries invalid" }
         val runs = (0 until count.toInt()).map { i ->
+            if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
             val p = b.payload + 8L + i * 8L
             val n = u32(ch, p)
             val raw = u32(ch, p + 4L)
@@ -653,11 +663,14 @@ object Mp4TableDiagnostics {
         return runs to version
     }
 
-    private fun parseSync(ch: FileChannel, b: Box): LongArray {
+    private fun parseSync(ch: FileChannel, b: Box, cancelled: java.util.concurrent.atomic.AtomicBoolean): LongArray {
         require(b.end - b.payload >= 8L) { "stss truncated" }
         val count = u32(ch, b.payload + 4L)
         require(count <= 5_000_000L && 8L + count * 4L <= b.end - b.payload) { "stss entries invalid" }
-        return LongArray(count.toInt()) { i -> u32(ch, b.payload + 8L + i * 4L) }
+        return LongArray(count.toInt()) { i ->
+            if (i % 8192 == 0 && cancelled.get()) throw CancellationException()
+            u32(ch, b.payload + 8L + i * 4L)
+        }
     }
 
     private fun parseTrackId(ch: FileChannel, b: Box): Long {
