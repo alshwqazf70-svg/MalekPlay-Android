@@ -131,7 +131,7 @@ class MainActivity : Activity() {
                 val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "video/mp4"
-                    putExtra(Intent.EXTRA_TITLE, "Malek_repaired.mp4")
+                    putExtra(Intent.EXTRA_TITLE, "Malek_remuxed.mp4")
                 }
                 startActivityForResult(i, REQ_OUTPUT)
             }
@@ -432,11 +432,14 @@ class MainActivity : Activity() {
                     ?: throw IllegalStateException("تعذر فتح ملف الوجهة للكتابة.")
                 muxer = MediaMuxer(outputPfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 val trackMap = mutableMapOf<Int, Int>()
+                var skippedTracks = 0
                 for (i in 0 until extractor.trackCount) {
                     val format = extractor.getTrackFormat(i)
                     val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                     if (mime.startsWith("video/") || mime.startsWith("audio/")) {
                         trackMap[i] = muxer!!.addTrack(format)
+                    } else {
+                        skippedTracks++
                     }
                 }
                 if (trackMap.isEmpty()) throw IllegalStateException("لم يتم العثور على مسارات صوت أو فيديو قابلة لإعادة التغليف.")
@@ -472,7 +475,7 @@ class MainActivity : Activity() {
                 if (samplesWritten == 0L) throw IllegalStateException("لم تُكتب أي عينات؛ النسخة الناتجة غير صالحة.")
                 muxer!!.stop()
                 muxerStarted = false
-                "اكتملت محاولة إعادة التغليف. عدد العينات المكتوبة: $samplesWritten. اختبر النسخة عند موضع التوقف؛ إعادة التغليف لا تصلح تلف بيانات الترميز."
+                "اكتملت محاولة إعادة التغليف. عدد العينات المكتوبة: $samplesWritten. المسارات الأخرى المتروكة: $skippedTracks. قد لا تنتقل الترجمات أو البيانات الوصفية. اختبر النسخة عند موضع التوقف؛ إعادة التغليف لا تصلح تلف بيانات الترميز."
             } catch (cancelled: CancellationException) {
                 "أُلغيت إعادة التغليف. الملف الأصلي لم يتغير؛ احذف ملف الوجهة الجزئي إذا تم إنشاؤه."
             } catch (t: Throwable) {
