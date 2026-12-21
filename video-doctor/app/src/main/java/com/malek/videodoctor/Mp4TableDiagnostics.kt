@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Read-only ISO-BMFF sample-table inspection. It validates table structure and maps
@@ -42,7 +43,7 @@ object Mp4TableDiagnostics {
     fun inspect(context: Context, uri: Uri, cancelled: java.util.concurrent.atomic.AtomicBoolean,
                 onProgress: (String) -> Unit): String {
         val started = SystemClock.elapsedRealtime()
-        var lastThermalCheck = started
+        val lastThermalCheck = AtomicLong(started)
         try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).channel.use { channel ->
@@ -105,7 +106,7 @@ object Mp4TableDiagnostics {
                                 prev = sample
                             }
                         }
-                        val mapping = mapSamples(tables, mdats, fileSize, cancelled, started, context)
+                        val mapping = mapSamples(tables, mdats, fileSize, cancelled, started, lastThermalCheck, context)
                         out.append("مطابقة العينات مع chunks وmdat: mapped=").append(mapping.mapped)
                             .append("/").append(sizes.size)
                             .append(" | bytes_inside_mdat=").append(mapping.bytesInsideMdat)
@@ -165,7 +166,7 @@ object Mp4TableDiagnostics {
 
     private fun mapSamples(t: TrackTables, mdats: List<Mdat>, fileSize: Long,
                            cancelled: java.util.concurrent.atomic.AtomicBoolean, started: Long,
-                           context: Context): Mapping {
+                           lastThermalCheck: AtomicLong, context: Context): Mapping {
         var sample = 0L
         var mapped = 0L
         var bytesIn = 0L
@@ -193,7 +194,7 @@ object Mp4TableDiagnostics {
         }
         var stscIndex = 0
         for (chunkIndex in t.chunkOffsets.indices) {
-            if (chunkIndex % 512 == 0) check(cancelled, started, started, context)
+            if (chunkIndex % 512 == 0) check(cancelled, started, lastThermalCheck, context)
             val chunkNumber = chunkIndex.toLong() + 1L
             while (stscIndex + 1 < t.stsc.size && t.stsc[stscIndex + 1].firstChunk <= chunkNumber) stscIndex++
             val rule = t.stsc[stscIndex]
@@ -469,11 +470,13 @@ object Mp4TableDiagnostics {
         if (a == 0L || b == 0L) 0L else if (a > Long.MAX_VALUE / b) Long.MAX_VALUE else a * b
 
     private fun check(cancelled: java.util.concurrent.atomic.AtomicBoolean, started: Long,
-                      previousThermalCheck: Long, context: Context) {
+                      lastThermalCheck: AtomicLong, context: Context) {
         if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()
         val now = SystemClock.elapsedRealtime()
         if (now - started > 10L * 60L * 1000L) throw IllegalStateException("تجاوز الفحص الحد الوقائي البالغ 10 دقائق.")
-        if (Build.VERSION.SDK_INT >= 29 && now - previousThermalCheck >= 2_000L) {
+        val previousThermalCheck = lastThermalCheck.get()
+        if (Build.VERSION.SDK_INT >= 29 && now - previousThermalCheck >= 2_000L &&
+            lastThermalCheck.compareAndSet(previousThermalCheck, now)) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             if (pm != null && pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
                 throw IllegalStateException("أوقفنا الفحص لحماية الهاتف من الحرارة الشديدة.")
