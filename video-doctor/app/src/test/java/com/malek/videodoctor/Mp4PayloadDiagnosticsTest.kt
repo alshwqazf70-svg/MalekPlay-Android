@@ -164,4 +164,12 @@ class Mp4PayloadDiagnosticsTest {
         assertEquals(2, result.count)
     }
 
+    @Test fun ignoresEmptyChunkIntervalsWhenCheckingForOverlap() {
+        val ranges = listOf(
+            Triple(2, 100L, 150L),
+            Triple(1, 100L, 100L)
+        )
+        assertTrue(Mp4PayloadDiagnostics.findOverlappingChunks(ranges).isEmpty())
+    }
+
 }
