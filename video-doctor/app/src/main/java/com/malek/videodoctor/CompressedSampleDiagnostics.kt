@@ -342,11 +342,17 @@ object CompressedSampleDiagnostics {
                 maxBytes = maxOf(maxBytes, size)
                 totalBytes += size.toLong()
                 if (mime == "video/avc" && size > 0) {
-                    val bytes = ByteArray(size)
-                    val copy = buffer.duplicate()
-                    copy.position(0)
-                    copy.get(bytes)
-                    val parsed = parseAvcSampleAuto(bytes, avcConfig.lengthSize)
+                    val parsed = if (buffer.hasArray()) {
+                        // MediaExtractor filled this heap buffer from offset 0; parse only
+                        // the valid sample length and avoid one ByteArray allocation per frame.
+                        parseAvcSampleAuto(buffer.array(), size, avcConfig.lengthSize)
+                    } else {
+                        val bytes = ByteArray(size)
+                        val copy = buffer.duplicate()
+                        copy.position(0)
+                        copy.get(bytes)
+                        parseAvcSampleAuto(bytes, avcConfig.lengthSize)
+                    }
                     if (parsed.parsed) nalParsed++ else nalUnparsed++
                     nalCount += parsed.count
                     idr += parsed.idr
@@ -474,18 +480,22 @@ object CompressedSampleDiagnostics {
      * start-code sequences, depending on the extractor/container path. Prefer the
      * framing declared by avcC; only fall back to Annex-B when length parsing fails.
      */
-    internal fun parseAvcSampleAuto(data: ByteArray, lengthSize: Int): NalResult {
-        val lengthPrefixed = parseAvcSample(data, lengthSize)
+    internal fun parseAvcSampleAuto(data: ByteArray, lengthSize: Int): NalResult =
+        parseAvcSampleAuto(data, data.size, lengthSize)
+
+    internal fun parseAvcSampleAuto(data: ByteArray, validLength: Int, lengthSize: Int): NalResult {
+        if (validLength < 0 || validLength > data.size) return NalResult(false, 0, 0, 0, 0, 0)
+        val lengthPrefixed = parseAvcSample(data, lengthSize, validLength)
         if (lengthPrefixed.parsed) return lengthPrefixed
-        return parseAnnexBAvcSample(data)
+        return parseAnnexBAvcSample(data, validLength)
     }
 
-    private fun parseAnnexBAvcSample(data: ByteArray): NalResult {
-        if (data.isEmpty()) return NalResult(false, 0, 0, 0, 0, 0)
+    private fun parseAnnexBAvcSample(data: ByteArray, validLength: Int): NalResult {
+        if (validLength == 0) return NalResult(false, 0, 0, 0, 0, 0)
         fun startCodeAt(i: Int): Int {
-            if (i + 3 <= data.size && data[i] == 0.toByte() &&
+            if (i + 3 <= validLength && data[i] == 0.toByte() &&
                 data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) return 3
-            if (i + 4 <= data.size && data[i] == 0.toByte() &&
+            if (i + 4 <= validLength && data[i] == 0.toByte() &&
                 data[i + 1] == 0.toByte() && data[i + 2] == 0.toByte() &&
                 data[i + 3] == 1.toByte()) return 4
             return 0
@@ -497,13 +507,13 @@ object CompressedSampleDiagnostics {
         var pps = 0
         var vcl = 0
         var offset = 0
-        while (offset < data.size) {
+        while (offset < validLength) {
             val prefix = startCodeAt(offset)
             if (prefix == 0) return NalResult(false, 0, 0, 0, 0, 0)
             val nalStart = offset + prefix
             var next = nalStart
-            while (next < data.size && startCodeAt(next) == 0) next++
-            var nalEnd = if (next < data.size) next else data.size
+            while (next < validLength && startCodeAt(next) == 0) next++
+            var nalEnd = if (next < validLength) next else validLength
             while (nalEnd > nalStart && data[nalEnd - 1] == 0.toByte()) nalEnd--
             if (nalEnd <= nalStart) return NalResult(false, 0, 0, 0, 0, 0)
             val header = data[nalStart].toInt() and 0xff
@@ -522,20 +532,23 @@ object CompressedSampleDiagnostics {
         return NalResult(count > 0, count, idr, sps, pps, vcl)
     }
 
-    internal fun parseAvcSample(data: ByteArray, lengthSize: Int): NalResult {
-        if (data.isEmpty() || lengthSize !in 1..4) return NalResult(false, 0, 0, 0, 0, 0)
+    internal fun parseAvcSample(data: ByteArray, lengthSize: Int): NalResult =
+        parseAvcSample(data, lengthSize, data.size)
+
+    private fun parseAvcSample(data: ByteArray, lengthSize: Int, validLength: Int): NalResult {
+        if (validLength <= 0 || validLength > data.size || lengthSize !in 1..4) return NalResult(false, 0, 0, 0, 0, 0)
         var offset = 0
         var count = 0
         var idr = 0
         var sps = 0
         var pps = 0
         var vcl = 0
-        while (offset < data.size) {
-            if (data.size - offset < lengthSize) return NalResult(false, 0, 0, 0, 0, 0)
+        while (offset < validLength) {
+            if (validLength - offset < lengthSize) return NalResult(false, 0, 0, 0, 0, 0)
             var nalSize = 0L
             for (i in 0 until lengthSize) nalSize = (nalSize shl 8) or (data[offset + i].toLong() and 0xffL)
             offset += lengthSize
-            if (nalSize <= 0L || nalSize > (data.size - offset).toLong()) {
+            if (nalSize <= 0L || nalSize > (validLength - offset).toLong()) {
                 return NalResult(false, 0, 0, 0, 0, 0)
             }
             val header = data[offset].toInt() and 0xff
