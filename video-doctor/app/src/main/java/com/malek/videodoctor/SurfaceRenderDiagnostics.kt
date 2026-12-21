@@ -56,9 +56,14 @@ object SurfaceRenderDiagnostics {
         var preroll = 0L
         var postroll = 0L
         var outputBuffers = 0L
+        var emptyOutputBuffers = 0L
+        var codecConfigBuffers = 0L
+        var eosObserved = false
+        var eosOutputPtsUs = -1L
         var firstInputPts = -1L
         var lastInputPts = -1L
         var lastOutputPts = -1L
+        var maxRequestedPtsUs = Long.MIN_VALUE
         val startClock = SystemClock.elapsedRealtime()
         var lastActivity = startClock
         var lastThermalCheck = startClock
@@ -172,6 +177,12 @@ object SurfaceRenderDiagnostics {
                         outputBuffers++
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val config = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        if (config) codecConfigBuffers++
+                        if (info.size == 0 && !config) emptyOutputBuffers++
+                        if (eos) {
+                            eosObserved = true
+                            eosOutputPtsUs = info.presentationTimeUs
+                        }
                         // An empty EOS marker is a control signal, not a decoded picture.
                         // EOS may still accompany a non-empty final frame, which must render.
                         val emptyEos = eos && info.size == 0
@@ -179,6 +190,7 @@ object SurfaceRenderDiagnostics {
                         if (render) {
                             requests.incrementAndGet()
                             lastOutputPts = info.presentationTimeUs
+                            maxRequestedPtsUs = maxOf(maxRequestedPtsUs, info.presentationTimeUs)
                         }
                         codec.releaseOutputBuffer(outIndex, render)
                         if (eos) outputDone = true
@@ -213,10 +225,15 @@ object SurfaceRenderDiagnostics {
                 append("عينات ما قبل البداية: ").append(preroll).append("\n")
                 append("عينات ما بعد النهاية لإكمال GOP: ").append(postroll).append("\n")
                 append("مخازن إخراج المفكك: ").append(outputBuffers).append("\n")
+                append("مخازن إخراج فارغة: ").append(emptyOutputBuffers).append("\n")
+                append("مخازن إعداد الترميز: ").append(codecConfigBuffers).append("\n")
+                append("استُلمت علامة EOS من المفكك: ").append(if (eosObserved) "نعم" else "لا")
+                    .append(if (eosObserved) " | PTS=" + time(eosOutputPtsUs) else "").append("\n")
                 append("طلبات تسليم الإطارات إلى Surface: ").append(requested).append("\n")
                 append("إشعارات اكتمال العرض من MediaCodec: ").append(renderedCount).append("\n")
                 append("أول PTS لعينة الإدخال ضمن النطاق: ").append(time(firstInputPts)).append("\n")
                 append("آخر PTS طُلب عرضه على Surface: ").append(time(lastOutputPts)).append("\n")
+                append("أعلى PTS طُلب عرضه على Surface: ").append(if (maxRequestedPtsUs == Long.MIN_VALUE) "غير متاح" else time(maxRequestedPtsUs)).append("\n")
                 append("آخر PTS تلقى إشعار اكتمال العرض: ").append(time(lastRenderedPts.get())).append("\n")
                 append("أكبر فجوة بين إشعارات العرض: ").append(String.format(Locale.US, "%.3f ms", largestGapNs.get() / 1_000_000.0)).append("\n")
                 append("زمن الاختبار: ").append(String.format(Locale.US, "%.2f ثانية", elapsed / 1000.0)).append("\n")
