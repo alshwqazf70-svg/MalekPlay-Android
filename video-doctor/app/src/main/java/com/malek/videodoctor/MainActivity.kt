@@ -20,6 +20,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var report: TextView
     private lateinit var repairButton: Button
+    private lateinit var decodeButton: Button
     private lateinit var saveButton: Button
     private var input: Uri? = null
     private var busy = false
@@ -58,6 +59,11 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runDiagnostic() }
         }
+        decodeButton = Button(this).apply {
+            text = "فحص فك الترميز (40–59 دقيقة)"
+            isEnabled = false
+            setOnClickListener { runDecodeScan() }
+        }
         saveButton = Button(this).apply {
             text = "إنشاء نسخة MP4 مُعاد تغليفها"
             isEnabled = false
@@ -80,6 +86,7 @@ class MainActivity : Activity() {
         root.addView(intro)
         root.addView(choose)
         root.addView(repairButton)
+        root.addView(decodeButton)
         root.addView(saveButton)
         root.addView(report)
         setContentView(ScrollView(this).apply { addView(root) })
@@ -94,6 +101,7 @@ class MainActivity : Activity() {
             try { contentResolver.takePersistableUriPermission(data.data!!, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             report.text = "تم اختيار الملف. اضغط فحص الملف أولاً."
             repairButton.isEnabled = true
+            decodeButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
@@ -147,6 +155,29 @@ class MainActivity : Activity() {
             runOnUiThread {
                 report.text = result
                 repairButton.isEnabled = true
+                decodeButton.isEnabled = true
+                saveButton.isEnabled = true
+                busy = false
+            }
+        }
+    }
+
+    private fun runDecodeScan() {
+        val uri = input ?: return
+        if (busy) return
+        busy = true
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        saveButton.isEnabled = false
+        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\\nقد يستغرق عدة دقائق. أوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
+        worker.execute {
+            val result = DecodeDiagnostics.scan(
+                this, uri, 40L * 60L * 1_000_000L, 59L * 60L * 1_000_000L
+            ) { progress -> runOnUiThread { report.text = progress } }
+            runOnUiThread {
+                report.text = result
+                repairButton.isEnabled = true
+                decodeButton.isEnabled = true
                 saveButton.isEnabled = true
                 busy = false
             }
