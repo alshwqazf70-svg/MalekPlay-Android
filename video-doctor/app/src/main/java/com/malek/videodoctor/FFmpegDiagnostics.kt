@@ -4,9 +4,12 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -15,10 +18,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Independent MP4 demux/decode diagnostic using FFmpegKit.
- * Opens the selected SAF document read-only and never creates or modifies media files.
+ * The selected SAF document is opened read-only and is never copied or modified.
  */
 object FFmpegDiagnostics {
+    private const val KNOWN_FAILURE_POINT_SECONDS = 42.0 * 60.0 + 29.647
     private val activeSessionId = AtomicLong(-1L)
+    private val videoFramePattern = Regex("""Parsed_showinfo[^\\n]*?n:\\s*(\\d+)[^\\n]*?pts_time:\\s*([+-]?\\d+(?:\\.\\d+)?)""")
+    private val audioFramePattern = Regex("""Parsed_ashowinfo[^\\n]*?n:\\s*(\\d+)[^\\n]*?pts_time:\\s*([+-]?\\d+(?:\\.\\d+)?)""")
 
     fun cancelActive() {
         val id = activeSessionId.get()
@@ -38,17 +44,32 @@ object FFmpegDiagnostics {
         try {
             pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw IllegalStateException("تعذر فتح الملف للقراءة.")
+
+            // FFmpeg's MP4 demuxer needs seeking. Probe the descriptor without changing its offset.
+            try {
+                Os.lseek(pfd.fileDescriptor, 0L, OsConstants.SEEK_CUR)
+            } catch (t: Throwable) {
+                throw IllegalStateException(
+                    "مزود التخزين قدّم الملف كتيار غير قابل للبحث العشوائي؛ لا يمكن إجراء اختبار MP4 موثوق عبر هذا المصدر. " +
+                        "لم ننسخ الملف إلى الذاكرة أو التخزين المؤقت لتجنب إنشاء نسخة ضخمة.",
+                    t
+                )
+            }
+
             val inputPath = "/proc/self/fd/${pfd.fd}"
-            val startSeconds = String.format(java.util.Locale.US, "%.6f", startUs / 1_000_000.0)
-            val durationSeconds = String.format(java.util.Locale.US, "%.6f", (endUs - startUs) / 1_000_000.0)
+            val startSeconds = String.format(Locale.US, "%.6f", startUs / 1_000_000.0)
+            val endSeconds = String.format(Locale.US, "%.3f", endUs / 1_000_000.0)
+            val durationSeconds = String.format(Locale.US, "%.6f", (endUs - startUs) / 1_000_000.0)
             val args = arrayOf(
-                "-hide_banner", "-nostdin", "-v", "warning",
+                "-hide_banner", "-nostdin", "-v", "info",
                 "-threads", "2",
                 "-ss", startSeconds,
                 "-i", inputPath,
                 "-t", durationSeconds,
                 "-map", "0:v:0",
                 "-map", "0:a:0?",
+                "-vf", "showinfo",
+                "-af", "ashowinfo",
                 "-sn", "-dn",
                 "-f", "null", "-"
             )
@@ -58,6 +79,14 @@ object FFmpegDiagnostics {
             val logLines = java.util.Collections.synchronizedList(mutableListOf<String>())
             val startedAt = SystemClock.elapsedRealtime()
             val lastMediaTimeMs = AtomicLong(0L)
+            val videoFrames = AtomicLong(0L)
+            val audioFrames = AtomicLong(0L)
+            val videoAfterFailure = AtomicLong(0L)
+            val audioAfterFailure = AtomicLong(0L)
+            val videoLastAbsoluteUs = AtomicLong(-1L)
+            val audioLastAbsoluteUs = AtomicLong(-1L)
+            val startOffsetUs = startUs
+
             val session = FFmpegKit.executeWithArgumentsAsync(
                 args,
                 { finished ->
@@ -66,19 +95,34 @@ object FFmpegDiagnostics {
                 },
                 { log ->
                     val line = log.message?.trim().orEmpty()
-                    if (line.isNotEmpty()) synchronized(logLines) {
-                        if (logLines.size >= 500) logLines.removeAt(0)
-                        logLines.add(line)
+                    if (line.isNotEmpty()) {
+                        videoFramePattern.find(line)?.let { match ->
+                            val ptsUs = startOffsetUs + (match.groupValues[2].toDoubleOrNull()?.times(1_000_000.0)?.toLong() ?: 0L)
+                            videoFrames.incrementAndGet()
+                            videoLastAbsoluteUs.set(ptsUs)
+                            if (ptsUs >= (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong()) videoAfterFailure.incrementAndGet()
+                        }
+                        audioFramePattern.find(line)?.let { match ->
+                            val ptsUs = startOffsetUs + (match.groupValues[2].toDoubleOrNull()?.times(1_000_000.0)?.toLong() ?: 0L)
+                            audioFrames.incrementAndGet()
+                            audioLastAbsoluteUs.set(ptsUs)
+                            if (ptsUs >= (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong()) audioAfterFailure.incrementAndGet()
+                        }
+                        synchronized(logLines) {
+                            if (logLines.size >= 500) logLines.removeAt(0)
+                            logLines.add(line)
+                        }
                     }
                 },
                 { stats ->
                     val elapsed = (SystemClock.elapsedRealtime() - startedAt) / 1000L
-                    val time = stats.time
-                    lastMediaTimeMs.accumulateAndGet(time, ::maxOf)
+                    val timeMs = stats.time.toLong()
+                    lastMediaTimeMs.accumulateAndGet(timeMs) { old, new -> maxOf(old, new) }
                     onProgress(
                         "اختبار FFmpeg المستقل جارٍ...\n" +
-                        "الوقت المنقضي: ${elapsed}s | موضع فك الترميز: ${time} ms\n" +
-                        "فك الترميز البرمجي للصوت والصورة يعمل دون MediaExtractor."
+                            "الوقت المنقضي: ${elapsed}s | تقدم الوسائط: ${timeMs} ms\n" +
+                            "إطارات الفيديو: ${videoFrames.get()} | إطارات الصوت: ${audioFrames.get()}\n" +
+                            "الملف الأصلي للقراءة فقط."
                     )
                 }
             )
@@ -88,7 +132,7 @@ object FFmpegDiagnostics {
             try {
                 while (!done.await(300, TimeUnit.MILLISECONDS)) {
                     if ((cancelled.get() || Thread.currentThread().isInterrupted ||
-                         SystemClock.elapsedRealtime() - startedAt > 20L * 60L * 1000L) && !cancelSent) {
+                            SystemClock.elapsedRealtime() - startedAt > 20L * 60L * 1000L) && !cancelSent) {
                         timedOut = !cancelled.get()
                         FFmpegKit.cancel(session.sessionId)
                         cancelSent = true
@@ -104,23 +148,44 @@ object FFmpegDiagnostics {
             val logCopy = synchronized(logLines) { logLines.toList() }
             val warnings = logCopy.filter {
                 it.contains("error", true) || it.contains("invalid", true) ||
-                it.contains("corrupt", true) || it.contains("conceal", true) ||
-                it.contains("non-monoton", true) || it.contains("missing", true)
+                    it.contains("corrupt", true) || it.contains("conceal", true) ||
+                    it.contains("non-monoton", true) || it.contains("missing", true)
             }.take(80)
             val returnCodeSuccess = ReturnCode.isSuccess(finished.returnCode)
             val expectedDurationMs = (endUs - startUs) / 1000L
             val finalMediaTimeMs = lastMediaTimeMs.get()
-            val reachedRequestedEnd = finalMediaTimeMs >= (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
-            val success = returnCodeSuccess && reachedRequestedEnd
+            val reachedRequestedEnd = finalMediaTimeMs >=
+                (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
+            val hasAudioTrack = logCopy.any { it.contains("Audio:", true) }
+            val videoDecoded = videoFrames.get() > 0L
+            val audioDecoded = !hasAudioTrack || audioFrames.get() > 0L
+            val success = returnCodeSuccess && reachedRequestedEnd && videoDecoded && audioDecoded
+            val spansKnownFailure = endUs > (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong() &&
+                startUs < (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong()
+
             return buildString {
                 appendLine("اختبار FFmpeg المستقل — MP4 demux + software decode")
-                appendLine("النطاق المطلوب: ${startSeconds}s إلى ${String.format(java.util.Locale.US, "%.3f", endUs / 1_000_000.0)}s")
+                appendLine("النطاق المطلوب: ${startSeconds}s إلى ${endSeconds}s")
                 appendLine("زمن التنفيذ الفعلي: ${finished.duration} ms")
-                appendLine("آخر موضع وسائط أبلغ عنه FFmpeg: ${finalMediaTimeMs} ms من أصل ${expectedDurationMs} ms مطلوبة")
-                appendLine("رمز الخروج: ${finished.returnCode}")
+                appendLine("آخر تقدم وسائط أبلغ عنه FFmpeg: ${finalMediaTimeMs} ms من أصل ${expectedDurationMs} ms")
+                appendLine("إطارات الفيديو المفكوكة: ${videoFrames.get()}")
+                appendLine("آخر توقيت فيديو مرصود (تقريبي): ${videoLastAbsoluteUs.get()} us")
+                appendLine("إطارات الصوت المفكوكة: ${audioFrames.get()}" + if (hasAudioTrack) "" else " (لم يُكتشف مسار صوت في الملف)")
+                appendLine("آخر توقيت صوت مرصود (تقريبي): ${audioLastAbsoluteUs.get()} us")
+                if (spansKnownFailure) {
+                    appendLine("بعد نقطة المشكلة المعروفة 42:29.647:")
+                    appendLine("  إطارات فيديو: ${videoAfterFailure.get()}")
+                    appendLine("  إطارات صوت: ${audioAfterFailure.get()}")
+                    appendLine("  ملاحظة: عدّاد ما بعد النقطة يعتمد على PTS الذي يخرجه مرشح showinfo/ashowinfo بعد seek.")
+                } else {
+                    appendLine("النطاق لا يعبر نقطة المقارنة المعروفة 42:29.647؛ وسّع النطاق لتضمينها.")
+                }
+                appendLine("رمز خروج FFmpeg: ${finished.returnCode}")
                 appendLine("النتيجة: " + when {
                     !returnCodeSuccess -> "فشل FFmpeg في إكمال فك الترميز (رمز خروج غير ناجح)."
                     !reachedRequestedEnd -> "انتهت الجلسة دون الوصول إلى نهاية النطاق المطلوب؛ لا نعد هذا نجاحًا."
+                    !videoDecoded -> "لم يرصد الاختبار أي إطار فيديو مفكوك."
+                    !audioDecoded -> "تم اكتشاف مسار صوت لكن لم يرصد الاختبار أي إطار صوت مفكوك."
                     else -> "اكتمل فك الترميز ووصل تقدم الوسائط إلى نهاية النطاق المطلوب."
                 })
                 appendLine()
@@ -128,7 +193,7 @@ object FFmpegDiagnostics {
                 if (warnings.isEmpty()) appendLine("لم يسجل FFmpeg رسائل خطأ/فساد/إخفاء أخطاء ضمن السجل الملتقط.")
                 else warnings.forEach { appendLine(it) }
                 appendLine()
-                appendLine("مهم: هذا يثبت تقدم مفكك FFmpeg حتى نهاية النطاق فقط؛ لا يثبت وحده سلامة كل إطار بصريًا أو إصلاح الملف.")
+                appendLine("مهم: عدادات showinfo/ashowinfo تسجل إطارات المفكك لكل مسار، لكنها لا تثبت وحدها سلامة الصورة بصريًا أو إصلاح الملف.")
                 appendLine("الملف الأصلي فُتح بوضع القراءة فقط ولم تُنشأ نسخة معدلة.")
                 if (!success && logCopy.isNotEmpty()) {
                     appendLine()
