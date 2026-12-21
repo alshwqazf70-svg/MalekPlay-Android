@@ -294,7 +294,6 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         tableButton.isEnabled = false
         crossCheckButton.isEnabled = false
-        crossCheckButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -314,8 +313,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
-                crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
@@ -361,7 +358,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
@@ -408,7 +404,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
@@ -620,7 +615,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
@@ -670,7 +664,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
@@ -777,7 +770,6 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
-        crossCheckButton.isEnabled = input != null
                 crossCheckButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
