@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var chooseButton: Button
     private lateinit var repairButton: Button
     private lateinit var decodeButton: Button
+    private lateinit var surfaceButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
@@ -77,6 +78,11 @@ class MainActivity : Activity() {
             text = "فحص فك الترميز وتحليل التوقيت"
             isEnabled = false
             setOnClickListener { runDecodeScan() }
+        }
+        surfaceButton = Button(this).apply {
+            text = "اختبار عرض الإطارات على Surface"
+            isEnabled = false
+            setOnClickListener { launchSurfaceTest() }
         }
         val rangeLabel = TextView(this).apply {
             text = "نطاق الفحص بالدقائق (يمكن تغييره):"
@@ -180,6 +186,7 @@ class MainActivity : Activity() {
         root.addView(rangeLabel)
         root.addView(rangeRow)
         root.addView(decodeButton)
+        root.addView(surfaceButton)
         root.addView(cancelButton)
         root.addView(saveButton)
         root.addView(copyReportButton)
@@ -191,6 +198,12 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated for API 23 compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SURFACE_TEST) {
+            if (resultCode == RESULT_OK) {
+                report.text = data?.getStringExtra(SurfaceRenderTestActivity.EXTRA_RESULT) ?: "عاد اختبار Surface دون تقرير."
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data?.data == null) return
         if (requestCode == REQ_INPUT) {
             input = data.data
@@ -199,10 +212,29 @@ class MainActivity : Activity() {
             report.text = "تم اختيار الملف. اضغط فحص الملف أولاً."
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
+            surfaceButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
         }
+    }
+
+    private fun launchSurfaceTest() {
+        val uri = input ?: return
+        if (busy) return
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
+            !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val launch = Intent(this, SurfaceRenderTestActivity::class.java).apply {
+            putExtra(SurfaceRenderTestActivity.EXTRA_URI, uri)
+            putExtra(SurfaceRenderTestActivity.EXTRA_START_US, (startMinutes * 60_000_000.0).toLong())
+            putExtra(SurfaceRenderTestActivity.EXTRA_END_US, (endMinutes * 60_000_000.0).toLong())
+        }
+        startActivityForResult(launch, REQ_SURFACE_TEST)
     }
 
     private fun runDiagnostic() {
@@ -214,6 +246,7 @@ class MainActivity : Activity() {
         chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -232,6 +265,7 @@ class MainActivity : Activity() {
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
+                surfaceButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -362,6 +396,7 @@ class MainActivity : Activity() {
         chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -376,6 +411,7 @@ class MainActivity : Activity() {
             chooseButton.isEnabled = true
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
+            surfaceButton.isEnabled = input != null
             saveButton.isEnabled = canRemux
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
             return
@@ -401,6 +437,7 @@ class MainActivity : Activity() {
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
+                surfaceButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -418,6 +455,7 @@ class MainActivity : Activity() {
         chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
+        surfaceButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -500,6 +538,7 @@ class MainActivity : Activity() {
                 chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
+                surfaceButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -518,5 +557,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_INPUT = 10
         private const val REQ_OUTPUT = 11
+        private const val REQ_SURFACE_TEST = 12
     }
 }
