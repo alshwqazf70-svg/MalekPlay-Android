@@ -30,6 +30,8 @@ object CompressedSampleDiagnostics {
         val samples: Long, val before: Long, val after: Long,
         val configSps: Int, val configPps: Int, val configParsed: Boolean,
         val zeroSize: Long, val declaredZeroSize: Long, val zeroReadWithDeclaredData: Long,
+        val zeroBefore: Long, val zeroInRange: Long, val zeroAfter: Long, val zeroUnknownPts: Long,
+        val zeroSync: Long, val zeroNonSync: Long, val firstZeroPts: Long, val lastZeroPts: Long,
         val sizeMismatches: Long, val encrypted: Long, val sync: Long,
         val minBytes: Int, val maxBytes: Int, val totalBytes: Long,
         val ptsRegressions: Long, val ptsDuplicates: Long,
@@ -76,6 +78,14 @@ object CompressedSampleDiagnostics {
                     .append(" | sampleSize المعلن صفر: ").append(stats.declaredZeroSize)
                     .append(" | قراءة صفرية رغم حجم معلن موجب: ").append(stats.zeroReadWithDeclaredData)
                     .append(" | اختلاف الحجم المعلن/المقروء: ").append(stats.sizeMismatches).append("\n")
+                report.append("توزيع العينات التي أعادت حجمًا صفريًا حسب PTS: قبل النطاق=").append(stats.zeroBefore)
+                    .append(" | داخله=").append(stats.zeroInRange)
+                    .append(" | بعده=").append(stats.zeroAfter)
+                    .append(" | PTS غير متاح=").append(stats.zeroUnknownPts).append("\n")
+                report.append("أعلام العينات ذات الحجم الصفري: Sync=").append(stats.zeroSync)
+                    .append(" | Non-sync=").append(stats.zeroNonSync)
+                    .append(" | أول/آخر PTS=").append(time(stats.firstZeroPts))
+                    .append(" / ").append(time(stats.lastZeroPts)).append("\n")
                 report.append("أعلام العينات: Sync=").append(stats.sync)
                     .append(" | مشفرة/DRM=").append(stats.encrypted)
                     .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
@@ -134,6 +144,14 @@ object CompressedSampleDiagnostics {
         var zero = 0L
         var declaredZero = 0L
         var zeroReadWithDeclaredData = 0L
+        var zeroBefore = 0L
+        var zeroInRange = 0L
+        var zeroAfter = 0L
+        var zeroUnknownPts = 0L
+        var zeroSync = 0L
+        var zeroNonSync = 0L
+        var firstZeroPts = -1L
+        var lastZeroPts = -1L
         var sizeMismatches = 0L
         var encrypted = 0L
         var sync = 0L
@@ -200,6 +218,18 @@ object CompressedSampleDiagnostics {
                 if (size == 0) {
                     zero++
                     if (expectedSize > 0L) zeroReadWithDeclaredData++
+                    if (isSync) zeroSync++ else zeroNonSync++
+                    if (pts >= 0L) {
+                        if (firstZeroPts < 0L) firstZeroPts = pts
+                        lastZeroPts = pts
+                        when {
+                            pts < startUs -> zeroBefore++
+                            pts > endUs -> zeroAfter++
+                            else -> zeroInRange++
+                        }
+                    } else {
+                        zeroUnknownPts++
+                    }
                 }
                 if (expectedSize >= 0L && size.toLong() != expectedSize) sizeMismatches++
                 if (isSync) sync++
@@ -230,7 +260,9 @@ object CompressedSampleDiagnostics {
             try { extractor.release() } catch (_: Throwable) {}
         }
         return TrackStats(samples, before, after, avcConfig.sps, avcConfig.pps, avcConfig.parsed,
-            zero, declaredZero, zeroReadWithDeclaredData, sizeMismatches,
+            zero, declaredZero, zeroReadWithDeclaredData,
+            zeroBefore, zeroInRange, zeroAfter, zeroUnknownPts, zeroSync, zeroNonSync,
+            firstZeroPts, lastZeroPts, sizeMismatches,
             encrypted, sync, minBytes, maxBytes, totalBytes, regressions, duplicates,
             nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
     }
