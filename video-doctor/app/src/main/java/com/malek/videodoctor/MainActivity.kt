@@ -19,11 +19,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var report: TextView
+    private lateinit var chooseButton: Button
     private lateinit var repairButton: Button
     private lateinit var decodeButton: Button
     private lateinit var saveButton: Button
@@ -56,7 +58,7 @@ class MainActivity : Activity() {
             setTextColor(0xFFE5E5E5.toInt())
             setPadding(0, 16, 0, 16)
         }
-        val choose = Button(this).apply {
+        chooseButton = Button(this).apply {
             text = "اختيار ملف الفيديو"
             setOnClickListener {
                 val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -173,7 +175,7 @@ class MainActivity : Activity() {
         }
         root.addView(title)
         root.addView(intro)
-        root.addView(choose)
+        root.addView(chooseButton)
         root.addView(repairButton)
         root.addView(rangeLabel)
         root.addView(rangeRow)
@@ -207,22 +209,34 @@ class MainActivity : Activity() {
         val uri = input ?: return
         if (busy) return
         busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
+        chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nقد تستغرق العملية بعض الوقت."
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nيمكنك إلغاء العملية في أي وقت."
         worker.execute {
             val result = try {
-                inspectContainer(uri)
+                inspectContainer(uri, cancellation)
+            } catch (_: CancellationException) {
+                "أُلغي فحص الحاوية بناءً على طلبك. الملف الأصلي لم يتم تعديله."
             } catch (t: Throwable) {
                 "تعذر إكمال الفحص: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
             }
             runOnUiThread {
                 report.text = result
                 canRemux = result.contains("video/") || result.contains("audio/")
+                chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
                 busy = false
             }
         }
@@ -232,9 +246,10 @@ class MainActivity : Activity() {
      * Container inspection is performed per track. Mixing audio and video samples
      * into one timestamp sequence would make the reported gap metric misleading.
      */
-    private fun inspectContainer(uri: Uri): String {
+    private fun inspectContainer(uri: Uri, cancelled: AtomicBoolean): String {
         val metadata = MediaExtractor()
         try {
+            checkOperationCancelled(cancelled)
             contentResolver.openFileDescriptor(uri, "r")!!.use {
                 metadata.setDataSource(it.fileDescriptor)
             }
@@ -244,6 +259,7 @@ class MainActivity : Activity() {
             report.append("فحص الحاوية ومسارات الوسائط\n")
             report.append("عدد المسارات: ").append(trackCount).append("\n")
             for (index in 0 until trackCount) {
+                checkOperationCancelled(cancelled)
                 val format = metadata.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: "unknown"
                 val durationUs = try {
@@ -278,6 +294,7 @@ class MainActivity : Activity() {
                     var regressivePts = 0L
                     var largestSampleBytes = 0
                     while (true) {
+                        checkOperationCancelled(cancelled)
                         if (Build.VERSION.SDK_INT >= 28) {
                             val required = trackExtractor.sampleSize
                             if (required > 64L * 1024L * 1024L) {
@@ -329,6 +346,12 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun checkOperationCancelled(cancelled: AtomicBoolean) {
+        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+            throw CancellationException("تم إلغاء العملية.")
+        }
+    }
+
     private fun runDecodeScan() {
         val uri = input ?: return
         if (busy) return
@@ -348,6 +371,7 @@ class MainActivity : Activity() {
             busy = false
             scanCancellation = null
             cancelButton.isEnabled = false
+            chooseButton.isEnabled = true
             repairButton.isEnabled = true
             decodeButton.isEnabled = true
             saveButton.isEnabled = canRemux
@@ -372,6 +396,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 report.text = result
+                chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 saveButton.isEnabled = canRemux
@@ -386,10 +411,15 @@ class MainActivity : Activity() {
     private fun remux(source: Uri, target: Uri) {
         if (busy) return
         busy = true
+        val cancellation = AtomicBoolean(false)
+        scanCancellation = cancellation
+        chooseButton.isEnabled = false
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\nلا تغلق التطبيق."
+        cancelButton.isEnabled = true
+        cancelButton.text = "إلغاء الفحص الجاري"
+        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\nيمكنك إلغاء العملية؛ قد يلزم حذف الملف الجزئي."
         worker.execute {
             var extractor: MediaExtractor? = null
             var muxer: MediaMuxer? = null
@@ -417,9 +447,7 @@ class MainActivity : Activity() {
                 val info = MediaCodec.BufferInfo()
                 var samplesWritten = 0L
                 while (true) {
-                    if (Thread.currentThread().isInterrupted) {
-                        throw InterruptedException("تم إيقاف إعادة التغليف.")
-                    }
+                    checkOperationCancelled(cancellation)
                     if (Build.VERSION.SDK_INT >= 28) {
                         val required = extractor.sampleSize
                         if (required > 64L * 1024L * 1024L) {
@@ -445,6 +473,8 @@ class MainActivity : Activity() {
                 muxer!!.stop()
                 muxerStarted = false
                 "اكتملت محاولة إعادة التغليف. عدد العينات المكتوبة: $samplesWritten. اختبر النسخة عند موضع التوقف؛ إعادة التغليف لا تصلح تلف بيانات الترميز."
+            } catch (cancelled: CancellationException) {
+                "أُلغيت إعادة التغليف. الملف الأصلي لم يتغير؛ احذف ملف الوجهة الجزئي إذا تم إنشاؤه."
             } catch (t: Throwable) {
                 "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nاحتفظ بالأصل؛ لم يتم تعديله. إذا أُنشئ ملف وجهة جزئي، احذفه قبل إعادة المحاولة."
             } finally {
@@ -458,9 +488,13 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 report.text = result
+                chooseButton.isEnabled = true
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 saveButton.isEnabled = canRemux
+                cancelButton.isEnabled = false
+                cancelButton.text = "إلغاء الفحص الجاري"
+                scanCancellation = null
                 busy = false
             }
         }
