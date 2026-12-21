@@ -115,7 +115,7 @@ class MainActivity : Activity() {
             setOnClickListener { runPayloadScan() }
         }
         val rangeLabel = TextView(this).apply {
-            text = "نطاق الفحص بالدقائق (يمكن تغييره):"
+            text = "نطاق الفحص بالدقائق (يمكن إدخال كسور مثل 42.5):"
             textSize = 14f
             setTextColor(0xFFE5E5E5.toInt())
             setPadding(0, 8, 0, 4)
@@ -257,8 +257,9 @@ class MainActivity : Activity() {
             setText(initialValue)
             hint = accessibilityLabel
             contentDescription = accessibilityLabel
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789")
+            // Fractional minutes allow a narrow test around timestamps such as 42:29.647.
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789.")
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFFBDBDCC.toInt())
             setBackgroundColor(0xFF292938.toInt())
@@ -756,6 +757,8 @@ class MainActivity : Activity() {
                         if (!cancellation.get()) report.text = progress
                     }
                 }
+            } catch (_: CancellationException) {
+                "أُلغي فحص فك الترميز. الملف الأصلي لم يتم تعديله."
             } catch (t: Throwable) {
                 "تعذر إكمال الفحص: " + t.javaClass.simpleName + ": " + (t.message ?: "خطأ غير معروف")
             }

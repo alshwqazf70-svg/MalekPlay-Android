@@ -25,6 +25,10 @@ object FFmpegDiagnostics {
     private val activeSessionId = AtomicLong(-1L)
     private val videoFramePattern = Regex("""Parsed_showinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
     private val audioFramePattern = Regex("""Parsed_ashowinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
+    private val diagnosticPattern = Regex(
+        """(?i)(\\berrors?\\b|\\bwarning\\b|failed|failure|invalid|corrupt|conceal|non[- ]?monoton|missing|unable|could not|not found|overflow|underflow|unexpected|end of file|eof|i/o error|input/output error|permission denied|unsupported|no such file|overread|non-existing pps|invalid nal|conversion failed|exiting)"""
+    )
+    private val audioStreamPattern = Regex("""(?i)\\bAudio:\\s""")
 
     fun cancelActive() {
         val id = activeSessionId.get()
@@ -76,7 +80,11 @@ object FFmpegDiagnostics {
 
             val done = CountDownLatch(1)
             val completed = AtomicReference<FFmpegSession?>(null)
-            val logLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+            // Keep bounded diagnostic/tail buffers. showinfo emits one log line per frame,
+            // so retaining the complete session output would waste substantial phone memory.
+            val diagnosticLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val tailLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val audioTrackDetected = java.util.concurrent.atomic.AtomicBoolean(false)
             val startedAt = SystemClock.elapsedRealtime()
             val lastMediaTimeMs = AtomicLong(0L)
             val videoFrames = AtomicLong(0L)
@@ -94,8 +102,10 @@ object FFmpegDiagnostics {
                     done.countDown()
                 },
                 { log ->
-                    val line = log.message?.trim().orEmpty()
-                    if (line.isNotEmpty()) {
+                    val message = log.message.orEmpty()
+                    for (rawLine in message.lineSequence()) {
+                        val line = rawLine.trim()
+                        if (line.isEmpty()) continue
                         videoFramePattern.find(line)?.let { match ->
                             val ptsUs = startOffsetUs + (match.groupValues[2].toDoubleOrNull()?.times(1_000_000.0)?.toLong() ?: 0L)
                             videoFrames.incrementAndGet()
@@ -108,9 +118,14 @@ object FFmpegDiagnostics {
                             audioLastAbsoluteUs.set(ptsUs)
                             if (ptsUs >= (KNOWN_FAILURE_POINT_SECONDS * 1_000_000.0).toLong()) audioAfterFailure.incrementAndGet()
                         }
-                        synchronized(logLines) {
-                            if (logLines.size >= 500) logLines.removeAt(0)
-                            logLines.add(line)
+                        if (audioStreamPattern.containsMatchIn(line)) audioTrackDetected.set(true)
+                        if (diagnosticPattern.containsMatchIn(line)) synchronized(diagnosticLines) {
+                            if (diagnosticLines.size >= 160) diagnosticLines.removeAt(0)
+                            diagnosticLines.add(line)
+                        }
+                        synchronized(tailLines) {
+                            if (tailLines.size >= 40) tailLines.removeAt(0)
+                            tailLines.add(line)
                         }
                     }
                 },
@@ -145,30 +160,18 @@ object FFmpegDiagnostics {
             }
 
             val finished = completed.get() ?: throw IllegalStateException("انتهت جلسة FFmpeg دون نتيجة.")
-            // Read the session-owned complete log after completion. The callback buffer is
-            // intentionally only a small fallback; showinfo emits one line per decoded frame.
-            val fullSessionLog = try {
-                finished.getAllLogsAsString(2_000).orEmpty()
-            } catch (t: Throwable) {
-                "تعذر جلب السجل الكامل: ${t.javaClass.simpleName}: ${t.message.orEmpty()}"
-            }
-            val sessionOutput = try { finished.output.orEmpty() } catch (_: Throwable) { "" }
+            // The callback has already retained bounded diagnostic lines without frame spam.
+            // Avoid getAllLogsAsString()/getOutput(): both can materialize the huge showinfo log.
             val failStackTrace = try { finished.failStackTrace.orEmpty() } catch (_: Throwable) { "" }
             val sessionState = try { finished.state.toString() } catch (_: Throwable) { "UNKNOWN" }
-            val logCopy = fullSessionLog.lineSequence().map { it.trim() }
-                .filter { it.isNotEmpty() }.toList()
-                .ifEmpty { synchronized(logLines) { logLines.toList() } }
-            val diagnosticPattern = Regex(
-                """(?i)(error|warning|failed|failure|invalid|corrupt|conceal|non[- ]?monoton|missing|unable|could not|not found|overflow|underflow|unexpected|eof|end of file|i/o error|moov|mdat|aac|h264|avc|decoder|muxer|filter|signal|conversion failed|exiting)"""
-            )
-            val warnings = logCopy.filter { diagnosticPattern.containsMatchIn(it) }.takeLast(120)
-            val fallbackTail = synchronized(logLines) { logLines.takeLast(40) }
+            val warnings = synchronized(diagnosticLines) { diagnosticLines.toList() }
+            val tailCopy = synchronized(tailLines) { tailLines.toList() }
             val returnCodeSuccess = ReturnCode.isSuccess(finished.returnCode)
             val expectedDurationMs = (endUs - startUs) / 1000L
             val finalMediaTimeMs = lastMediaTimeMs.get()
             val reachedRequestedEnd = finalMediaTimeMs >=
                 (expectedDurationMs - maxOf(1500L, expectedDurationMs / 100L))
-            val hasAudioTrack = logCopy.any { it.contains("Audio:", true) } || fallbackTail.any { it.contains("Audio:", true) }
+            val hasAudioTrack = audioTrackDetected.get()
             val videoDecoded = videoFrames.get() > 0L
             val audioDecoded = !hasAudioTrack || audioFrames.get() > 0L
             val success = returnCodeSuccess && reachedRequestedEnd && videoDecoded && audioDecoded
@@ -195,7 +198,6 @@ object FFmpegDiagnostics {
                 appendLine("حالة جلسة FFmpeg: ${sessionState}")
                 appendLine("رمز خروج FFmpeg: ${finished.returnCode}")
                 appendLine("مكدس فشل FFmpegKit: " + if (failStackTrace.isBlank()) "لا يوجد" else failStackTrace.take(6000))
-                appendLine("مخرجات الجلسة الإضافية: " + if (sessionOutput.isBlank()) "لا توجد" else sessionOutput.takeLast(6000))
                 appendLine("النتيجة: " + when {
                     !returnCodeSuccess -> "فشل FFmpeg في إكمال فك الترميز (رمز خروج غير ناجح)."
                     !reachedRequestedEnd -> "انتهت الجلسة دون الوصول إلى نهاية النطاق المطلوب؛ لا نعد هذا نجاحًا."
@@ -205,18 +207,18 @@ object FFmpegDiagnostics {
                 })
                 appendLine()
                 appendLine("تحذيرات/أخطاء FFmpeg ذات الصلة:")
-                if (warnings.isEmpty()) appendLine("لم تظهر أسطر تشخيصية مطابقة في السجل الكامل المتاح.")
+                if (warnings.isEmpty()) appendLine("لم تُلتقط رسائل خطأ/تحذير مطابقة من سجل FFmpeg.")
                 else warnings.forEach { appendLine(it) }
-                appendLine("عدد أسطر السجل الكامل المسترجعة: ${logCopy.size}")
-                appendLine("مصدر السجل: " + if (fullSessionLog.isNotBlank()) "سجل الجلسة الكامل بعد انتظار الرسائل المعلّقة" else "مخزن الرسائل الاحتياطي");
+                appendLine("عدد الرسائل التشخيصية المحفوظة: ${warnings.size} (حد أقصى 160)")
+                appendLine("عدد آخر رسائل FFmpeg المحفوظة: ${tailCopy.size} (حد أقصى 40)")
 
                 appendLine()
                 appendLine("مهم: عدادات showinfo/ashowinfo تسجل إطارات المفكك لكل مسار، لكنها لا تثبت وحدها سلامة الصورة بصريًا أو إصلاح الملف.")
                 appendLine("الملف الأصلي فُتح بوضع القراءة فقط ولم تُنشأ نسخة معدلة.")
-                if (!success && fallbackTail.isNotEmpty()) {
+                if (!success && tailCopy.isNotEmpty()) {
                     appendLine()
-                    appendLine("آخر رسائل FFmpeg من مخزن المتابعة:")
-                    fallbackTail.forEach { appendLine(it) }
+                    appendLine("آخر رسائل FFmpeg:")
+                    tailCopy.forEach { appendLine(it) }
                 }
             }
         } finally {
