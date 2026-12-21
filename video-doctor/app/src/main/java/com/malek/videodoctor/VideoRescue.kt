@@ -107,7 +107,10 @@ object VideoRescue {
 
             // Full software decode pass catches output corruption that a successful mux alone misses.
             onProgress("اجتاز الناتج فحص المسارات والمدة. جارٍ فك ترميزه كاملًا للتحقق من سلامته...")
-            validateFullDecode(context, temp, cancelled, onProgress, requireAudio = outputInfo.hasAudio)
+            validateFullDecode(
+                context, temp, cancelled, onProgress,
+                requireAudio = outputInfo.hasAudio, expectedDurationUs = outputInfo.durationUs
+            )
 
             checkCancelled(cancelled)
             onProgress("اجتاز الملف فحص المسارات والمدة وفك الترميز. جارٍ نسخه إلى وجهتك...")
@@ -196,7 +199,9 @@ object VideoRescue {
                     video = true
                     width = try { format.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Throwable) { 0 }
                     height = try { format.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Throwable) { 0 }
-                    frameRate = try { format.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(1, 120) } catch (_: Throwable) { 30 }
+                    frameRate = try {
+                        format.getInteger(MediaFormat.KEY_FRAME_RATE).takeIf { it in 1..120 } ?: 30
+                    } catch (_: Throwable) { 30 }
                     if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
                         videoBitrate = try { format.getInteger(MediaFormat.KEY_BIT_RATE).toLong() } catch (_: Throwable) { 0L }
                     }
@@ -225,7 +230,7 @@ object VideoRescue {
 
     /**
      * Encoder-list output is diagnostic only: FFmpegKit log formatting can vary by build.
-     * Always attempt real one-second encodes with the supported Android/ LGPL candidates.
+     * Always attempt real short encodes with the supported Android/LGPL candidates.
      * The original source is not passed to FFmpeg until one candidate has encoded, muxed,
      * reopened through MediaExtractor, and fully decoded successfully.
      */
@@ -297,7 +302,10 @@ object VideoRescue {
                     if (!info.hasVideo || info.durationUs < 500_000L) {
                         throw IllegalStateException("ملف الاختبار لا يحتوي فيديو بمدة صحيحة.")
                     }
-                    validateFullDecode(context, probe, cancelled, onProgress, requireAudio = false)
+                    validateFullDecode(
+                        context, probe, cancelled, onProgress,
+                        requireAudio = false, expectedDurationUs = info.durationUs
+                    )
                     onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4 وفك الترميز الكامل. سيُستخدم الآن.")
                     return candidate
                 } catch (t: Throwable) {
@@ -387,11 +395,15 @@ object VideoRescue {
         file: File,
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit,
-        requireAudio: Boolean
+        requireAudio: Boolean,
+        expectedDurationUs: Long
     ) {
         val videoFrames = AtomicLong(0L)
         val audioFrames = AtomicLong(0L)
+        val lastVideoPtsUs = AtomicLong(-1L)
+        val lastAudioPtsUs = AtomicLong(-1L)
         val frameNumber = Regex("""n:\s*\d+""")
+        val ptsTime = Regex("""pts_time:([+-]?\d+(?:\.\d+)?)""")
         val args = arrayOf(
             "-hide_banner", "-nostdin", "-v", "info", "-xerror",
             "-threads", "2", "-i", file.absolutePath,
@@ -403,18 +415,42 @@ object VideoRescue {
             context, args, cancelled, onProgress,
             "التحقق النهائي — فك ترميز كامل",
             onLog = { line ->
-                if (frameNumber.containsMatchIn(line)) {
-                    if (line.contains("Parsed_showinfo_")) videoFrames.incrementAndGet()
-                    if (line.contains("Parsed_ashowinfo_")) audioFrames.incrementAndGet()
+                val frame = frameNumber.containsMatchIn(line)
+                val ptsUs = ptsTime.find(line)?.groupValues?.getOrNull(1)
+                    ?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it >= 0.0 }
+                    ?.let { (it * 1_000_000.0).toLong() }
+                if (frame && line.contains("Parsed_showinfo_")) {
+                    videoFrames.incrementAndGet()
+                    if (ptsUs != null) lastVideoPtsUs.accumulateAndGet(ptsUs) { old, value -> maxOf(old, value) }
+                }
+                if (frame && line.contains("Parsed_ashowinfo_")) {
+                    audioFrames.incrementAndGet()
+                    if (ptsUs != null) lastAudioPtsUs.accumulateAndGet(ptsUs) { old, value -> maxOf(old, value) }
                 }
             }
         ) { session -> ReturnCode.isSuccess(session.returnCode) }
         if (!ok) throw IllegalStateException("فشل فك الترميز الكامل للنسخة الناتجة؛ لم يتم نسخها إلى الوجهة.")
-        if (videoFrames.get() == 0L) {
-            throw IllegalStateException("انتهى FFmpeg دون إخراج أي إطار فيديو مفكوك؛ لن نعتمد النسخة.")
+        if (videoFrames.get() == 0L || lastVideoPtsUs.get() < 0L) {
+            throw IllegalStateException("انتهى FFmpeg دون إخراج إطارات فيديو ذات توقيت صالح؛ لن نعتمد النسخة.")
         }
-        if (requireAudio && audioFrames.get() == 0L) {
-            throw IllegalStateException("المصدر يحتوي صوتًا لكن التحقق لم يرصد أي إطار صوت مفكوك؛ لن نعتمد النسخة.")
+        val endToleranceUs = minOf(500_000L, maxOf(50_000L, expectedDurationUs / 1_000L))
+        if (expectedDurationUs <= 0L || lastVideoPtsUs.get() + endToleranceUs < expectedDurationUs) {
+            throw IllegalStateException(
+                "فك الترميز لم يصل إلى نهاية الفيديو: آخر إطار عند ${lastVideoPtsUs.get() / 1_000_000.0}s " +
+                    "من مدة ${expectedDurationUs / 1_000_000.0}s؛ لن نعتمد نسخة قد تكون مبتورة."
+            )
+        }
+        if (requireAudio) {
+            if (audioFrames.get() == 0L || lastAudioPtsUs.get() < 0L) {
+                throw IllegalStateException("المصدر يحتوي صوتًا لكن التحقق لم يرصد إطارات صوت ذات توقيت صالح؛ لن نعتمد النسخة.")
+            }
+            if (lastAudioPtsUs.get() + endToleranceUs < expectedDurationUs) {
+                throw IllegalStateException(
+                    "فك ترميز الصوت لم يصل إلى نهاية المسار: آخر إطار عند ${lastAudioPtsUs.get() / 1_000_000.0}s " +
+                        "من مدة ${expectedDurationUs / 1_000_000.0}s؛ لن نعتمد النسخة."
+                )
+            }
         }
     }
 
