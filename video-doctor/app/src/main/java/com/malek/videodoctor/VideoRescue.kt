@@ -70,7 +70,12 @@ object VideoRescue {
             }
             checkCancelled(cancelled)
             if (!result || !temp.isFile || temp.length() < MIN_OUTPUT_BYTES) {
-                throw IllegalStateException("لم ينتج FFmpeg ملفًا مكتملًا. لم يتم اعتماد أي نسخة.")
+                val details = synchronized(errors) { errors.takeLast(36).joinToString("\n") }
+                val fileState = if (temp.exists()) "حجم الملف المؤقت: ${temp.length()} bytes" else "لم يُنشأ الملف المؤقت أصلًا."
+                throw IllegalStateException(
+                    "فشل FFmpeg في إنتاج ملف صالح بعد المحاولتين. $fileState\n" +
+                        (details.ifBlank { "لم تصل سجلات خطأ من FFmpeg؛ نحتاج تشخيصًا إضافيًا لجلسة التنفيذ." })
+                )
             }
 
             // Structural probe: ensure required tracks and near-complete duration survived.
@@ -222,14 +227,26 @@ object VideoRescue {
             context, args.toTypedArray(), cancelled, onProgress,
             "إنقاذ الفيديو — المحاولة $pass من 2",
             onLog = { line ->
-                if (line.contains(Regex("(?i)(error|invalid|corrupt|failed|conceal)"))) {
-                    synchronized(errors) {
-                        if (errors.size >= 40) errors.removeAt(0)
-                        errors.add("المحاولة $pass: " + line.take(500))
-                    }
+                synchronized(errors) {
+                    if (errors.size >= 100) errors.removeAt(0)
+                    errors.add("المحاولة $pass: " + line.take(700))
                 }
             }
         ) { session ->
+            val rc = session.returnCode?.toString() ?: "null"
+            val state = session.state.toString()
+            val failTrace = try { session.failStackTrace.orEmpty() } catch (_: Throwable) { "" }
+            val fullLog = try { session.allLogsAsString.orEmpty() } catch (_: Throwable) { "" }
+            synchronized(errors) {
+                errors.add("المحاولة $pass: FFmpeg state=$state, returnCode=$rc")
+                if (failTrace.isNotBlank()) errors.add("المحاولة $pass: failStackTrace: ${failTrace.take(1200)}")
+                if (fullLog.isNotBlank()) {
+                    fullLog.lineSequence().filter { it.isNotBlank() }.takeLast(30).forEach {
+                        errors.add("المحاولة $pass [سجل الجلسة]: ${it.take(700)}")
+                    }
+                }
+                while (errors.size > 120) errors.removeAt(0)
+            }
             ReturnCode.isSuccess(session.returnCode) && outputFile.isFile && outputFile.length() > MIN_OUTPUT_BYTES
         }
     }
