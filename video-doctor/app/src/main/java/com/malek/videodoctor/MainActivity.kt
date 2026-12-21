@@ -309,11 +309,17 @@ class MainActivity : Activity() {
         cancelButton.text = "إلغاء الفحص الجاري"
         report.text = "جارٍ مطابقة أحجام العينات من بداية المسارات حتى نهاية النطاق...\nلا تتم قراءة أو تعديل محتوى الملف المضغوط."
         worker.execute {
-            val result = Mp4TableDiagnostics.crossCheckExtractor(
-                this, uri, (startMinutes * 60_000_000.0).toLong(),
-                (endMinutes * 60_000_000.0).toLong(), cancellation
-            ) { progress ->
-                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            val result = try {
+                Mp4TableDiagnostics.crossCheckExtractor(
+                    this, uri, (startMinutes * 60_000_000.0).toLong(),
+                    (endMinutes * 60_000_000.0).toLong(), cancellation
+                ) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغيت مطابقة MediaExtractor مع جداول MP4. الملف الأصلي لم يتم تعديله."
+            } catch (t: Throwable) {
+                "تعذرت مطابقة MediaExtractor مع جداول MP4: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
             }
             runOnUiThread {
                 report.text = result
@@ -721,11 +727,17 @@ class MainActivity : Activity() {
         cancelButton.isEnabled = true
         report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
         worker.execute {
-            val result = CompressedSampleDiagnostics.scan(
-                this, uri, (startMinutes * 60_000_000.0).toLong(),
-                (endMinutes * 60_000_000.0).toLong(), cancellation
-            ) { progress ->
-                runOnUiThread { if (!cancellation.get()) report.text = progress }
+            val result = try {
+                CompressedSampleDiagnostics.scan(
+                    this, uri, (startMinutes * 60_000_000.0).toLong(),
+                    (endMinutes * 60_000_000.0).toLong(), cancellation
+                ) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
+            } catch (_: CancellationException) {
+                "أُلغي فحص العينات المضغوطة. الملف الأصلي لم يتم تعديله."
+            } catch (t: Throwable) {
+                "تعذر فحص العينات المضغوطة: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
             }
             runOnUiThread {
                 report.text = result
