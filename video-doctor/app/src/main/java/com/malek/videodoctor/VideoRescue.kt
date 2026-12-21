@@ -217,7 +217,7 @@ object VideoRescue {
         onProgress: (String) -> Unit
     ): String {
         val available = Collections.synchronizedSet(mutableSetOf<String>())
-        val encoderLine = Regex("""\\bV\\S*\\s+(libopenh264|h264_mediacodec)\\b""")
+        val encoderLine = Regex("""\bV\S*\s+(libopenh264|h264_mediacodec)\b""")
         val listed = runSession(
             context,
             arrayOf("-hide_banner", "-encoders"),
