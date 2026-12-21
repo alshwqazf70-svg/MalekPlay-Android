@@ -526,7 +526,7 @@ object CompressedSampleDiagnostics {
                 7 -> sps++
                 8 -> pps++
             }
-            if (next >= data.size) break
+            if (next >= validLength) break
             offset = next
         }
         return NalResult(count > 0, count, idr, sps, pps, vcl)
