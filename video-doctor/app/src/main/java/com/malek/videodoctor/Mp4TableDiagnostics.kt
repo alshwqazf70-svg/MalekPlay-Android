@@ -183,7 +183,7 @@ object Mp4TableDiagnostics {
                         return "الملف fragmented MP4؛ هذه المقارنة لا تدعم trun/tfhd."
                     }
                     val traks = children(channel, moov, cancelled).filter { it.type == "trak" }
-                    val tableTracks = traks.mapNotNull { parseTrack(channel, it, cancelled) }
+                    val tableTracks = traks.map { parseTrack(channel, it, cancelled) }
                     context.contentResolver.openFileDescriptor(uri, "r")?.use { source ->
                         extractor.setDataSource(source.fileDescriptor)
                     } ?: return "تعذر فتح الملف لمقارنة MediaExtractor."
