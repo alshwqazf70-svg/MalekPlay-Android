@@ -102,7 +102,8 @@ class MainActivity : Activity() {
             text = "مطابقة جداول MP4 مع MediaExtractor (فحص ثلاثي)"
             isEnabled = false
             setOnClickListener { runExtractorTableCrossCheck() }
-        }        payloadButton = Button(this).apply {
+        }
+        payloadButton = Button(this).apply {
             text = "قراءة بايتات عينات H.264 مباشرة من MP4"
             isEnabled = false
             setOnClickListener { runPayloadScan() }
@@ -229,6 +230,7 @@ class MainActivity : Activity() {
             compressedButton.isEnabled = true
             tableButton.isEnabled = true
             crossCheckButton.isEnabled = true
+            payloadButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
@@ -335,9 +337,13 @@ class MainActivity : Activity() {
     private fun runPayloadScan() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().toDoubleOrNull() ?: 40.0
-        val endMinutes = endMinuteInput.text.toString().toDoubleOrNull() ?: 59.0
-        if (startMinutes < 0.0 || endMinutes <= startMinutes) { report.text = "نطاق الدقائق غير صالح."; return }
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
+            !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         busy = true
         val cancellation = AtomicBoolean(false)
         scanCancellation = cancellation
