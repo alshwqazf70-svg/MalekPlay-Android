@@ -5,6 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Mp4TableDiagnosticsTest {
+    @Test fun formatsMicrosecondTimestampWithoutLocaleDependentDigits() {
+        assertEquals("42:29.647", Mp4TableDiagnostics.formatTime(2_549_647_000L))
+        assertEquals("غير متاح", Mp4TableDiagnostics.formatTime(-1L))
+    }
+
     @Test fun unpacksFourBitCompactSampleSizesHighNibbleFirst() {
         assertEquals(listOf(1L, 2L, 15L), Mp4TableDiagnostics.unpackCompactSizes(byteArrayOf(0x12, 0xf0.toByte()), 4, 3).toList())
     }
