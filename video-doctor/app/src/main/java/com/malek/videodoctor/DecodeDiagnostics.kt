@@ -35,6 +35,7 @@ internal fun decoderCoverageWarning(inputMaxPtsUs: Long, decodedOutputMaxPtsUs: 
  * and is never rewritten. This checks decoder output timing, not visual pixel quality.
  */
 object DecodeDiagnostics {
+    private data class TrackProgress(val inputMaxPtsUs: Long, val outputMaxPtsUs: Long, val eosObserved: Boolean)
     private class ThermalAbortException(message: String) : IllegalStateException(message)
 
     private const val DEQUEUE_TIMEOUT_US = 10_000L
@@ -48,7 +49,8 @@ object DecodeDiagnostics {
         startUs: Long,
         endUs: Long,
         cancelled: AtomicBoolean,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        trackProgress: MutableMap<Int, TrackProgress>
     ): String {
         if (startUs < 0L || endUs <= startUs) return "نطاق الفحص غير صالح."
         val metadata = MediaExtractor()
@@ -82,11 +84,35 @@ object DecodeDiagnostics {
                 .append(" إلى ").append(time(effectiveEndUs)).append("\n")
             report.append("الملف الأصلي للقراءة فقط؛ لم تتم كتابة أي بيانات عليه.\n")
             report.append("عدد المسارات الصوتية/المرئية: ").append(tracks.size).append("\n\n")
+            val trackProgress = mutableMapOf<Int, TrackProgress>()
             for ((index, mime, format) in tracks) {
                 checkCancelled(cancelled)
                 onProgress("تحليل المسار $index ($mime) من ${time(startUs)} إلى ${time(effectiveEndUs)}")
-                report.append(decodeTrack(context, uri, index, mime, format, startUs, effectiveEndUs, cancelled, onProgress))
+                report.append(decodeTrack(context, uri, index, mime, format, startUs, effectiveEndUs, cancelled, onProgress, trackProgress))
                     .append("\n\n")
+            }
+            val videoTrack = tracks.firstOrNull { it.second.startsWith("video/") }
+            val audioTrack = tracks.firstOrNull { it.second.startsWith("audio/") }
+            if (videoTrack != null && audioTrack != null) {
+                val videoProgress = trackProgress[videoTrack.first]
+                val audioProgress = trackProgress[audioTrack.first]
+                report.append("مقارنة نهاية فك الترميز بين الصوت والصورة:\n")
+                if (videoProgress != null && audioProgress != null &&
+                    videoProgress.outputMaxPtsUs >= 0L && audioProgress.outputMaxPtsUs >= 0L) {
+                    val deltaUs = kotlin.math.abs(videoProgress.outputMaxPtsUs - audioProgress.outputMaxPtsUs)
+                    report.append("أعلى PTS مفكوك للفيديو: ").append(time(videoProgress.outputMaxPtsUs)).append("\n")
+                    report.append("أعلى PTS مفكوك للصوت: ").append(time(audioProgress.outputMaxPtsUs)).append("\n")
+                    report.append("الفارق بين نهايتي الإخراج: ").append(String.format(Locale.US, "%.3f ms", deltaUs / 1000.0)).append("\n")
+                    if (videoProgress.inputMaxPtsUs >= effectiveEndUs - 1_000_000L &&
+                        audioProgress.inputMaxPtsUs >= effectiveEndUs - 1_000_000L &&
+                        videoProgress.outputMaxPtsUs < effectiveEndUs - 1_000_000L &&
+                        audioProgress.outputMaxPtsUs < effectiveEndUs - 1_000_000L) {
+                        report.append("الاستنتاج: وصل إدخال المسارين قرب نهاية النطاق، لكن إخراج المسارين توقف مبكرًا؛ هذا نمط مشترك يستحق فحص مصدر البيانات أو سلوك المفككين، ولا يثبت وحده تلف الملف.\n")
+                    }
+                } else {
+                    report.append("تعذر إجراء مقارنة مكتملة؛ أحد المسارين لم ينتج ملخص توقيت صالحًا.\n")
+                }
+                report.append("\n")
             }
             report.append("كيفية قراءة التقرير:\n")
             report.append("- مخازن الإخراج تعني أن المفكك أعاد بيانات؛ ولا تثبت وحدها أن الصورة سليمة.\n")
@@ -338,6 +364,7 @@ object DecodeDiagnostics {
             val suspiciousGaps = if (medianDeltaUs > 0L) outputDeltas.count { it > suspiciousGapUs } else 0
             val kind = if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت"
 
+            trackProgress[trackIndex] = TrackProgress(maxInputPtsUs, maxOutputUs, eosObserved)
             return buildString {
                 append(kind).append(" (").append(mime).append(")\n")
                 append("المفكك: ").append(codecName).append("\n")
@@ -397,6 +424,7 @@ object DecodeDiagnostics {
         } catch (thermal: ThermalAbortException) {
             throw thermal
         } catch (t: Throwable) {
+            trackProgress[trackIndex] = TrackProgress(maxInputPtsUs, maxOutputUs, eosObserved)
             return buildString {
                 append(if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت")
                 append(" (").append(mime).append(")\nالمفكك: ").append(codecName)
