@@ -54,4 +54,9 @@ class SurfaceRenderDiagnosticsTest {
         assertEquals(false, shouldRenderSurfaceFrame(2_000_000L, 1_000_000L, 2_000_000L, false, true))
         assertEquals(true, shouldRenderSurfaceFrame(2_000_000L, 1_000_000L, 2_000_000L, false, false))
     }
+    @Test
+    fun emptyNonEosOutputIsNotCountedAsAFrameRequest() {
+        assertEquals(false, shouldRenderSurfaceFrame(1_500_000L, 1_000_000L, 2_000_000L, false, true))
+    }
+
 }
