@@ -211,7 +211,7 @@ object SurfaceRenderDiagnostics {
                 append("مخازن إخراج المفكك: ").append(outputBuffers).append("\n")
                 append("طلبات تسليم الإطارات إلى Surface: ").append(requested).append("\n")
                 append("إشعارات اكتمال العرض من MediaCodec: ").append(renderedCount).append("\n")
-                append("undefined").append(time(firstInputPts)).append("\n")
+                append("أول PTS لعينة الإدخال ضمن النطاق: ").append(time(firstInputPts)).append("\n")
                 append("آخر PTS طُلب عرضه على Surface: ").append(time(lastOutputPts)).append("\n")
                 append("آخر PTS تلقى إشعار اكتمال العرض: ").append(time(lastRenderedPts.get())).append("\n")
                 append("أكبر فجوة بين إشعارات العرض: ").append(String.format(Locale.US, "%.3f ms", largestGapNs.get() / 1_000_000.0)).append("\n")
