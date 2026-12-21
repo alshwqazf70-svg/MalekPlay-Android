@@ -222,6 +222,7 @@ class MainActivity : Activity() {
             surfaceButton.isEnabled = true
             compressedButton.isEnabled = true
             tableButton.isEnabled = true
+            crossCheckButton.isEnabled = true
             saveButton.isEnabled = false
         } else if (requestCode == REQ_OUTPUT) {
             remux(input ?: return, data.data!!)
