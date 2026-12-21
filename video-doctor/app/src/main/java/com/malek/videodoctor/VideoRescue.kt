@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object VideoRescue {
     private val activeSessionId = AtomicLong(-1L)
-    private const val MIN_OUTPUT_BYTES = 1024L * 1024L
+    private const val MIN_OUTPUT_BYTES = 8L * 1024L
     private const val MAX_BATTERY_TEMP_TENTHS_C = 480 // 48 C
 
     fun cancelActive() {
@@ -59,10 +59,15 @@ object VideoRescue {
             if (!sourceInfo.hasVideo) throw IllegalStateException("لم يتم العثور على مسار فيديو صالح في الملف الأصلي.")
 
             onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ فحص مشفّرات H.264 المتاحة...")
-            val videoEncoder = selectWorkingH264Encoder(context, cancelled, onProgress)
+            if (sourceInfo.width < 16 || sourceInfo.height < 16) {
+                throw IllegalStateException("تعذر قراءة أبعاد الفيديو الأصلية؛ لن نختبر مشفّرًا بإعدادات مختلفة عن الفيديو.")
+            }
             val targetVideoBitrate = sourceInfo.videoBitrate
-                .takeIf { it in 250_000L..12_000_000L }
+                .takeIf { it in 250_000L..40_000_000L }
                 ?: 1_500_000L
+            val videoEncoder = selectWorkingH264Encoder(
+                context, sourceInfo, targetVideoBitrate, cancelled, onProgress
+            )
             onProgress("المشفّر المتاح: $videoEncoder | معدل الفيديو المستهدف: ${targetVideoBitrate / 1000} kbps. بدء الإنقاذ...")
             var result = executePass(context, inputPath, temp, true, videoEncoder, targetVideoBitrate, cancelled, errors, onProgress, 1)
             var passUsed = 1
@@ -102,7 +107,7 @@ object VideoRescue {
 
             // Full software decode pass catches output corruption that a successful mux alone misses.
             onProgress("اجتاز الناتج فحص المسارات والمدة. جارٍ فك ترميزه كاملًا للتحقق من سلامته...")
-            validateFullDecode(context, temp, cancelled, onProgress)
+            validateFullDecode(context, temp, cancelled, onProgress, requireAudio = outputInfo.hasAudio)
 
             checkCancelled(cancelled)
             onProgress("اجتاز الملف فحص المسارات والمدة وفك الترميز. جارٍ نسخه إلى وجهتك...")
@@ -136,7 +141,11 @@ object VideoRescue {
             return buildString {
                 appendLine("اكتملت محاولة الإنقاذ واجتازت النسخة الناتجة التحقق.")
                 appendLine("طريقة المعالجة: إعادة ترميز الفيديو H.264 باستخدام $videoEncoder.")
-                appendLine(if (passUsed == 1) "الصوت: نُقلت عينات المسار الصوتي الأول دون إعادة ضغط." else "الصوت: أُعيد ترميز المسار الصوتي الأول إلى AAC.")
+                appendLine(when {
+                    !sourceInfo.hasAudio -> "الصوت: لا يحتوي المصدر على مسار صوتي."
+                    passUsed == 1 -> "الصوت: نُقلت عينات المسار الصوتي الأول دون إعادة ضغط."
+                    else -> "الصوت: أُعيد ترميز المسار الصوتي الأول إلى AAC."
+                })
                 appendLine("المدة: المصدر ${formatDuration(sourceInfo.durationUs)} | الناتج ${formatDuration(outputInfo.durationUs)}")
                 appendLine("فحص فك الترميز الكامل: ناجح.")
                 appendLine("الحجم: ${copied} bytes")
@@ -163,7 +172,10 @@ object VideoRescue {
         val hasVideo: Boolean,
         val hasAudio: Boolean,
         val durationUs: Long,
-        val videoBitrate: Long
+        val videoBitrate: Long,
+        val width: Int,
+        val height: Int,
+        val frameRate: Int
     )
 
     private fun inspectMp4(path: String): Mp4Info {
@@ -174,11 +186,17 @@ object VideoRescue {
             var audio = false
             var duration = 0L
             var videoBitrate = 0L
+            var width = 0
+            var height = 0
+            var frameRate = 30
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
                 if (mime.startsWith("video/")) {
                     video = true
+                    width = try { format.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Throwable) { 0 }
+                    height = try { format.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Throwable) { 0 }
+                    frameRate = try { format.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(1, 120) } catch (_: Throwable) { 30 }
                     if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
                         videoBitrate = try { format.getInteger(MediaFormat.KEY_BIT_RATE).toLong() } catch (_: Throwable) { 0L }
                     }
@@ -188,7 +206,7 @@ object VideoRescue {
                     duration = maxOf(duration, try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Throwable) { 0L })
                 }
             }
-            return Mp4Info(video, audio, duration, videoBitrate)
+            return Mp4Info(video, audio, duration, videoBitrate, width, height, frameRate)
         } finally {
             extractor.release()
         }
@@ -213,6 +231,8 @@ object VideoRescue {
      */
     private fun selectWorkingH264Encoder(
         context: Context,
+        sourceInfo: Mp4Info,
+        targetVideoBitrate: Long,
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit
     ): String {
@@ -246,9 +266,10 @@ object VideoRescue {
                 onProgress("اختبار $candidate فعليًا بعينة قصيرة قبل بدء إصلاح الفيديو الكبير...")
                 val probeArgs = arrayOf(
                     "-hide_banner", "-nostdin", "-y", "-v", "warning",
-                    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15",
-                    "-t", "1", "-an",
-                    "-c:v", candidate, "-b:v", "400000",
+                    "-f", "lavfi", "-i",
+                    "testsrc2=size=${sourceInfo.width}x${sourceInfo.height}:rate=${sourceInfo.frameRate}",
+                    "-t", "2", "-an",
+                    "-c:v", candidate, "-b:v", targetVideoBitrate.toString(),
                     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                     probe.absolutePath
                 )
@@ -276,7 +297,7 @@ object VideoRescue {
                     if (!info.hasVideo || info.durationUs < 500_000L) {
                         throw IllegalStateException("ملف الاختبار لا يحتوي فيديو بمدة صحيحة.")
                     }
-                    validateFullDecode(context, probe, cancelled, onProgress)
+                    validateFullDecode(context, probe, cancelled, onProgress, requireAudio = false)
                     onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4 وفك الترميز الكامل. سيُستخدم الآن.")
                     return candidate
                 } catch (t: Throwable) {
@@ -288,15 +309,15 @@ object VideoRescue {
             }
 
             val inventory = synchronized(encoderInventory) {
-                encoderInventory.joinToString("\\n").ifBlank {
+                encoderInventory.joinToString("\n").ifBlank {
                     if (listed) "لم يظهر في سجل FFmpeg أي اسم H.264." else "تعذرت قراءة قائمة المشفّرات."
                 }
             }
-            val details = synchronized(failures) { failures.takeLast(24).joinToString("\\n") }
+            val details = synchronized(failures) { failures.takeLast(24).joinToString("\n") }
             throw IllegalStateException(
-                "لم ينجح أي مشفّر H.264 في اختبار الترميز الفعلي على هذا الهاتف. لم تبدأ معالجة الفيديو الأصلي.\\n" +
-                    "الأسطر المتعلقة بـ H.264 من قائمة FFmpeg:\\n$inventory\\n" +
-                    "تفاصيل الاختبارات:\\n$details"
+                "لم ينجح أي مشفّر H.264 في اختبار الترميز الفعلي على هذا الهاتف. لم تبدأ معالجة الفيديو الأصلي.\n" +
+                    "الأسطر المتعلقة بـ H.264 من قائمة FFmpeg:\n$inventory\n" +
+                    "تفاصيل الاختبارات:\n$details"
             )
         } finally {
             probe.delete()
@@ -365,26 +386,36 @@ object VideoRescue {
         context: Context,
         file: File,
         cancelled: AtomicBoolean,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        requireAudio: Boolean
     ) {
+        val videoFrames = AtomicLong(0L)
+        val audioFrames = AtomicLong(0L)
+        val frameNumber = Regex("""n:\s*\d+""")
         val args = arrayOf(
-            "-hide_banner", "-nostdin", "-v", "error", "-xerror",
+            "-hide_banner", "-nostdin", "-v", "info", "-xerror",
             "-threads", "2", "-i", file.absolutePath,
             "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", "showinfo", "-af", "ashowinfo",
             "-f", "null", "-"
         )
         val ok = runSession(
             context, args, cancelled, onProgress,
             "التحقق النهائي — فك ترميز كامل",
             onLog = { line ->
-                if (line.isNotBlank()) throwIfErrorLog(line)
+                if (frameNumber.containsMatchIn(line)) {
+                    if (line.contains("Parsed_showinfo_")) videoFrames.incrementAndGet()
+                    if (line.contains("Parsed_ashowinfo_")) audioFrames.incrementAndGet()
+                }
             }
         ) { session -> ReturnCode.isSuccess(session.returnCode) }
         if (!ok) throw IllegalStateException("فشل فك الترميز الكامل للنسخة الناتجة؛ لم يتم نسخها إلى الوجهة.")
-    }
-
-    private fun throwIfErrorLog(line: String) {
-        // The FFmpeg return code remains authoritative; logs are retained by FFmpeg itself.
+        if (videoFrames.get() == 0L) {
+            throw IllegalStateException("انتهى FFmpeg دون إخراج أي إطار فيديو مفكوك؛ لن نعتمد النسخة.")
+        }
+        if (requireAudio && audioFrames.get() == 0L) {
+            throw IllegalStateException("المصدر يحتوي صوتًا لكن التحقق لم يرصد أي إطار صوت مفكوك؛ لن نعتمد النسخة.")
+        }
     }
 
     private fun runSession(
