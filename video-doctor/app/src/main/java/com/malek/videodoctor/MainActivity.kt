@@ -300,6 +300,7 @@ class MainActivity : Activity() {
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
                 tableButton.isEnabled = input != null
+                saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
                 scanCancellation = null
