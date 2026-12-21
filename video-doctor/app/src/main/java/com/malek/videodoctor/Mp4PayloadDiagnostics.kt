@@ -33,7 +33,8 @@ object Mp4PayloadDiagnostics {
         try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).channel.use { ch ->
-                    val top = boxes(ch, 0, ch.size(), cancelled)
+                    val fileSize = ch.size()
+                    val top = boxes(ch, 0, fileSize, cancelled)
                     val moov = top.singleOrNull { it.type == "moov" } ?: return "تعذر تحديد moov واحد."
                     if (top.any { it.type == "moof" } || boxes(ch, moov.payload, moov.end, cancelled).any { it.type == "mvex" })
                         return "الملف fragmented MP4؛ فحص trun/tfhd غير مدعوم بعد."
@@ -125,7 +126,7 @@ object Mp4PayloadDiagnostics {
                                     bytes = ByteArray(s.size)
                                     sampleBuffer.set(bytes)
                                 }
-                                readSampleBytes(ch, s.offset, bytes, s.size)
+                                readSampleBytes(ch, s.offset, bytes, s.size, fileSize)
                                 nal = inspectAvcPayload(bytes, s.size, config.lengthSize)
                                 if (nal.valid) { if (countedInRange) parsed++ } else {
                                     if (countedInRange) malformed++
@@ -305,14 +306,14 @@ object Mp4PayloadDiagnostics {
         return boundary >= offset && size.toLong() <= boundary - offset
     }
 
-    internal fun avcLengthSizeFromConfig(data: ByteArray): Int? {
+    internal fun avcLengthSizeFromConfig(data: ByteArray, allowInBandParameterSets: Boolean = false): Int? {
         if (data.size < 7 || (data[0].toInt() and 255) != 1) return null
         if ((data[4].toInt() and 0xfc) != 0xfc || (data[5].toInt() and 0xe0) != 0xe0) return null
         val width = (data[4].toInt() and 3) + 1
         if (width != 1 && width != 2 && width != 4) return null
         var p = 6
         val spsCount = data[5].toInt() and 31
-        if (spsCount == 0) return null
+        if (spsCount == 0 && !allowInBandParameterSets) return null
         repeat(spsCount) {
             if (p + 2 > data.size) return null
             val n = ((data[p].toInt() and 255) shl 8) or (data[p + 1].toInt() and 255)
@@ -322,7 +323,7 @@ object Mp4PayloadDiagnostics {
         }
         if (p >= data.size) return null
         val ppsCount = data[p++].toInt() and 255
-        if (ppsCount == 0) return null
+        if (ppsCount == 0 && !allowInBandParameterSets) return null
         repeat(ppsCount) {
             if (p + 2 > data.size) return null
             val n = ((data[p].toInt() and 255) shl 8) or (data[p + 1].toInt() and 255)
@@ -352,7 +353,7 @@ object Mp4PayloadDiagnostics {
             val avcBytes = avcBox.end - avcBox.payload
             if (avcBytes !in 7L..(4L * 1024L * 1024L)) return@mapIndexed Description(codec, AvcConfig(4, false, "حجم avcC خارج الحد الآمن"))
             val bytes = read(ch, avcBox.payload, avcBytes.toInt())
-            val lengthSize = avcLengthSizeFromConfig(bytes)
+            val lengthSize = avcLengthSizeFromConfig(bytes, allowInBandParameterSets = codec == "avc3")
             Description(codec, AvcConfig(lengthSize ?: 4, lengthSize != null,
                 if (lengthSize != null) "avcC وسلاسل SPS/PPS صالحة بنيويًا" else "avcC أو SPS/PPS مبتور/غير صالح"))
         }
@@ -440,8 +441,8 @@ object Mp4PayloadDiagnostics {
     private fun u8(ch:FileChannel,p:Long)=scalar(ch,p,1).get().toInt() and 255
     private fun u32(ch:FileChannel,p:Long)=scalar(ch,p,4).int.toLong() and 0xffffffffL
     private fun FileChannel.readLong(p:Long)=scalar(this,p,8).long.also{require(it>=0)}
-    internal fun readSampleBytes(ch: FileChannel, p: Long, target: ByteArray, n: Int) {
-        require(p >= 0L && n in 1..target.size && p <= ch.size() - n.toLong())
+    internal fun readSampleBytes(ch: FileChannel, p: Long, target: ByteArray, n: Int, fileSize: Long = ch.size()) {
+        require(p >= 0L && n in 1..target.size && p <= fileSize - n.toLong())
         val b = ByteBuffer.wrap(target, 0, n)
         var at = p
         while (b.hasRemaining()) {
