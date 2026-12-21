@@ -67,7 +67,8 @@ object FFmpegDiagnostics {
                 { log ->
                     val line = log.message?.trim().orEmpty()
                     if (line.isNotEmpty()) synchronized(logLines) {
-                        if (logLines.size < 500) logLines.add(line)
+                        if (logLines.size >= 500) logLines.removeAt(0)
+                        logLines.add(line)
                     }
                 },
                 { stats ->
