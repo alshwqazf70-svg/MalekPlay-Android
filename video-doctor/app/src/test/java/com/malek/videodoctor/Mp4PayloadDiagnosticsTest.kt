@@ -140,4 +140,28 @@ class Mp4PayloadDiagnosticsTest {
         assertEquals(4, Mp4PayloadDiagnostics.avcLengthSizeFromConfig(inBandConfig, allowInBandParameterSets = true))
     }
 
+    @Test fun detectsOverlappingChunkRangesWithoutAssumingTheirOffsetOrder() {
+        val ranges = listOf(
+            Triple(1, 200L, 260L),
+            Triple(2, 100L, 220L),
+            Triple(3, 260L, 300L)
+        )
+        assertEquals(setOf(1, 2), Mp4PayloadDiagnostics.findOverlappingChunks(ranges))
+    }
+
+    @Test fun acceptsAdjacentChunkRangesThatOnlyTouchAtTheirBoundary() {
+        val ranges = listOf(
+            Triple(1, 100L, 150L),
+            Triple(2, 150L, 190L)
+        )
+        assertTrue(Mp4PayloadDiagnostics.findOverlappingChunks(ranges).isEmpty())
+    }
+
+    @Test fun parsesValidAnnexBAccessUnitFromDirectSampleBytes() {
+        val sample = byteArrayOf(0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1)
+        val result = Mp4PayloadDiagnostics.inspectAvcPayload(sample, sample.size, 4)
+        assertTrue(result.valid)
+        assertEquals(2, result.count)
+    }
+
 }
