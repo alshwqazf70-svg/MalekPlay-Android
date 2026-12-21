@@ -21,8 +21,11 @@ object CompressedSampleDiagnostics {
     internal data class NalResult(val parsed: Boolean, val count: Int, val idr: Int,
                                  val sps: Int, val pps: Int, val vcl: Int)
 
+    internal data class AvcConfig(val lengthSize: Int, val sps: Int, val pps: Int, val parsed: Boolean)
+
     private data class TrackStats(
         val samples: Long, val before: Long, val after: Long,
+        val configSps: Int, val configPps: Int, val configParsed: Boolean,
         val zeroSize: Long, val encrypted: Long, val sync: Long,
         val minBytes: Int, val maxBytes: Int, val totalBytes: Long,
         val ptsRegressions: Long, val ptsDuplicates: Long,
@@ -71,6 +74,9 @@ object CompressedSampleDiagnostics {
                     .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
                     .append(stats.ptsRegressions).append("\n")
                 if (mime == "video/avc") {
+                    report.append("بيانات تهيئة الترميز CSD: SPS=").append(stats.configSps)
+                        .append(" | PPS=").append(stats.configPps)
+                        .append(" | أمكن تحليلها=").append(if (stats.configParsed) "نعم" else "جزئيًا/غير معروف").append("\n")
                     report.append("تحليل وحدات H.264 NAL: عينات أمكن تحليلها=").append(stats.nalParsed)
                         .append(" | غير محسومة=").append(stats.nalUnparsed)
                         .append(" | NAL=").append(stats.nalCount)
@@ -112,6 +118,7 @@ object CompressedSampleDiagnostics {
                           cancelled: java.util.concurrent.atomic.AtomicBoolean): TrackStats {
         val extractor = MediaExtractor()
         var samples = 0L
+        val avcConfig = if (mime == "video/avc") readAvcConfig(format) else AvcConfig(4, 0, 0, false)
         var before = 0L
         var after = 0L
         var zero = 0L
@@ -168,7 +175,7 @@ object CompressedSampleDiagnostics {
                     val copy = buffer.duplicate()
                     copy.position(0)
                     copy.get(bytes)
-                    val parsed = parseAvcSample(bytes, avcLengthSize(format))
+                    val parsed = parseAvcSample(bytes, avcConfig.lengthSize)
                     if (parsed.parsed) nalParsed++ else nalUnparsed++
                     nalCount += parsed.count
                     idr += parsed.idr
@@ -185,21 +192,69 @@ object CompressedSampleDiagnostics {
         } finally {
             try { extractor.release() } catch (_: Throwable) {}
         }
-        return TrackStats(samples, before, after, zero, encrypted, sync, minBytes, maxBytes,
-            totalBytes, regressions, duplicates, nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
+        return TrackStats(samples, before, after, avcConfig.sps, avcConfig.pps, avcConfig.parsed,
+            zero, encrypted, sync, minBytes, maxBytes, totalBytes, regressions, duplicates,
+            nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
     }
 
-    private fun avcLengthSize(format: MediaFormat): Int {
-        val csd = try {
-            if (format.containsKey("csd-0")) {
-                val b = format.getByteBuffer("csd-0")?.duplicate()
-                if (b != null) ByteArray(b.remaining()).also { b.get(it) } else null
-            } else null
+    private fun readAvcConfig(format: MediaFormat): AvcConfig {
+        fun bytes(key: String): ByteArray? = try {
+            val b = format.getByteBuffer(key)?.duplicate() ?: return null
+            ByteArray(b.remaining()).also { b.get(it) }
         } catch (_: Throwable) { null }
-        if (csd != null && csd.size >= 5 && (csd[0].toInt() and 0xff) == 1) {
-            return ((csd[4].toInt() and 0x03) + 1).coerceIn(1, 4)
+        return parseAvcConfigBytes(bytes("csd-0"), bytes("csd-1"))
+    }
+
+    internal fun parseAvcConfigBytes(csd0: ByteArray?, csd1: ByteArray?): AvcConfig {
+        if (csd0 != null && csd0.size >= 7 && (csd0[0].toInt() and 0xff) == 1) {
+            var p = 6
+            var spsCount = 0
+            var ppsCount = 0
+            val declaredSps = csd0[5].toInt() and 0x1f
+            repeat(declaredSps) {
+                if (p + 2 > csd0.size) return AvcConfig(4, spsCount, ppsCount, false)
+                val n = ((csd0[p].toInt() and 0xff) shl 8) or (csd0[p + 1].toInt() and 0xff)
+                p += 2
+                if (n <= 0 || p + n > csd0.size) return AvcConfig(4, spsCount, ppsCount, false)
+                if ((csd0[p].toInt() and 0x1f) == 7) spsCount++
+                p += n
+            }
+            if (p >= csd0.size) return AvcConfig(((csd0[4].toInt() and 3) + 1).coerceIn(1, 4), spsCount, ppsCount, false)
+            val declaredPps = csd0[p++].toInt() and 0xff
+            repeat(declaredPps) {
+                if (p + 2 > csd0.size) return AvcConfig(4, spsCount, ppsCount, false)
+                val n = ((csd0[p].toInt() and 0xff) shl 8) or (csd0[p + 1].toInt() and 0xff)
+                p += 2
+                if (n <= 0 || p + n > csd0.size) return AvcConfig(4, spsCount, ppsCount, false)
+                if ((csd0[p].toInt() and 0x1f) == 8) ppsCount++
+                p += n
+            }
+            return AvcConfig(((csd0[4].toInt() and 3) + 1).coerceIn(1, 4), spsCount, ppsCount, true)
         }
-        return 4
+        val spsCount = countConfigNal(csd0, 7) + countConfigNal(csd1, 7)
+        val ppsCount = countConfigNal(csd0, 8) + countConfigNal(csd1, 8)
+        return AvcConfig(4, spsCount, ppsCount, spsCount + ppsCount > 0)
+    }
+
+    private fun countConfigNal(data: ByteArray?, wantedType: Int): Int {
+        if (data == null || data.isEmpty()) return 0
+        var count = 0
+        var i = 0
+        var foundStartCode = false
+        while (i + 3 < data.size) {
+            var prefix = 0
+            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) prefix = 3
+            else if (i + 4 < data.size && data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()) prefix = 4
+            if (prefix > 0) {
+                foundStartCode = true
+                val nalAt = i + prefix
+                if (nalAt < data.size && (data[nalAt].toInt() and 0x1f) == wantedType) count++
+                i = nalAt + 1
+            } else i++
+        }
+        if (!foundStartCode && (data[0].toInt() and 0x1f) == wantedType) count++
+        return count
     }
 
     internal fun parseAvcSample(data: ByteArray, lengthSize: Int): NalResult {
@@ -218,8 +273,9 @@ object CompressedSampleDiagnostics {
             if (nalSize <= 0L || nalSize > (data.size - offset).toLong()) {
                 return NalResult(false, count, idr, sps, pps, vcl)
             }
-            val type = data[offset].toInt() and 0x1f
-            if (type !in 1..23) return NalResult(false, count, idr, sps, pps, vcl)
+            val header = data[offset].toInt() and 0xff
+            val type = header and 0x1f
+            if ((header and 0x80) != 0 || type !in 1..23) return NalResult(false, count, idr, sps, pps, vcl)
             count++
             when (type) {
                 1, 2, 3, 4 -> vcl++
