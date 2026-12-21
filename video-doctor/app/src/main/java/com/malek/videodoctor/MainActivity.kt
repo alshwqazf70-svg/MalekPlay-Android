@@ -2,6 +2,8 @@ package com.malek.videodoctor
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -24,6 +26,8 @@ class MainActivity : Activity() {
     private lateinit var decodeButton: Button
     private lateinit var saveButton: Button
     private lateinit var cancelButton: Button
+    private lateinit var copyReportButton: Button
+    private lateinit var shareReportButton: Button
     @Volatile private var scanCancellation: AtomicBoolean? = null
     private var input: Uri? = null
     private var busy = false
@@ -93,6 +97,37 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(0, 18, 0, 18)
+            // Allow long-press selection and Android's native Copy action.
+            setTextIsSelectable(true)
+        }
+        copyReportButton = Button(this).apply {
+            text = "نسخ التقرير كاملًا"
+            setOnClickListener {
+                val content = report.text?.toString().orEmpty()
+                if (content.isBlank()) {
+                    android.widget.Toast.makeText(this@MainActivity, "لا يوجد تقرير لنسخه بعد.", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Malek Video Doctor", content))
+                    android.widget.Toast.makeText(this@MainActivity, "تم نسخ التقرير. يمكنك لصقه هنا.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        shareReportButton = Button(this).apply {
+            text = "مشاركة التقرير كنص"
+            setOnClickListener {
+                val content = report.text?.toString().orEmpty()
+                if (content.isBlank()) {
+                    android.widget.Toast.makeText(this@MainActivity, "لا يوجد تقرير لمشاركته بعد.", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Malek Video Doctor - تقرير الفحص")
+                        putExtra(Intent.EXTRA_TEXT, content)
+                    }
+                    startActivity(Intent.createChooser(send, "مشاركة تقرير الفحص"))
+                }
+            }
         }
         root.addView(title)
         root.addView(intro)
@@ -101,6 +136,8 @@ class MainActivity : Activity() {
         root.addView(decodeButton)
         root.addView(cancelButton)
         root.addView(saveButton)
+        root.addView(copyReportButton)
+        root.addView(shareReportButton)
         root.addView(report)
         setContentView(ScrollView(this).apply { addView(root) })
     }
