@@ -338,6 +338,7 @@ object Mp4PayloadDiagnostics {
                 activeIds.remove(expired.first)
                 unmarkedActiveIds.remove(expired.first)
             }
+            if (range.third <= range.second) continue
             if (activeIds.isNotEmpty()) {
                 overlaps.add(range.first)
                 overlaps.addAll(unmarkedActiveIds)
