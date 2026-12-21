@@ -421,7 +421,7 @@ object DecodeDiagnostics {
                 append("توقيتات إخراج مكررة/متراجعة: ").append(outputDuplicates).append(" / ").append(outputRegressions).append("\n")
                 append("زمن الفحص لهذا المسار: ").append(elapsedMs / 1000.0).append(" ثانية\n")
                 if (nonEmptyOutputsInRange == 0L) {
-                    append("تحذير: لم ينتج المفكك أي مخزن غير فارغ داخل النطاق؛ لا تعتبر هذا المسار فحصًا ناجحًا للبيانات المرئية.\\n")
+                    append("تحذير: لم ينتج المفكك أي مخزن غير فارغ داخل النطاق؛ لا تعتبر هذا المسار فحصًا ناجحًا للبيانات المرئية.\n")
                 }
                 if (decoderCoverageWarning(maxInputPtsUs, maxOutputUs, endUs)) {
                     append("تحذير مهم: وصلت عينات الإدخال إلى نهاية النطاق تقريبًا، لكن آخر PTS لإطار مفكوك بقي بعيدًا عن نهاية النطاق. هذا يشير إلى نقص تغطية الإخراج أو توقف مبكر داخل المفكك، رغم عدم وقوع استثناء.")
