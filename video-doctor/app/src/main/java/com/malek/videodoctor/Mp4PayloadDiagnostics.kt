@@ -97,7 +97,7 @@ object Mp4PayloadDiagnostics {
                             val bytes = read(ch, s.offset, s.size)
                             val nal = inspectNals(bytes, lengthSize)
                             val prefix = bytes.take(16).joinToString(" ") { "%02X".format(it) }
-                            out.append("#${idx+1} PTS=${fmt(s.pts*1_000_000L/timescale)} size=${s.size} offset=${s.offset} chunk=${s.chunk}")
+                            out.append("#${idx+1} PTS=${fmt(s.pts)} size=${s.size} offset=${s.offset} chunk=${s.chunk}")
                                 .append(" mdat=${if(inMdat) "داخل" else "خارج"} sample-boundary=${if(boundaryOk) "OK" else "OVERLAP"}\n")
                             out.append("  prefix=$prefix | NAL=${nal.summary}\n")
                         }
@@ -154,7 +154,7 @@ object Mp4PayloadDiagnostics {
             val chunkStart=chunks[ci]; var off=chunkStart
             val first=sample
             repeat(r.perChunk.toInt().coerceAtMost(sizes.size-sample)) {
-                val size=sizes[sample]; require(size in 1..(64L*1024*1024).toLong()) { "حجم عينة غير صالح عند #${sample+1}: $size" }
+                val size=sizes[sample]; require(size in 0..(64L*1024*1024).toLong()) { "حجم عينة غير صالح عند #${sample+1}: $size" }
                 require(off<=Long.MAX_VALUE-size)
                 out.add(Sample(sample,off,size.toInt(),pts[sample],ci+1,0))
                 off+=size; sample++
