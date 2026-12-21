@@ -277,7 +277,7 @@ class MainActivity : Activity() {
         // Android keyboards may emit the Arabic decimal separator or a comma.
         val normalized = field.text.toString().trim()
             .replace(',', '.')
-            .replace('\\u066B', '.')
+            .replace('٫', '.')
         return normalized.toDoubleOrNull()
     }
 
