@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var cancelButton: Button
     private lateinit var copyReportButton: Button
     private lateinit var shareReportButton: Button
+    private lateinit var startMinuteInput: EditText
+    private lateinit var endMinuteInput: EditText
     @Volatile private var scanCancellation: AtomicBoolean? = null
     private var input: Uri? = null
     private var busy = false
@@ -67,10 +70,47 @@ class MainActivity : Activity() {
             setOnClickListener { runDiagnostic() }
         }
         decodeButton = Button(this).apply {
-            text = "فحص فك الترميز (40–59 دقيقة)"
+            text = "فحص فك الترميز وتحليل التوقيت"
             isEnabled = false
             setOnClickListener { runDecodeScan() }
         }
+        val rangeLabel = TextView(this).apply {
+            text = "نطاق الفحص بالدقائق (يمكن تغييره):"
+            textSize = 14f
+            setTextColor(0xFFE5E5E5.toInt())
+            setPadding(0, 8, 0, 4)
+        }
+        val rangeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        startMinuteInput = EditText(this).apply {
+            setSingleLine(true)
+            setText("40")
+            hint = "من"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFBBBBBB.toInt())
+        }
+        endMinuteInput = EditText(this).apply {
+            setSingleLine(true)
+            setText("59")
+            hint = "إلى"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(0xFFFFFFFF.toInt())
+            setHintTextColor(0xFFBBBBBB.toInt())
+        }
+        rangeRow.addView(TextView(this).apply {
+            text = "من"
+            setTextColor(0xFFE5E5E5.toInt())
+            setPadding(0, 0, 8, 0)
+        })
+        rangeRow.addView(startMinuteInput, LinearLayout.LayoutParams(0, 52, 1f))
+        rangeRow.addView(TextView(this).apply {
+            text = "  إلى  "
+            setTextColor(0xFFE5E5E5.toInt())
+        })
+        rangeRow.addView(endMinuteInput, LinearLayout.LayoutParams(0, 52, 1f))
         cancelButton = Button(this).apply {
             text = "إلغاء الفحص الجاري"
             isEnabled = false
@@ -133,6 +173,8 @@ class MainActivity : Activity() {
         root.addView(intro)
         root.addView(choose)
         root.addView(repairButton)
+        root.addView(rangeLabel)
+        root.addView(rangeRow)
         root.addView(decodeButton)
         root.addView(cancelButton)
         root.addView(saveButton)
@@ -223,11 +265,25 @@ class MainActivity : Activity() {
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
-        report.text = "بدء فحص فك الترميز الفعلي من 40 إلى 59 دقيقة...\nالحد الوقائي 10 دقائق لكل مسار، والتوقف التلقائي عند انعدام التقدم 45 ثانية.\nأوقف الفحص إذا ارتفعت حرارة الهاتف كثيرًا."
+        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
+        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        if (startMinutes == null || endMinutes == null ||
+            startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            busy = false
+            scanCancellation = null
+            cancelButton.isEnabled = false
+            repairButton.isEnabled = true
+            decodeButton.isEnabled = true
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val startUs = (startMinutes * 60_000_000.0).toLong()
+        val endUs = (endMinutes * 60_000_000.0).toLong()
+        report.text = "بدء فحص فك الترميز وتحليل توقيت المخرجات من " + startMinutes + " إلى " + endMinutes + " دقيقة...\nالحد الوقائي 10 دقائق لكل مسار، والتوقف التلقائي عند انعدام التقدم 45 ثانية.\nالفحص يقرأ الملف فقط ولا يعرض الإطارات على الشاشة. أوقفه إذا ارتفعت حرارة الهاتف كثيرًا."
         worker.execute {
             val result = try {
                 DecodeDiagnostics.scan(
-                    this, uri, 40L * 60L * 1_000_000L, 59L * 60L * 1_000_000L,
+                    this, uri, startUs, endUs,
                     cancellation
                 ) { progress ->
                     runOnUiThread {
