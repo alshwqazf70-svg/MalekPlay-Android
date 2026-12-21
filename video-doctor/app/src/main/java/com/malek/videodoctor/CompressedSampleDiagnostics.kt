@@ -18,7 +18,7 @@ object CompressedSampleDiagnostics {
     private const val MAX_SAMPLE_BYTES = 64L * 1024L * 1024L
     private const val FALLBACK_BUFFER_BYTES = 16 * 1024 * 1024
 
-    private data class NalResult(val parsed: Boolean, val count: Int, val idr: Int,
+    internal data class NalResult(val parsed: Boolean, val count: Int, val idr: Int,
                                  val sps: Int, val pps: Int, val vcl: Int)
 
     private data class TrackStats(
