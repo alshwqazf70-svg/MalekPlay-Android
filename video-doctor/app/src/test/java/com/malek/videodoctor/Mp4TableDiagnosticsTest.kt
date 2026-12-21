@@ -30,23 +30,23 @@ class Mp4TableDiagnosticsTest {
     }
 
     @Test fun acceptsValidStscSequenceAndDescriptionIndex() {
-        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 4L, 1L), Triple(3L, 2L, 2L)), 5L, 2L)
+        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 4L, 1L), Triple(3L, 2L, 2L)), 5L, 2L, 16L)
         assertTrue(issues.isEmpty())
     }
 
     @Test fun rejectsStscThatDoesNotStartAtFirstChunk() {
-        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(2L, 4L, 1L)), 5L, 1L)
+        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(2L, 4L, 1L)), 5L, 1L, 20L)
         assertTrue(issues.any { it.contains("first_chunk") })
     }
 
     @Test fun rejectsStscWithInvalidDescriptionIndexAndZeroSamplesPerChunk() {
-        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 0L, 2L)), 5L, 1L)
+        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 0L, 2L)), 5L, 1L, 0L)
         assertTrue(issues.any { it.contains("samples_per_chunk") })
         assertTrue(issues.any { it.contains("sample_description_index") })
     }
 
     @Test fun rejectsStscEntriesOutsideChunkRangeOrOutOfOrder() {
-        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 2L, 1L), Triple(7L, 2L, 1L), Triple(6L, 2L, 1L)), 5L, 1L)
+        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 2L, 1L), Triple(7L, 2L, 1L), Triple(6L, 2L, 1L)), 5L, 1L, 10L)
         assertTrue(issues.any { it.contains("خارج عدد chunks") })
         assertTrue(issues.any { it.contains("غير متزايد") })
     }
