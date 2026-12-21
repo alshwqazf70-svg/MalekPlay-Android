@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * The source descriptor is opened read-only; no output or mutation is performed.
  */
 object Mp4PayloadDiagnostics {
+    private val scalarBuffer = ThreadLocal.withInitial { ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN) }
+    private val sampleBuffer = ThreadLocal.withInitial { ByteArray(256 * 1024) }
     private data class Box(val type: String, val payload: Long, val end: Long)
     private data class Run(val count: Long, val value: Long)
     internal data class StscEntry(val firstChunk: Long, val samplesPerChunk: Long, val descriptionIndex: Long)
@@ -124,8 +126,13 @@ object Mp4PayloadDiagnostics {
                                 if (countedInRange) unsupportedDescription++
                                 status = "NO_VALID_AVCC"
                             } else {
-                                val bytes = read(ch, s.offset, s.size)
-                                nal = inspectAvcPayload(bytes, bytes.size, config.lengthSize)
+                                var bytes = sampleBuffer.get()
+                                if (bytes.size < s.size) {
+                                    bytes = ByteArray(s.size)
+                                    sampleBuffer.set(bytes)
+                                }
+                                readInto(ch, s.offset, bytes, s.size)
+                                nal = inspectAvcPayload(bytes, s.size, config.lengthSize)
                                 if (nal.valid) { if (countedInRange) parsed++ } else {
                                     if (countedInRange) malformed++
                                     if (countedInRange && failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
@@ -347,7 +354,9 @@ object Mp4PayloadDiagnostics {
             val children = boxes(ch, childrenStart, entry.end, cancelled)
             val avcBox = children.firstOrNull { it.type == "avcC" }
                 ?: return@mapIndexed Description(codec, null)
-            val bytes = read(ch, avcBox.payload, (avcBox.end - avcBox.payload).toInt())
+            val avcBytes = avcBox.end - avcBox.payload
+            if (avcBytes !in 7L..(4L * 1024L * 1024L)) return@mapIndexed Description(codec, AvcConfig(4, false, "حجم avcC خارج الحد الآمن"))
+            val bytes = read(ch, avcBox.payload, avcBytes.toInt())
             val lengthSize = avcLengthSizeFromConfig(bytes)
             Description(codec, AvcConfig(lengthSize ?: 4, lengthSize != null,
                 if (lengthSize != null) "avcC وسلاسل SPS/PPS صالحة بنيويًا" else "avcC أو SPS/PPS مبتور/غير صالح"))
@@ -419,9 +428,33 @@ object Mp4PayloadDiagnostics {
         require(p==end);return a
     }
     private fun ascii(ch:FileChannel,p:Long,n:Int)=String(read(ch,p,n),Charsets.US_ASCII)
-    private fun u8(ch:FileChannel,p:Long)=read(ch,p,1)[0].toInt() and 255
-    private fun u32(ch:FileChannel,p:Long)=ByteBuffer.wrap(read(ch,p,4)).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xffffffffL
-    private fun FileChannel.readLong(p:Long)=ByteBuffer.wrap(read(this,p,8)).order(ByteOrder.BIG_ENDIAN).long.also{require(it>=0)}
+    private fun scalar(ch: FileChannel, p: Long, n: Int): ByteBuffer {
+        require(p >= 0L && n in 1..8 && p <= ch.size() - n.toLong())
+        val b = scalarBuffer.get()
+        b.clear()
+        b.limit(n)
+        var at = p
+        while (b.hasRemaining()) {
+            val count = ch.read(b, at)
+            if (count <= 0) error("EOF at $at")
+            at += count
+        }
+        b.flip()
+        return b
+    }
+    private fun u8(ch:FileChannel,p:Long)=scalar(ch,p,1).get().toInt() and 255
+    private fun u32(ch:FileChannel,p:Long)=scalar(ch,p,4).int.toLong() and 0xffffffffL
+    private fun FileChannel.readLong(p:Long)=scalar(this,p,8).long.also{require(it>=0)}
+    private fun readInto(ch: FileChannel, p: Long, target: ByteArray, n: Int) {
+        require(p >= 0L && n in 1..target.size && p <= ch.size() - n.toLong())
+        val b = ByteBuffer.wrap(target, 0, n)
+        var at = p
+        while (b.hasRemaining()) {
+            val count = ch.read(b, at)
+            if (count <= 0) error("EOF at $at")
+            at += count
+        }
+    }
     private fun read(ch:FileChannel,p:Long,n:Int):ByteArray{
         require(p>=0&&n>=0&&p<=ch.size()-n.toLong())
         val b=ByteBuffer.allocate(n);var at=p
