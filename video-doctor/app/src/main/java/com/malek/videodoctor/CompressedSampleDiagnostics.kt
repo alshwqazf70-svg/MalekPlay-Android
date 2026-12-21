@@ -178,6 +178,15 @@ object CompressedSampleDiagnostics {
         var runTransitions = 0L
         var lastRunPts = -1L
         val runLines = mutableListOf<String>()
+        val lastRunLines = java.util.ArrayDeque<String>()
+        var lastZeroIndex = -1L
+        var nonZeroAfterLastZero = 0L
+        var lastNonZeroAfterLastZeroPts = -1L
+        var longestZeroRun = 0L
+        var longestZeroRunStartIndex = -1L
+        var longestZeroRunEndIndex = -1L
+        var longestZeroRunStartPts = -1L
+        var longestZeroRunEndPts = -1L
         val secondBuckets = java.util.TreeMap<Long, LongArray>()
         val beforeBoundary = java.util.ArrayDeque<String>()
         val boundaryLines = mutableListOf<String>()
@@ -193,8 +202,18 @@ object CompressedSampleDiagnostics {
             if (runLines.size < 32) {
                 val kind = if (zeroRun) "صفر" else "غير صفري"
                 val lastIndex = runStartIndex + runCount - 1L
-                runLines.add(kind + " #" + runStartIndex + "..#" + lastIndex +
-                    " PTS " + time(runStartPts) + ".." + time(lastRunPts) + " عدد=" + runCount)
+                val line = kind + " #" + runStartIndex + "..#" + lastIndex +
+                    " PTS " + time(runStartPts) + ".." + time(lastRunPts) + " عدد=" + runCount
+                runLines.add(line)
+                lastRunLines.addLast(line)
+                while (lastRunLines.size > 8) lastRunLines.removeFirst()
+            }
+            if (zeroRun && runCount > longestZeroRun) {
+                longestZeroRun = runCount
+                longestZeroRunStartIndex = runStartIndex
+                longestZeroRunEndIndex = runStartIndex + runCount - 1L
+                longestZeroRunStartPts = runStartPts
+                longestZeroRunEndPts = lastRunPts
             }
         }
         val startedAt = SystemClock.elapsedRealtime()
@@ -251,6 +270,9 @@ object CompressedSampleDiagnostics {
                     lastRunPts = pts
                     if (isZeroSample) {
                         if (firstZeroIndex < 0L) firstZeroIndex = sampleIndex
+                        lastZeroIndex = sampleIndex
+                        nonZeroAfterLastZero = 0L
+                        lastNonZeroAfterLastZeroPts = -1L
                     } else {
                         if (firstNonZeroIndex < 0L) {
                             firstNonZeroIndex = sampleIndex
@@ -258,6 +280,10 @@ object CompressedSampleDiagnostics {
                         }
                         lastNonZeroIndex = sampleIndex
                         lastNonZeroPts = pts
+                        if (firstZeroIndex >= 0L) {
+                            nonZeroAfterLastZero++
+                            lastNonZeroAfterLastZeroPts = pts
+                        }
                     }
                     if (pts >= 0L) {
                         val bucket = secondBuckets.getOrPut(pts / 1_000_000L) { LongArray(4) }
@@ -347,10 +373,21 @@ object CompressedSampleDiagnostics {
                 .append(" عند ").append(time(firstNonZeroPts))
                 .append(" | آخر عينة غير صفرية=#").append(if (lastNonZeroIndex >= 0L) lastNonZeroIndex else "غير متاح")
                 .append(" عند ").append(time(lastNonZeroPts)).append("\n")
+            append("آخر عينة صفرية=#").append(if (lastZeroIndex >= 0L) lastZeroIndex else "غير متاح")
+                .append(" | آخر عينة غير صفرية=#").append(if (lastNonZeroIndex >= 0L) lastNonZeroIndex else "غير متاح")
+                .append(" | عينات غير صفرية بعد آخر عينة صفرية=").append(nonZeroAfterLastZero)
+                .append(" | آخر PTS غير صفري بعد آخر صفر=").append(time(lastNonZeroAfterLastZeroPts)).append("\n")
+            append("أطول مقطع صفري متصل: ").append(longestZeroRun)
+                .append(" عينة (#").append(if (longestZeroRunStartIndex >= 0L) longestZeroRunStartIndex else "غير متاح")
+                .append("..#").append(if (longestZeroRunEndIndex >= 0L) longestZeroRunEndIndex else "غير متاح")
+                .append(") PTS ").append(time(longestZeroRunStartPts)).append("..").append(time(longestZeroRunEndPts)).append("\n")
             append("عدد مقاطع التتابع صفر/غير صفر=").append(runTransitions)
                 .append(" | أول المقاطع المرصودة (بحد أقصى 32):\n")
             if (runLines.isEmpty()) append("- لا توجد عينات فيديو ضمن النطاق.\n")
             else runLines.forEach { append("- ").append(it).append("\n") }
+            append("آخر المقاطع المرصودة (بحد أقصى 8):\n")
+            if (lastRunLines.isEmpty()) append("- غير متاح\n")
+            else lastRunLines.forEach { append("- ").append(it).append("\n") }
             append("سياق أول عينة صفرية (8 عينات قبلها و8 بعدها كحد أقصى):\n")
             if (boundaryLines.isEmpty()) append("- غير متاح\n")
             else boundaryLines.forEach { append("- ").append(it).append("\n") }
