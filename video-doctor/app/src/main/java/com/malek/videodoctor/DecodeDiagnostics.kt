@@ -97,8 +97,10 @@ object DecodeDiagnostics {
         var samplesFed = 0L
         var prerollSamples = 0L
         var outputBuffers = 0L
-        var nonEmptyOutputs = 0L
-        var decodedBytes = 0L
+        var nonEmptyOutputBuffers = 0L
+        var nonEmptyOutputsInRange = 0L
+        var decodedBytesTotal = 0L
+        var decodedBytesInRange = 0L
         var outputInRange = 0L
         var zeroPtsOutputs = 0L
         var firstInputUs = -1L
@@ -208,12 +210,18 @@ object DecodeDiagnostics {
                         val pts = info.presentationTimeUs
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val codecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        if (!eos && !codecConfig && pts == 0L) zeroPtsOutputs++
+                        if (!eos && !codecConfig) {
+                            if (pts == 0L) zeroPtsOutputs++
+                            if (info.size > 0) {
+                                nonEmptyOutputBuffers++
+                                decodedBytesTotal += info.size.toLong()
+                            }
+                        }
                         if (!eos && !codecConfig && pts in startUs..endUs) {
                             outputInRange++
                             if (info.size > 0) {
-                                nonEmptyOutputs++
-                                decodedBytes += info.size.toLong()
+                                nonEmptyOutputsInRange++
+                                decodedBytesInRange += info.size.toLong()
                             }
                             if (firstOutputUs < 0L) firstOutputUs = pts
                             minOutputUs = minOf(minOutputUs, pts)
@@ -247,8 +255,8 @@ object DecodeDiagnostics {
                 if (didWork) lastActivityAt = SystemClock.elapsedRealtime()
             }
 
-            if (samplesFed == 0L || outputBuffers == 0L || nonEmptyOutputs == 0L) {
-                throw IllegalStateException("لم ينتج المفكك بيانات إطارات/عينات مفكوكة غير فارغة ضمن النطاق؛ تحقق من النطاق وترميز المسار.")
+            if (samplesFed == 0L || outputBuffers == 0L) {
+                throw IllegalStateException("لم ينتج المفكك عينات إدخال أو مخازن إخراج؛ تحقق من النطاق وترميز المسار.")
             }
             val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
             val medianDeltaUs = median(outputDeltas)
