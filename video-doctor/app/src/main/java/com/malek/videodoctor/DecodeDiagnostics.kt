@@ -206,8 +206,10 @@ object DecodeDiagnostics {
                     outputIndex >= 0 -> {
                         outputBuffers++
                         val pts = info.presentationTimeUs
-                        if (pts == 0L) zeroPtsOutputs++
-                        if (pts in startUs..endUs && (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+                        val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val codecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        if (!eos && !codecConfig && pts == 0L) zeroPtsOutputs++
+                        if (!eos && !codecConfig && pts in startUs..endUs) {
                             outputInRange++
                             if (info.size > 0) {
                                 nonEmptyOutputs++
@@ -230,7 +232,6 @@ object DecodeDiagnostics {
                             previousOutputUs = pts
                             lastOutputUs = pts
                         }
-                        val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         try {
                             codec.releaseOutputBuffer(outputIndex, false)
                         } finally {
@@ -246,8 +247,8 @@ object DecodeDiagnostics {
                 if (didWork) lastActivityAt = SystemClock.elapsedRealtime()
             }
 
-            if (samplesFed == 0L || outputBuffers == 0L) {
-                throw IllegalStateException("لم ينتج المفكك عينات أو مخازن إخراج ضمن النطاق المطلوب؛ تحقق من النطاق وترميز المسار.")
+            if (samplesFed == 0L || outputBuffers == 0L || nonEmptyOutputs == 0L) {
+                throw IllegalStateException("لم ينتج المفكك بيانات إطارات/عينات مفكوكة غير فارغة ضمن النطاق؛ تحقق من النطاق وترميز المسار.")
             }
             val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
             val medianDeltaUs = median(outputDeltas)
