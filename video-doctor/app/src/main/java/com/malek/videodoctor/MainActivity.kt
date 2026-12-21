@@ -207,7 +207,11 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nقد تستغرق العملية بعض الوقت."
         worker.execute {
-            inspectContainer(uri)
+            val result = try {
+                inspectContainer(uri)
+            } catch (t: Throwable) {
+                "تعذر إكمال الفحص: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}"
+            }
             runOnUiThread {
                 report.text = result
                 repairButton.isEnabled = true
