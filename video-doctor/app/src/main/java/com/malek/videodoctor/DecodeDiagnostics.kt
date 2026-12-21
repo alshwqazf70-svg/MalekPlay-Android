@@ -225,7 +225,7 @@ object DecodeDiagnostics {
                             if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) {
                                 throw IllegalStateException("يحتوي المسار على عينات مشفرة/DRM؛ لا يمكن فحصها دون مفاتيح وفك تشفير معتمد.")
                             }
-                            val codecInputFlags = if (isSyncSample) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0
+                            val codecInputFlags = if (isSyncSample) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             codec.queueInputBuffer(inputIndex, 0, sampleSize, samplePts, codecInputFlags)
                             if (!extractor.advance()) {
                                 // The next loop iteration queues EOS using the last valid PTS.
