@@ -169,8 +169,12 @@ object FFmpegDiagnostics {
             val expectedDurationMs = (endUs - startUs) / 1000L
             val finalMediaTimeMs = lastMediaTimeMs.get()
             // A 1% tolerance would hide an early stop of more than 11 seconds in a
-            // 19-minute scan. Use 0.1%, with a 1.5-second floor and 5-second ceiling.
-            val endToleranceMs = minOf(5_000L, maxOf(1_500L, expectedDurationMs / 1_000L))
+            // 19-minute scan. Use 0.1%, bounded to 250 ms–5 s and never over 10% of a short range.
+            val endToleranceMs = minOf(
+                5_000L,
+                maxOf(250L, expectedDurationMs / 1_000L),
+                maxOf(1L, expectedDurationMs / 10L)
+            )
             val reachedRequestedEnd = finalMediaTimeMs >= (expectedDurationMs - endToleranceMs)
             val hasAudioTrack = audioTrackDetected.get()
             val videoDecoded = videoFrames.get() > 0L

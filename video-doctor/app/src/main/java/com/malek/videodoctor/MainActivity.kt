@@ -248,7 +248,7 @@ class MainActivity : Activity() {
 
     /**
      * Use an explicit high-contrast numeric field instead of relying on the device theme's
-     * default EditText styling. Integer minutes are sufficient for the diagnostic ranges.
+     * default EditText styling. Fractional minutes allow precise diagnostic ranges.
      * LTR input direction keeps digits readable inside the Arabic RTL screen.
      */
     private fun createMinuteInput(initialValue: String, accessibilityLabel: String): EditText {
@@ -259,7 +259,6 @@ class MainActivity : Activity() {
             contentDescription = accessibilityLabel
             // Fractional minutes allow a narrow test around timestamps such as 42:29.647.
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789.")
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFFBDBDCC.toInt())
             setBackgroundColor(0xFF292938.toInt())
@@ -274,11 +273,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun readMinuteValue(field: EditText): Double? {
+        // Android keyboards may emit the Arabic decimal separator or a comma.
+        val normalized = field.text.toString().trim()
+            .replace(',', '.')
+            .replace('\\u066B', '.')
+        return normalized.toDoubleOrNull()
+    }
+
     private fun launchSurfaceTest() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
             !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
@@ -302,8 +309,8 @@ class MainActivity : Activity() {
     private fun runFfmpegScan() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null ||
             !startMinutes.isFinite() || !endMinutes.isFinite() ||
             startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
@@ -364,8 +371,8 @@ class MainActivity : Activity() {
     private fun runExtractorTableCrossCheck() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
             !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
@@ -421,8 +428,8 @@ class MainActivity : Activity() {
     private fun runPayloadScan() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
             !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق؛ النهاية يجب أن تكون أكبر من البداية وأقل من 24 ساعة.", android.widget.Toast.LENGTH_LONG).show()
@@ -728,8 +735,8 @@ class MainActivity : Activity() {
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null ||
             !startMinutes.isFinite() || !endMinutes.isFinite() ||
             startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
@@ -790,8 +797,8 @@ class MainActivity : Activity() {
     private fun runCompressedScan() {
         val uri = input ?: return
         if (busy) return
-        val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
-        val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
         if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
             !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
             android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق أولًا.", android.widget.Toast.LENGTH_LONG).show()
