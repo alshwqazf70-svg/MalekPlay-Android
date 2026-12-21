@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -31,7 +32,12 @@ class SurfaceRenderTestActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        source = intent.getParcelableExtra(EXTRA_URI)
+        source = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(EXTRA_URI)
+        }
         startUs = intent.getLongExtra(EXTRA_START_US, -1L)
         endUs = intent.getLongExtra(EXTRA_END_US, -1L)
 
