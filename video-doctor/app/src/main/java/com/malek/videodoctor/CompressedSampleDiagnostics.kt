@@ -37,7 +37,8 @@ object CompressedSampleDiagnostics {
         val ptsRegressions: Long, val ptsDuplicates: Long,
         val nalParsed: Long, val nalUnparsed: Long, val nalCount: Long,
         val idr: Long, val sps: Long, val pps: Long, val vcl: Long,
-        val adtsHeaders: Long
+        val adtsHeaders: Long,
+        val sequenceDiagnostics: String
     )
 
     fun scan(context: Context, uri: Uri, startUs: Long, endUs: Long,
@@ -86,6 +87,7 @@ object CompressedSampleDiagnostics {
                     .append(" | Non-sync=").append(stats.zeroNonSync)
                     .append(" | أول/آخر PTS=").append(time(stats.firstZeroPts))
                     .append(" / ").append(time(stats.lastZeroPts)).append("\n")
+                if (mime == "video/avc") report.append(stats.sequenceDiagnostics).append("\n")
                 report.append("أعلام العينات: Sync=").append(stats.sync)
                     .append(" | مشفرة/DRM=").append(stats.encrypted)
                     .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
@@ -169,6 +171,32 @@ object CompressedSampleDiagnostics {
         var pps = 0L
         var vcl = 0L
         var adts = 0L
+        var runZero: Boolean? = null
+        var runStartIndex = -1L
+        var runStartPts = -1L
+        var runCount = 0L
+        var runTransitions = 0L
+        var lastRunPts = -1L
+        val runLines = mutableListOf<String>()
+        val secondBuckets = java.util.TreeMap<Long, LongArray>()
+        val beforeBoundary = java.util.ArrayDeque<String>()
+        val boundaryLines = mutableListOf<String>()
+        var captureAfterBoundary = -1
+        var firstZeroIndex = -1L
+        var firstNonZeroIndex = -1L
+        var firstNonZeroPts = -1L
+        var lastNonZeroIndex = -1L
+        var lastNonZeroPts = -1L
+        fun flushRun() {
+            val zeroRun = runZero ?: return
+            runTransitions++
+            if (runLines.size < 32) {
+                val kind = if (zeroRun) "صفر" else "غير صفري"
+                val lastIndex = runStartIndex + runCount - 1L
+                runLines.add(kind + " #" + runStartIndex + "..#" + lastIndex +
+                    " PTS " + time(runStartPts) + ".." + time(lastRunPts) + " عدد=" + runCount)
+            }
+        }
         val startedAt = SystemClock.elapsedRealtime()
         var lastThermalCheckAt = startedAt
         var lastProgressAt = startedAt
@@ -204,6 +232,58 @@ object CompressedSampleDiagnostics {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
                 samples++
+                val sampleIndex = samples
+                if (mime == "video/avc") {
+                    val isZeroSample = size == 0
+                    if (runZero == null) {
+                        runZero = isZeroSample
+                        runStartIndex = sampleIndex
+                        runStartPts = pts
+                        runCount = 0L
+                    } else if (runZero != isZeroSample) {
+                        flushRun()
+                        runZero = isZeroSample
+                        runStartIndex = sampleIndex
+                        runStartPts = pts
+                        runCount = 0L
+                    }
+                    runCount++
+                    lastRunPts = pts
+                    if (isZeroSample) {
+                        if (firstZeroIndex < 0L) firstZeroIndex = sampleIndex
+                    } else {
+                        if (firstNonZeroIndex < 0L) {
+                            firstNonZeroIndex = sampleIndex
+                            firstNonZeroPts = pts
+                        }
+                        lastNonZeroIndex = sampleIndex
+                        lastNonZeroPts = pts
+                    }
+                    if (pts >= 0L) {
+                        val bucket = secondBuckets.getOrPut(pts / 1_000_000L) { LongArray(4) }
+                        if (isZeroSample) {
+                            bucket[0]++
+                            if (isSync) bucket[2]++
+                        } else {
+                            bucket[1]++
+                            if (isSync) bucket[3]++
+                        }
+                    }
+                    val detail = "#" + sampleIndex + " PTS=" + time(pts) + " size=" + size +
+                        " declared=" + expectedSize + " sync=" + if (isSync) "1" else "0"
+                    if (captureAfterBoundary == -1 && isZeroSample) {
+                        boundaryLines.addAll(beforeBoundary)
+                        boundaryLines.add(detail)
+                        captureAfterBoundary = 8
+                    } else if (captureAfterBoundary > 0) {
+                        boundaryLines.add(detail)
+                        captureAfterBoundary--
+                    }
+                    if (captureAfterBoundary == -1) {
+                        beforeBoundary.addLast(detail)
+                        while (beforeBoundary.size > 8) beforeBoundary.removeFirst()
+                    }
+                }
                 val progressNow = SystemClock.elapsedRealtime()
                 if (samples % 500L == 0L || progressNow - lastProgressAt >= 2_000L) {
                     lastProgressAt = progressNow
@@ -259,12 +339,39 @@ object CompressedSampleDiagnostics {
         } finally {
             try { extractor.release() } catch (_: Throwable) {}
         }
+        if (mime == "video/avc") flushRun()
+        val sequenceReport = if (mime == "video/avc") buildString {
+            append("تسلسل أحجام عينات الفيديو حسب ترتيب MediaExtractor (الأرقام نسبية لهذه النافذة):\n")
+            append("أول عينة صفرية=#").append(if (firstZeroIndex >= 0L) firstZeroIndex else "غير متاح")
+                .append(" | أول عينة غير صفرية=#").append(if (firstNonZeroIndex >= 0L) firstNonZeroIndex else "غير متاح")
+                .append(" عند ").append(time(firstNonZeroPts))
+                .append(" | آخر عينة غير صفرية=#").append(if (lastNonZeroIndex >= 0L) lastNonZeroIndex else "غير متاح")
+                .append(" عند ").append(time(lastNonZeroPts)).append("\n")
+            append("عدد مقاطع التتابع صفر/غير صفر=").append(runTransitions)
+                .append(" | أول المقاطع المرصودة (بحد أقصى 32):\n")
+            if (runLines.isEmpty()) append("- لا توجد عينات فيديو ضمن النطاق.\n")
+            else runLines.forEach { append("- ").append(it).append("\n") }
+            append("سياق أول عينة صفرية (8 عينات قبلها و8 بعدها كحد أقصى):\n")
+            if (boundaryLines.isEmpty()) append("- غير متاح\n")
+            else boundaryLines.forEach { append("- ").append(it).append("\n") }
+            if (firstZeroPts >= 0L) {
+                append("توزيع العينات حول أول PTS صفري (ثانية بثانية، ±10 ثوانٍ):\n")
+                val center = firstZeroPts / 1_000_000L
+                for (sec in (center - 10L)..(center + 10L)) {
+                    val b = secondBuckets[sec] ?: LongArray(4)
+                    append(String.format(Locale.US, "%.3f", sec.toDouble())).append("s: ")
+                        .append("zero=").append(b[0]).append(", nonzero=").append(b[1])
+                        .append(", zeroSync=").append(b[2]).append(", nonzeroSync=").append(b[3]).append("\n")
+                }
+            }
+            append("تنبيه: التتابع وفق ترتيب تسليم MediaExtractor؛ لا يثبت وحده ترتيب العرض أو تلف البتات.")
+        } else ""
         return TrackStats(samples, before, after, avcConfig.sps, avcConfig.pps, avcConfig.parsed,
             zero, declaredZero, zeroReadWithDeclaredData,
             zeroBefore, zeroInRange, zeroAfter, zeroUnknownPts, zeroSync, zeroNonSync,
             firstZeroPts, lastZeroPts, sizeMismatches,
             encrypted, sync, minBytes, maxBytes, totalBytes, regressions, duplicates,
-            nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
+            nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts, sequenceReport)
     }
 
     private fun readAvcConfig(format: MediaFormat): AvcConfig {
