@@ -101,6 +101,7 @@ object Mp4PayloadDiagnostics {
                         var unsupportedDescription = 0L
                         val failures = ArrayList<String>()
                         val validExamples = ArrayList<String>()
+                        val contextResults = ArrayList<String>()
                         val contextSamples = listOfNotNull(before, after).distinct()
                         val reportSamples = region + contextSamples
                         out.append("يجري تحليل كل عينة داخل نافذة PTS؛ عينات السياق قبل/بعد تعرض للمقارنة فقط.\n")
@@ -123,15 +124,18 @@ object Mp4PayloadDiagnostics {
                             val config = desc?.avc
                             if (s.size == 0) {
                                 if (countedInRange) empty++
+                                else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: عينة سياق بحجم صفر")
                             } else if (!inMdat || !rangeSafe || !boundaryOk) {
                                 if (countedInRange) {
                                     if (!inMdat) outsideMdat++ else overlap++
                                     unsafe++
-                                }
+                                } else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: خارج mdat أو حدود العينة/chunk غير آمنة")
                             } else if (s.size > 16 * 1024 * 1024) {
                                 if (countedInRange) unsafe++
+                                else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: لم تُقرأ؛ الحجم يتجاوز الحد الآمن")
                             } else if (desc == null || config == null || !config.valid) {
                                 if (countedInRange) unsupportedDescription++
+                                else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: لا توجد تهيئة AVC قابلة للتحقق")
                             } else {
                                 var nal: NalCheck
                                 var bytes = sampleBuffer.get() ?: ByteArray(256 * 1024).also { sampleBuffer.set(it) }
@@ -147,10 +151,12 @@ object Mp4PayloadDiagnostics {
                                         if (validExamples.size < 8) validExamples.add(
                                             "#${idx + 1} PTS=${fmt(s.pts)} size=${s.size} offset=${s.offset} desc=${s.descriptionIndex} | ${nal.summary}"
                                         )
-                                    }
+                                    } else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: NAL صالح بنيويًا | ${nal.summary}")
                                 } else {
-                                    if (countedInRange) malformed++
-                                    if (countedInRange && failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
+                                    if (countedInRange) {
+                                        malformed++
+                                        if (failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
+                                    } else contextResults.add("#${idx + 1} PTS=${fmt(s.pts)}: فشل تحليل NAL | ${nal.summary}")
                                 }
                             }
                             if (position % 256 == 0 || position == reportSamples.lastIndex) {
