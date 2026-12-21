@@ -336,7 +336,7 @@ object VideoRescue {
                 errors.add("المحاولة $pass: FFmpeg state=$state, returnCode=$rc")
                 if (failTrace.isNotBlank()) errors.add("المحاولة $pass: failStackTrace: ${failTrace.take(1200)}")
                 if (fullLog.isNotBlank()) {
-                    fullLog.lineSequence().filter { it.isNotBlank() }.takeLast(30).forEach {
+                    fullLog.lineSequence().filter { it.isNotBlank() }.toList().takeLast(30).forEach {
                         errors.add("المحاولة $pass [سجل الجلسة]: ${it.take(700)}")
                     }
                 }
