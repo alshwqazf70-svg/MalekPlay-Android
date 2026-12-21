@@ -316,6 +316,7 @@ class MainActivity : Activity() {
             val report = StringBuilder()
             report.append("فحص الحاوية ومسارات الوسائط\n")
             report.append("عدد المسارات: ").append(trackCount).append("\n")
+            var failedTracks = 0L
             for (index in 0 until trackCount) {
                 checkOperationCancelled(cancelled)
                 val format = metadata.getTrackFormat(index)
@@ -407,7 +408,7 @@ class MainActivity : Activity() {
                         .append(" | أكبر عينة: ").append(largestSampleBytes).append(" bytes\n")
                     report.append("  التوقيت: ").append(if (firstPts >= 0L) String.format(java.util.Locale.US, "%.3f", firstPts / 1_000_000.0) else "غير متاح")
                         .append(" إلى ").append(if (lastPts >= 0L) String.format(java.util.Locale.US, "%.3f", lastPts / 1_000_000.0) else "غير متاح").append(" ثانية\n")
-                    report.append("  أكبر فجوة داخل هذا المسار: ").append(String.format(java.util.Locale.US, "%.3f", largestGapUs / 1_000_000.0))
+                    report.append("  أكبر قفزة موجبة بين PTS حسب ترتيب MediaExtractor (ليست فجوة عرض مؤكدة): ").append(String.format(java.util.Locale.US, "%.3f", largestGapUs / 1_000_000.0))
                         .append(" ثانية | توقيتات مكررة/متراجعة: ").append(duplicatePts).append("/").append(regressivePts).append("\n")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
