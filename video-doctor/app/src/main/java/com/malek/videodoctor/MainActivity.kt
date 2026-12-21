@@ -274,7 +274,9 @@ class MainActivity : Activity() {
         report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nيمكنك إلغاء العملية في أي وقت."
         worker.execute {
             val result = try {
-                inspectContainer(uri, cancellation)
+                inspectContainer(uri, cancellation) { progress ->
+                    runOnUiThread { if (!cancellation.get()) report.text = progress }
+                }
             } catch (_: CancellationException) {
                 "أُلغي فحص الحاوية بناءً على طلبك. الملف الأصلي لم يتم تعديله."
             } catch (t: Throwable) {
@@ -300,7 +302,9 @@ class MainActivity : Activity() {
      * Container inspection is performed per track. Mixing audio and video samples
      * into one timestamp sequence would make the reported gap metric misleading.
      */
-    private fun inspectContainer(uri: Uri, cancelled: AtomicBoolean): String {
+    private class InspectionAbortException(message: String) : IllegalStateException(message)
+
+    private fun inspectContainer(uri: Uri, cancelled: AtomicBoolean, onProgress: (String) -> Unit): String {
         val metadata = MediaExtractor()
         try {
             checkOperationCancelled(cancelled)
@@ -348,8 +352,21 @@ class MainActivity : Activity() {
                     var duplicatePts = 0L
                     var regressivePts = 0L
                     var largestSampleBytes = 0
+                    val trackStartedAt = android.os.SystemClock.elapsedRealtime()
+                    var lastThermalCheckAt = trackStartedAt
                     while (true) {
                         checkOperationCancelled(cancelled)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - trackStartedAt > 10L * 60L * 1000L) {
+                            throw InspectionAbortException("تجاوز فحص المسار الحد الوقائي البالغ 10 دقائق؛ أوقفنا القراءة لحماية الهاتف.")
+                        }
+                        if (Build.VERSION.SDK_INT >= 29 && now - lastThermalCheckAt >= 2_000L) {
+                            lastThermalCheckAt = now
+                            val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager
+                            if (pm != null && pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) {
+                                throw InspectionAbortException("أوقفنا فحص الحاوية لحماية الهاتف من الحرارة الشديدة؛ اتركه يبرد ثم أعد المحاولة.")
+                            }
+                        }
                         if (Build.VERSION.SDK_INT >= 28) {
                             val required = trackExtractor.sampleSize
                             if (required > 64L * 1024L * 1024L) {
@@ -379,6 +396,9 @@ class MainActivity : Activity() {
                         if ((flags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) encryptedSamples++
                         largestSampleBytes = maxOf(largestSampleBytes, size)
                         samples++
+                        if (samples % 500L == 0L) {
+                            onProgress("فحص الحاوية: المسار $index ($mime)، تمت قراءة $samples عينة.")
+                        }
                         if (!trackExtractor.advance()) break
                     }
                     report.append("  العينات: ").append(samples)
@@ -389,7 +409,12 @@ class MainActivity : Activity() {
                         .append(" إلى ").append(if (lastPts >= 0L) String.format(java.util.Locale.US, "%.3f", lastPts / 1_000_000.0) else "غير متاح").append(" ثانية\n")
                     report.append("  أكبر فجوة داخل هذا المسار: ").append(String.format(java.util.Locale.US, "%.3f", largestGapUs / 1_000_000.0))
                         .append(" ثانية | توقيتات مكررة/متراجعة: ").append(duplicatePts).append("/").append(regressivePts).append("\n")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (abort: InspectionAbortException) {
+                    throw abort
                 } catch (t: Throwable) {
+                    failedTracks++
                     report.append("  تعذر إكمال قراءة هذا المسار: ").append(t.javaClass.simpleName)
                         .append(": ").append(t.message ?: "خطأ غير معروف").append("\n")
                 } finally {
