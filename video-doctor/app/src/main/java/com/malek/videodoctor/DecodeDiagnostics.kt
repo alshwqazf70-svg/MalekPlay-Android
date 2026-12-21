@@ -134,6 +134,11 @@ object DecodeDiagnostics {
         var lastOutputUs = -1L
         var minOutputUs = Long.MAX_VALUE
         var maxOutputUs = Long.MIN_VALUE
+        var minAnyDecodedOutputUs = Long.MAX_VALUE
+        var maxAnyDecodedOutputUs = Long.MIN_VALUE
+        var decodedOutputsBeforeRange = 0L
+        var decodedOutputsAfterRange = 0L
+        var inputSamplesQueued = 0L
         var inputLargestGapUs = 0L
         var outputLargestGapUs = 0L
         var inputRegressions = 0L
@@ -244,6 +249,7 @@ object DecodeDiagnostics {
                             }
                             val codecInputFlags = if (isSyncSample) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             codec.queueInputBuffer(inputIndex, 0, sampleSize, samplePts, codecInputFlags)
+                            inputSamplesQueued++
                             if (!extractor.advance()) {
                                 // The next loop iteration queues EOS using the last valid PTS.
                             }
@@ -278,6 +284,10 @@ object DecodeDiagnostics {
                             if (pts == 0L) zeroPtsOutputs++
                             nonEmptyOutputBuffers++
                             decodedBytesTotal += info.size.toLong()
+                            minAnyDecodedOutputUs = minOf(minAnyDecodedOutputUs, pts)
+                            maxAnyDecodedOutputUs = maxOf(maxAnyDecodedOutputUs, pts)
+                            if (pts < startUs) decodedOutputsBeforeRange++
+                            if (pts > endUs) decodedOutputsAfterRange++
                         }
                         // EOS may be attached to the final non-empty decoded frame.
                         // Count that frame, but never count an empty EOS marker as a picture.
@@ -333,6 +343,7 @@ object DecodeDiagnostics {
                 append("المفكك: ").append(codecName).append("\n")
                 append("صيغة الإخراج التي أبلغ عنها المفكك: ").append(outputFormatDescription).append("\n")
                 append("عينات الإدخال ضمن النطاق: ").append(samplesFed).append("\n")
+                append("إجمالي عينات الإدخال التي أُرسلت فعليًا إلى المفكك: ").append(inputSamplesQueued).append("\n")
                 append("أدنى/أعلى PTS لعينات الإدخال (كل العينات): ")
                     .append(if (minInputPtsUs == Long.MAX_VALUE) "غير متاح" else time(minInputPtsUs))
                     .append(" إلى ").append(if (maxInputPtsUs == Long.MIN_VALUE) "غير متاح" else time(maxInputPtsUs)).append("\n")
@@ -348,6 +359,11 @@ object DecodeDiagnostics {
                 append("مخازن الإخراج ذات PTS داخل النطاق: ").append(outputInRange).append("\n")
                 append("مخازن الإخراج غير الفارغة (كل التوقيتات): ").append(nonEmptyOutputBuffers).append("\n")
                 append("مخازن الإخراج غير الفارغة داخل النطاق: ").append(nonEmptyOutputsInRange).append("\n")
+                append("مخرجات مفكوكة غير فارغة قبل النطاق/بعده: ").append(decodedOutputsBeforeRange)
+                    .append(" / ").append(decodedOutputsAfterRange).append("\n")
+                append("أدنى/أعلى PTS لجميع المخرجات المفكوكة غير الفارغة: ")
+                    .append(if (minAnyDecodedOutputUs == Long.MAX_VALUE) "غير متاح" else time(minAnyDecodedOutputUs))
+                    .append(" إلى ").append(if (maxAnyDecodedOutputUs == Long.MIN_VALUE) "غير متاح" else time(maxAnyDecodedOutputUs)).append("\n")
                 append("حجم البيانات الخام لكل المخرجات: ").append(decodedBytesTotal / 1024L).append(" KiB\n")
                 append("حجم البيانات الخام داخل النطاق: ").append(decodedBytesInRange / 1024L).append(" KiB\n")
                 append("أول توقيت إدخال ضمن النطاق: ").append(time(firstInputUs)).append("\n")
