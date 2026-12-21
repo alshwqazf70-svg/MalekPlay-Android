@@ -319,6 +319,8 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -340,6 +342,8 @@ class MainActivity : Activity() {
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -504,6 +508,8 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -545,6 +551,8 @@ class MainActivity : Activity() {
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
@@ -573,6 +581,7 @@ class MainActivity : Activity() {
         decodeButton.isEnabled = false
         surfaceButton.isEnabled = false
         compressedButton.isEnabled = false
+        tableButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
@@ -590,6 +599,7 @@ class MainActivity : Activity() {
                 decodeButton.isEnabled = true
                 surfaceButton.isEnabled = input != null
                 compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 scanCancellation = null
@@ -607,6 +617,8 @@ class MainActivity : Activity() {
         repairButton.isEnabled = false
         decodeButton.isEnabled = false
         surfaceButton.isEnabled = false
+        compressedButton.isEnabled = false
+        tableButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء الفحص الجاري"
@@ -690,6 +702,8 @@ class MainActivity : Activity() {
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
                 surfaceButton.isEnabled = input != null
+                compressedButton.isEnabled = input != null
+                tableButton.isEnabled = input != null
                 saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
