@@ -55,8 +55,9 @@ object SurfaceRenderDiagnostics {
         var preroll = 0L
         var postroll = 0L
         var outputBuffers = 0L
-        var firstRenderPts = -1L
-        var lastRenderPts = -1L
+        var firstInputPts = -1L
+        var lastInputPts = -1L
+        var lastOutputPts = -1L
         val startClock = SystemClock.elapsedRealtime()
         var lastActivity = startClock
         var lastThermalCheck = startClock
@@ -139,7 +140,7 @@ object SurfaceRenderDiagnostics {
                         if ((flags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0)
                             throw IllegalStateException("مسار الفيديو مشفر/DRM ولا يمكن فحصه دون فك تشفير معتمد.")
                         if (shouldStopBeforeSample(mime, pts, actualEndUs, sync)) {
-                            codec.queueInputBuffer(inIndex, 0, 0, if (samplesFed > 0L) lastRenderPts else actualEndUs,
+                            codec.queueInputBuffer(inIndex, 0, 0, if (samplesFed > 0L) lastInputPts else actualEndUs,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
@@ -147,14 +148,14 @@ object SurfaceRenderDiagnostics {
                             buffer.clear()
                             val size = extractor.readSampleData(buffer, 0)
                             if (size < 0) {
-                                codec.queueInputBuffer(inIndex, 0, 0, if (samplesFed > 0L) lastRenderPts else actualEndUs,
+                                codec.queueInputBuffer(inIndex, 0, 0, if (samplesFed > 0L) lastInputPts else actualEndUs,
                                     MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
                                 when {
                                     pts < startUs -> preroll++
                                     pts > actualEndUs -> postroll++
-                                    else -> { samplesFed++; if (firstRenderPts < 0L) firstRenderPts = pts; lastRenderPts = pts }
+                                    else -> { samplesFed++; if (firstInputPts < 0L) firstInputPts = pts; lastInputPts = pts }
                                 }
                                 codec.queueInputBuffer(inIndex, 0, size, pts,
                                     if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
@@ -173,8 +174,7 @@ object SurfaceRenderDiagnostics {
                         val render = shouldRenderSurfaceFrame(info.presentationTimeUs, startUs, actualEndUs, config)
                         if (render) {
                             requests.incrementAndGet()
-                            if (firstRenderPts < 0L) firstRenderPts = info.presentationTimeUs
-                            lastRenderPts = info.presentationTimeUs
+                            lastOutputPts = info.presentationTimeUs
                         }
                         codec.releaseOutputBuffer(outIndex, render)
                         if (eos) outputDone = true
@@ -211,8 +211,9 @@ object SurfaceRenderDiagnostics {
                 append("مخازن إخراج المفكك: ").append(outputBuffers).append("\n")
                 append("طلبات تسليم الإطارات إلى Surface: ").append(requested).append("\n")
                 append("إشعارات اكتمال العرض من MediaCodec: ").append(renderedCount).append("\n")
-                append("أول PTS ضمن النطاق: ").append(time(firstRenderPts)).append("\n")
-                append("آخر PTS تلقى إشعار عرض: ").append(time(lastRenderedPts.get())).append("\n")
+                append("undefined").append(time(firstInputPts)).append("\n")
+                append("آخر PTS طُلب عرضه على Surface: ").append(time(lastOutputPts)).append("\n")
+                append("آخر PTS تلقى إشعار اكتمال العرض: ").append(time(lastRenderedPts.get())).append("\n")
                 append("أكبر فجوة بين إشعارات العرض: ").append(String.format(Locale.US, "%.3f ms", largestGapNs.get() / 1_000_000.0)).append("\n")
                 append("زمن الاختبار: ").append(String.format(Locale.US, "%.2f ثانية", elapsed / 1000.0)).append("\n")
                 append("التقييم: ").append(surfaceRenderVerdict(requested, renderedCount)).append("\n")
