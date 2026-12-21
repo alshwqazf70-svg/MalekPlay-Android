@@ -22,6 +22,7 @@ object Mp4PayloadDiagnostics {
     private data class Run(val count: Long, val value: Long)
     internal data class StscEntry(val firstChunk: Long, val samplesPerChunk: Long, val descriptionIndex: Long)
     private data class Sample(val index: Int, val offset: Long, val size: Int, val pts: Long, val chunk: Int, val chunkEnd: Long, val descriptionIndex: Long)
+    private data class ChunkRange(val chunk: Int, val start: Long, val end: Long)
     private data class Description(val codec: String, val avc: AvcConfig?)
     private data class AvcConfig(val lengthSize: Int, val valid: Boolean, val detail: String)
     internal data class NalCheck(val valid: Boolean, val count: Int, val summary: String)
@@ -74,6 +75,15 @@ object Mp4PayloadDiagnostics {
                         require(pts.size == sizes.size) { "تغطية جداول التوقيت لا تطابق عدد العينات" }
                         val descriptions = parseSampleDescriptions(ch, tb.firstOrNull { it.type == "stsd" }, cancelled)
                         val samples = mapSamples(sizes, sc, chunks, pts, descriptions.size, cancelled)
+                        val chunkRanges = ArrayList<Triple<Int, Long, Long>>()
+                        var lastChunk = -1
+                        for (sample in samples) {
+                            if (sample.chunk != lastChunk) {
+                                chunkRanges.add(Triple(sample.chunk, sample.offset, sample.chunkEnd))
+                                lastChunk = sample.chunk
+                            }
+                        }
+                        val overlappingChunks = findOverlappingChunks(chunkRanges)
                         progress("اكتملت مطابقة جداول الفيديو؛ يجري تجهيز فحص جميع عينات النطاق.")
                         out.append("\nالمسار $trackNo: video | samples=${sizes.size} | chunks=${chunks.size} | timescale=$timescale\n")
                         out.append("أوصاف العينات stsd: ${descriptions.size} | أنواعها وتهيئتها: ${descriptions.mapIndexed { i, d -> "${i + 1}:${d.codec}:${d.avc?.detail ?: "لا يوجد avcC"}" }.joinToString(" | ")}\n")
@@ -101,12 +111,15 @@ object Mp4PayloadDiagnostics {
                             val countedInRange = position < region.size
                             val s = samples[idx]
                             val inMdat = mdats.any { s.offset >= it.first && s.offset <= it.second && s.size.toLong() <= it.second - s.offset }
-                            val next = samples.getOrNull(idx + 1)
+                            val next = samples.getOrNull(idx + 1)?.takeIf { it.chunk == s.chunk }
                             val nextOffset = next?.offset
                             val boundaryOk = if (nextOffset != null)
                                 s.offset <= nextOffset && s.size.toLong() <= nextOffset - s.offset
                             else s.offset <= s.chunkEnd && s.size.toLong() <= s.chunkEnd - s.offset
-                            val rangeSafe = mdats.any { isSampleRangeSafe(s.offset, s.size, it.first, it.second, nextOffset, s.chunkEnd) }
+                            val chunkOverlap = s.chunk in overlappingChunks
+                            val rangeSafe = !chunkOverlap && mdats.any {
+                                isSampleRangeSafe(s.offset, s.size, it.first, it.second, nextOffset, s.chunkEnd)
+                            }
                             val desc = descriptions.getOrNull(s.descriptionIndex.toInt() - 1)
                             val config = desc?.avc
                             if (s.size == 0) {
@@ -148,7 +161,7 @@ object Mp4PayloadDiagnostics {
                         out.append("\nنتيجة فحص النطاق الكامل:\n")
                         val classified = parsed + malformed + empty + unsafe + unsupportedDescription
                         val unclassified = (region.size.toLong() - classified).coerceAtLeast(0L)
-                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
+                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | chunks متداخلة: ${overlappingChunks.size} | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
                         out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
                         if (validExamples.isNotEmpty()) {
                             out.append("أمثلة عينات اجتازت تحليل بنية NAL (حتى 8):\n")
@@ -168,6 +181,9 @@ object Mp4PayloadDiagnostics {
             return "أُلغي الفحص؛ لم يتم تعديل الملف الأصلي."
         } catch (t: Throwable) {
             return "تعذر فحص بايتات العينات: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nلم يتم تعديل الملف الأصلي."
+        } finally {
+            sampleBuffer.remove()
+            scalarBuffer.remove()
         }
     }
 
@@ -309,6 +325,30 @@ object Mp4PayloadDiagnostics {
             if (entries[mid].firstChunk <= chunkNumber) low = mid + 1 else high = mid
         }
         return entries.getOrNull(low - 1)
+    }
+
+    internal fun findOverlappingChunks(ranges: List<Triple<Int, Long, Long>>): Set<Int> {
+        val sorted = ranges.sortedBy { it.second }
+        val activeByEnd = java.util.PriorityQueue<Triple<Int, Long, Long>>(compareBy { it.third })
+        val activeIds = LinkedHashSet<Int>()
+        val unmarkedActiveIds = LinkedHashSet<Int>()
+        val overlaps = LinkedHashSet<Int>()
+        for (range in sorted) {
+            while (activeByEnd.isNotEmpty() && activeByEnd.peek().third <= range.second) {
+                val expired = activeByEnd.poll()
+                activeIds.remove(expired.first)
+                unmarkedActiveIds.remove(expired.first)
+            }
+            if (activeIds.isNotEmpty()) {
+                overlaps.add(range.first)
+                overlaps.addAll(unmarkedActiveIds)
+                unmarkedActiveIds.clear()
+            }
+            activeByEnd.add(range)
+            activeIds.add(range.first)
+            unmarkedActiveIds.add(range.first)
+        }
+        return overlaps
     }
 
     internal fun isSampleRangeSafe(offset: Long, size: Int, mdatStart: Long, mdatEnd: Long,
