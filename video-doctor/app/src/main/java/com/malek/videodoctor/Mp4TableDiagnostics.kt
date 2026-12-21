@@ -457,11 +457,24 @@ object Mp4TableDiagnostics {
     private fun readAscii(ch: FileChannel, at: Long, n: Int): String =
         String(read(ch, at, n), Charsets.US_ASCII)
 
-    private fun u8(ch: FileChannel, at: Long): Int = read(ch, at, 1)[0].toInt() and 0xff
-    private fun u32(ch: FileChannel, at: Long): Long =
-        ByteBuffer.wrap(read(ch, at, 4)).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xffffffffL
-    private fun i64(ch: FileChannel, at: Long): Long =
-        ByteBuffer.wrap(read(ch, at, 8)).order(ByteOrder.BIG_ENDIAN).long
+    private fun primitive(ch: FileChannel, at: Long, length: Int): ByteBuffer {
+        require(at >= 0L && at <= ch.size() - length.toLong()) { "read outside file bounds at $at" }
+        val buffer = primitiveBuffers.get()
+        buffer.clear()
+        buffer.limit(length)
+        var position = at
+        while (buffer.hasRemaining()) {
+            val got = ch.read(buffer, position)
+            if (got <= 0) throw IllegalStateException("unexpected EOF at $position")
+            position += got
+        }
+        buffer.flip()
+        return buffer
+    }
+
+    private fun u8(ch: FileChannel, at: Long): Int = primitive(ch, at, 1).get().toInt() and 0xff
+    private fun u32(ch: FileChannel, at: Long): Long = primitive(ch, at, 4).int.toLong() and 0xffffffffL
+    private fun i64(ch: FileChannel, at: Long): Long = primitive(ch, at, 8).long
 
     private fun read(ch: FileChannel, at: Long, n: Int): ByteArray {
         require(at >= 0L && n >= 0 && at <= ch.size() - n.toLong()) { "read outside file bounds at $at" }
