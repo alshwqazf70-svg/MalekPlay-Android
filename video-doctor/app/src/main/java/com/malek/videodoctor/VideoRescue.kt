@@ -109,7 +109,10 @@ object VideoRescue {
             onProgress("اجتاز الناتج فحص المسارات والمدة. جارٍ فك ترميزه كاملًا للتحقق من سلامته...")
             validateFullDecode(
                 context, temp, cancelled, onProgress,
-                requireAudio = outputInfo.hasAudio, expectedDurationUs = outputInfo.durationUs
+                requireAudio = outputInfo.hasAudio,
+                expectedVideoDurationUs = outputInfo.videoDurationUs,
+                expectedAudioDurationUs = outputInfo.audioDurationUs,
+                frameRate = outputInfo.frameRate
             )
 
             checkCancelled(cancelled)
@@ -178,7 +181,9 @@ object VideoRescue {
         val videoBitrate: Long,
         val width: Int,
         val height: Int,
-        val frameRate: Int
+        val frameRate: Int,
+        val videoDurationUs: Long,
+        val audioDurationUs: Long
     )
 
     private fun inspectMp4(path: String): Mp4Info {
@@ -192,6 +197,8 @@ object VideoRescue {
             var width = 0
             var height = 0
             var frameRate = 30
+            var videoDurationUs = 0L
+            var audioDurationUs = 0L
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
@@ -208,10 +215,13 @@ object VideoRescue {
                 }
                 if (mime.startsWith("audio/")) audio = true
                 if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                    duration = maxOf(duration, try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Throwable) { 0L })
+                    val trackDuration = try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Throwable) { 0L }
+                    duration = maxOf(duration, trackDuration)
+                    if (mime.startsWith("video/")) videoDurationUs = maxOf(videoDurationUs, trackDuration)
+                    if (mime.startsWith("audio/")) audioDurationUs = maxOf(audioDurationUs, trackDuration)
                 }
             }
-            return Mp4Info(video, audio, duration, videoBitrate, width, height, frameRate)
+            return Mp4Info(video, audio, duration, videoBitrate, width, height, frameRate, videoDurationUs, audioDurationUs)
         } finally {
             extractor.release()
         }
@@ -304,7 +314,10 @@ object VideoRescue {
                     }
                     validateFullDecode(
                         context, probe, cancelled, onProgress,
-                        requireAudio = false, expectedDurationUs = info.durationUs
+                        requireAudio = false,
+                        expectedVideoDurationUs = info.videoDurationUs,
+                        expectedAudioDurationUs = info.audioDurationUs,
+                        frameRate = sourceInfo.frameRate
                     )
                     onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4 وفك الترميز الكامل. سيُستخدم الآن.")
                     return candidate
@@ -396,7 +409,9 @@ object VideoRescue {
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit,
         requireAudio: Boolean,
-        expectedDurationUs: Long
+        expectedVideoDurationUs: Long,
+        expectedAudioDurationUs: Long,
+        frameRate: Int
     ) {
         val videoFrames = AtomicLong(0L)
         val audioFrames = AtomicLong(0L)
@@ -434,21 +449,28 @@ object VideoRescue {
         if (videoFrames.get() == 0L || lastVideoPtsUs.get() < 0L) {
             throw IllegalStateException("انتهى FFmpeg دون إخراج إطارات فيديو ذات توقيت صالح؛ لن نعتمد النسخة.")
         }
-        val endToleranceUs = minOf(500_000L, maxOf(50_000L, expectedDurationUs / 1_000L))
-        if (expectedDurationUs <= 0L || lastVideoPtsUs.get() + endToleranceUs < expectedDurationUs) {
+        fun endTolerance(durationUs: Long): Long {
+            val twoFramesUs = 2_000_000L / frameRate.coerceAtLeast(1)
+            return minOf(2_000_000L, maxOf(50_000L, twoFramesUs, durationUs / 1_000L))
+        }
+        val videoToleranceUs = endTolerance(expectedVideoDurationUs)
+        if (expectedVideoDurationUs <= 0L ||
+            lastVideoPtsUs.get() + videoToleranceUs < expectedVideoDurationUs) {
             throw IllegalStateException(
                 "فك الترميز لم يصل إلى نهاية الفيديو: آخر إطار عند ${lastVideoPtsUs.get() / 1_000_000.0}s " +
-                    "من مدة ${expectedDurationUs / 1_000_000.0}s؛ لن نعتمد نسخة قد تكون مبتورة."
+                    "من مدة مسار الفيديو ${expectedVideoDurationUs / 1_000_000.0}s؛ لن نعتمد نسخة قد تكون مبتورة."
             )
         }
         if (requireAudio) {
             if (audioFrames.get() == 0L || lastAudioPtsUs.get() < 0L) {
                 throw IllegalStateException("المصدر يحتوي صوتًا لكن التحقق لم يرصد إطارات صوت ذات توقيت صالح؛ لن نعتمد النسخة.")
             }
-            if (lastAudioPtsUs.get() + endToleranceUs < expectedDurationUs) {
+            val audioToleranceUs = endTolerance(expectedAudioDurationUs)
+            if (expectedAudioDurationUs <= 0L ||
+                lastAudioPtsUs.get() + audioToleranceUs < expectedAudioDurationUs) {
                 throw IllegalStateException(
                     "فك ترميز الصوت لم يصل إلى نهاية المسار: آخر إطار عند ${lastAudioPtsUs.get() / 1_000_000.0}s " +
-                        "من مدة ${expectedDurationUs / 1_000_000.0}s؛ لن نعتمد النسخة."
+                        "من مدة مسار الصوت ${expectedAudioDurationUs / 1_000_000.0}s؛ لن نعتمد نسخة قد تكون مبتورة."
                 )
             }
         }
