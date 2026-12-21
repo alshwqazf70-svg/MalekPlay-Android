@@ -490,7 +490,7 @@ class MainActivity : Activity() {
         compressedButton.isEnabled = false
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
-        report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
+        report.text = "جارٍ تحليل عينات H.264 وAAC المضغوطة...\nالملف الأصلي للقراءة فقط. أوقف الفحص إذا ارتفعت حرارة الهاتف."
         worker.execute {
             val result = CompressedSampleDiagnostics.scan(
                 this, uri, (startMinutes * 60_000_000.0).toLong(),
