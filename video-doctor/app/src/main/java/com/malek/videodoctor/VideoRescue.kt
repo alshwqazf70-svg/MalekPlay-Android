@@ -59,7 +59,7 @@ object VideoRescue {
             if (!sourceInfo.hasVideo) throw IllegalStateException("لم يتم العثور على مسار فيديو صالح في الملف الأصلي.")
 
             onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ فحص مشفّرات H.264 المتاحة...")
-            val videoEncoder = discoverH264Encoder(context, cancelled, onProgress)
+            val videoEncoder = selectWorkingH264Encoder(context, cancelled, onProgress)
             val targetVideoBitrate = sourceInfo.videoBitrate
                 .takeIf { it in 250_000L..12_000_000L }
                 ?: 1_500_000L
@@ -207,17 +207,18 @@ object VideoRescue {
 
     /**
      * Never assume a codec is compiled into the selected FFmpegKit flavor.
-     * The LGPL "full" artifact does not ship libx264; it may expose libopenh264
-     * and Android MediaCodec encoders. Query the actual runtime registry first.
+     * The LGPL "full" artifact does not ship libx264. Query the actual encoder
+     * registry, then perform a tiny real encode + MP4 parse + full decode before
+     * spending time on the user's large source file.
      */
-    private fun discoverH264Encoder(
+    private fun selectWorkingH264Encoder(
         context: Context,
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit
     ): String {
         val available = Collections.synchronizedSet(mutableSetOf<String>())
-        val encoderLine = Regex("""^\s*V\S*\s+(libopenh264|h264_mediacodec)\b""")
-        val ok = runSession(
+        val encoderLine = Regex("""\\bV\\S*\\s+(libopenh264|h264_mediacodec)\\b""")
+        val listed = runSession(
             context,
             arrayOf("-hide_banner", "-encoders"),
             cancelled,
@@ -228,13 +229,62 @@ object VideoRescue {
                 if (match != null) available.add(match.groupValues[1])
             }
         ) { session -> ReturnCode.isSuccess(session.returnCode) }
-        if (!ok) throw IllegalStateException("تعذر قراءة قائمة مشفّرات FFmpeg المضمنة.")
-        return when {
-            "libopenh264" in available -> "libopenh264"
-            "h264_mediacodec" in available -> "h264_mediacodec"
-            else -> throw IllegalStateException(
-                "حزمة FFmpeg الحالية لا توفر مشفّر H.264 صالحًا. المشفّر libx264 غير موجود في نسخة full العادية؛ لن نبدأ عملية ستفشل حتمًا."
+        if (!listed) throw IllegalStateException("تعذر قراءة قائمة مشفّرات FFmpeg المضمنة.")
+
+        val candidates = listOf("libopenh264", "h264_mediacodec").filter { it in available }
+        if (candidates.isEmpty()) {
+            throw IllegalStateException(
+                "حزمة FFmpeg الحالية لا تعرض مشفّر H.264 صالحًا. المشفّر libx264 غير موجود في نسخة full العادية."
             )
+        }
+
+        val probe = File(context.cacheDir, "malek_h264_encoder_probe.mp4")
+        val failures = mutableListOf<String>()
+        try {
+            for (candidate in candidates) {
+                checkCancelled(cancelled)
+                probe.delete()
+                onProgress("اختبار المشفّر $candidate بعينة قصيرة قبل بدء إصلاح الفيديو الكبير...")
+                val probeArgs = arrayOf(
+                    "-hide_banner", "-nostdin", "-y", "-v", "warning",
+                    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15",
+                    "-t", "1", "-an",
+                    "-c:v", candidate, "-b:v", "400000",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    probe.absolutePath
+                )
+                val encoded = runSession(
+                    context, probeArgs, cancelled, onProgress,
+                    "اختبار توافق المشفّر $candidate",
+                    onLog = { line ->
+                        if (line.isNotBlank()) failures.add("$candidate: ${line.take(400)}")
+                    }
+                ) { session -> ReturnCode.isSuccess(session.returnCode) }
+
+                if (!encoded || !probe.isFile || probe.length() < 8_192L) {
+                    failures.add("$candidate: لم ينتج ملف MP4 تجريبيًا صالحًا.")
+                    continue
+                }
+
+                try {
+                    val info = inspectMp4(probe.absolutePath)
+                    if (!info.hasVideo || info.durationUs < 500_000L) {
+                        throw IllegalStateException("ملف الاختبار لا يحتوي فيديو بمدة صحيحة.")
+                    }
+                    validateFullDecode(context, probe, cancelled, onProgress)
+                    onProgress("اجتاز $candidate اختبار الترميز وفك الترميز. سيُستخدم لإنقاذ الفيديو.")
+                    return candidate
+                } catch (t: Throwable) {
+                    if (t is java.util.concurrent.CancellationException) throw t
+                    failures.add("$candidate: ${t.javaClass.simpleName}: ${t.message ?: "فشل التحقق"}")
+                }
+            }
+            throw IllegalStateException(
+                "لم يجتز أي مشفّر H.264 اختبار الترميز الفعلي على هذا الجهاز. لم نبدأ معالجة الفيديو الأصلي.\n" +
+                    failures.takeLast(12).joinToString("\n")
+            )
+        } finally {
+            probe.delete()
         }
     }
 
