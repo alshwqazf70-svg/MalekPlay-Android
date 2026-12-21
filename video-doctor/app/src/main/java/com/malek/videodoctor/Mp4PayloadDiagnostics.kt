@@ -105,39 +105,30 @@ object Mp4PayloadDiagnostics {
                             val rangeSafe = mdats.any { isSampleRangeSafe(s.offset, s.size, it.first, it.second, nextOffset, s.chunkEnd) }
                             val desc = descriptions.getOrNull(s.descriptionIndex.toInt() - 1)
                             val config = desc?.avc
-                            var status = ""
-                            var nal = NalCheck(false, 0, "لم يُحلل")
                             if (s.size == 0) {
                                 if (countedInRange) empty++
-                                status = "EMPTY"
-                            } else if (!inMdat || !rangeSafe) {
+                            } else if (!inMdat || !rangeSafe || !boundaryOk) {
                                 if (countedInRange) {
                                     if (!inMdat) outsideMdat++ else overlap++
                                     unsafe++
                                 }
-                                status = if (!inMdat) "OUTSIDE_MDAT" else "BOUNDARY_ERROR"
-                            } else if (!boundaryOk) {
-                                if (countedInRange) { overlap++; unsafe++ }
-                                status = "BOUNDARY_ERROR"
                             } else if (s.size > 16 * 1024 * 1024) {
                                 if (countedInRange) unsafe++
-                                status = "OVERSIZE"
                             } else if (desc == null || config == null || !config.valid) {
                                 if (countedInRange) unsupportedDescription++
-                                status = "NO_VALID_AVCC"
                             } else {
+                                var nal: NalCheck
                                 var bytes = sampleBuffer.get() ?: ByteArray(256 * 1024).also { sampleBuffer.set(it) }
                                 if (bytes.size < s.size) {
                                     bytes = ByteArray(s.size)
                                     sampleBuffer.set(bytes)
                                 }
-                                readInto(ch, s.offset, bytes, s.size)
+                                readSampleBytes(ch, s.offset, bytes, s.size)
                                 nal = inspectAvcPayload(bytes, s.size, config.lengthSize)
                                 if (nal.valid) { if (countedInRange) parsed++ } else {
                                     if (countedInRange) malformed++
                                     if (countedInRange && failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
                                 }
-                                status = if (nal.valid) "PARSED" else "NAL_PARSE_FAILED"
                             }
                             if (position % 256 == 0 || position == reportSamples.lastIndex) {
                                 progress("تحليل عينات H.264: ${position + 1}/${reportSamples.size} | اجتازت البنية: $parsed | تعذر التحليل: $malformed")
@@ -244,7 +235,7 @@ object Mp4PayloadDiagnostics {
             val take = minOf(r.samplesPerChunk, (sizes.size - sample).toLong()).toInt()
             repeat(take) {
                 val size = sizes[sample]
-                require(size in 0..(16L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #" + (sample + 1) + ": " + size }
+                require(size in 0..(64L * 1024 * 1024)) { "حجم عينة خارج الحد الآمن عند #" + (sample + 1) + ": " + size }
                 require(off <= Long.MAX_VALUE - size)
                 out.add(Sample(sample, off, size.toInt(), pts[sample], ci + 1, 0, r.descriptionIndex))
                 off += size
@@ -445,7 +436,7 @@ object Mp4PayloadDiagnostics {
     private fun u8(ch:FileChannel,p:Long)=scalar(ch,p,1).get().toInt() and 255
     private fun u32(ch:FileChannel,p:Long)=scalar(ch,p,4).int.toLong() and 0xffffffffL
     private fun FileChannel.readLong(p:Long)=scalar(this,p,8).long.also{require(it>=0)}
-    private fun readInto(ch: FileChannel, p: Long, target: ByteArray, n: Int) {
+    internal fun readSampleBytes(ch: FileChannel, p: Long, target: ByteArray, n: Int) {
         require(p >= 0L && n in 1..target.size && p <= ch.size() - n.toLong())
         val b = ByteBuffer.wrap(target, 0, n)
         var at = p
