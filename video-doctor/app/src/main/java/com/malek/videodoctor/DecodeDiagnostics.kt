@@ -14,6 +14,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
+ * Decide whether the extractor has crossed a safe end boundary.
+ * Video decode-order samples can carry reordered presentation timestamps (B-frames),
+ * so only a later sync sample proves the preceding GOP has been submitted.
+ */
+internal fun shouldStopBeforeSample(mime: String, samplePtsUs: Long, endUs: Long, isSyncSample: Boolean): Boolean {
+    return samplePtsUs < 0L || (samplePtsUs > endUs && (!mime.startsWith("video/") || isSyncSample))
+}
+
+/**
  * Read-only decoder diagnostics. The selected source is opened in read-only mode
  * and is never rewritten. This checks decoder output timing, not visual pixel quality.
  */
@@ -180,8 +189,7 @@ object DecodeDiagnostics {
                         // pictures belonging to the interval have been submitted. For video,
                         // stop only at the next sync sample beyond the end; for audio, PTS
                         // ordering is normally monotonic and no video-style reordering applies.
-                        val reachedSafeBoundary = samplePts < 0L ||
-                            (samplePts > endUs && (!mime.startsWith("video/") || isSyncSample))
+                        val reachedSafeBoundary = shouldStopBeforeSample(mime, samplePts, endUs, isSyncSample)
                         val sampleSize = if (!reachedSafeBoundary) {
                             extractor.readSampleData(inputBuffer, 0)
                         } else {
