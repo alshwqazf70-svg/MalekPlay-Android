@@ -197,7 +197,7 @@ object Mp4PayloadDiagnostics {
         if(ctts.isNotEmpty()) {
             index=0
             for(r in ctts) repeat(r.count.toInt()) {
-                if(index<n) result[index++]=Math.addExact(result[index],r.value)
+                if(index<n) { result[index]=Math.addExact(result[index],r.value); index++ }
             }
             require(index==n) { "ctts لا يغطي جميع العينات" }
         }
