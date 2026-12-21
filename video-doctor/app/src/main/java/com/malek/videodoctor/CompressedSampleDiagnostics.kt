@@ -1,0 +1,245 @@
+package com.malek.videodoctor
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Build
+import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.CancellationException
+
+/**
+ * Read-only inspection of compressed access units returned by MediaExtractor.
+ * It deliberately does not claim to validate full H.264/AAC conformance or expose DTS:
+ * Android's MediaExtractor sample API exposes presentation timestamps (PTS), not DTS.
+ */
+object CompressedSampleDiagnostics {
+    private const val MAX_SAMPLE_BYTES = 64L * 1024L * 1024L
+    private const val FALLBACK_BUFFER_BYTES = 16 * 1024 * 1024
+
+    private data class NalResult(val parsed: Boolean, val count: Int, val idr: Int,
+                                 val sps: Int, val pps: Int, val vcl: Int)
+
+    private data class TrackStats(
+        val samples: Long, val before: Long, val after: Long,
+        val zeroSize: Long, val encrypted: Long, val sync: Long,
+        val minBytes: Int, val maxBytes: Int, val totalBytes: Long,
+        val ptsRegressions: Long, val ptsDuplicates: Long,
+        val nalParsed: Long, val nalUnparsed: Long, val nalCount: Long,
+        val idr: Long, val sps: Long, val pps: Long, val vcl: Long,
+        val adtsHeaders: Long
+    )
+
+    fun scan(context: Context, uri: Uri, startUs: Long, endUs: Long,
+             cancelled: java.util.concurrent.atomic.AtomicBoolean,
+             onProgress: (String) -> Unit): String {
+        if (startUs < 0L || endUs <= startUs) return "نطاق الفحص غير صالح."
+        val metadata = MediaExtractor()
+        try {
+            checkCancelled(cancelled)
+            context.contentResolver.openFileDescriptor(uri, "r")!!.use {
+                metadata.setDataSource(it.fileDescriptor)
+            }
+            val tracks = mutableListOf<Triple<Int, String, MediaFormat>>()
+            for (i in 0 until metadata.trackCount) {
+                val format = metadata.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime == "video/avc" || mime == "audio/mp4a-latm") tracks += Triple(i, mime, format)
+            }
+            if (tracks.isEmpty()) return "لم يتم العثور على مسارات AVC/AAC قابلة لهذا الفحص."
+            val report = StringBuilder()
+            report.append("الفحص الجنائي للعينات المضغوطة: ")
+                .append(time(startUs)).append(" إلى ").append(time(endUs)).append("\n")
+            report.append("الملف الأصلي للقراءة فقط؛ لم تتم كتابة أي بيانات عليه.\n")
+            report.append("هذا فحص بنيوي مبدئي للعينات، وليس إثباتًا كاملًا لمطابقة H.264/AAC.\n")
+            report.append("ملاحظة التوقيت: MediaExtractor يتيح PTS هنا؛ لا يتيح DTS لكل عينة عبر هذه الواجهة.\n\n")
+            for ((index, mime, format) in tracks) {
+                checkCancelled(cancelled)
+                onProgress("فحص العينات المضغوطة للمسار $index ($mime)...")
+                val stats = scanTrack(context, uri, index, mime, format, startUs, endUs, cancelled)
+                report.append("المسار ").append(index).append(" (").append(mime).append(")\n")
+                report.append("العينات المفحوصة ضمن نافذة القراءة: ").append(stats.samples)
+                    .append(" | قبل النطاق: ").append(stats.before)
+                    .append(" | بعد النطاق: ").append(stats.after).append("\n")
+                report.append("الحجم: ").append(stats.totalBytes).append(" bytes إجمالًا")
+                    .append(" | أصغر/أكبر عينة: ").append(if (stats.minBytes == Int.MAX_VALUE) 0 else stats.minBytes)
+                    .append("/").append(stats.maxBytes).append(" bytes")
+                    .append(" | عينات صفرية الحجم: ").append(stats.zeroSize).append("\n")
+                report.append("أعلام العينات: Sync=").append(stats.sync)
+                    .append(" | مشفرة/DRM=").append(stats.encrypted)
+                    .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
+                    .append(stats.ptsRegressions).append("\n")
+                if (mime == "video/avc") {
+                    report.append("تحليل وحدات H.264 NAL: عينات أمكن تحليلها=").append(stats.nalParsed)
+                        .append(" | غير محسومة=").append(stats.nalUnparsed)
+                        .append(" | NAL=").append(stats.nalCount)
+                        .append(" | VCL=").append(stats.vcl)
+                        .append(" | IDR=").append(stats.idr)
+                        .append(" | SPS=").append(stats.sps)
+                        .append(" | PPS=").append(stats.pps).append("\n")
+                    if (stats.nalUnparsed > 0L) {
+                        report.append("تنبيه: بعض العينات لم تتطابق بوضوح مع أطوال NAL الشائعة؛ قد يكون تنسيق العينة أو بيانات CSD مختلفًا، وهذا وحده لا يثبت تلفها.\n")
+                    }
+                    if (stats.samples > 0L && stats.idr == 0L) {
+                        report.append("تنبيه: لم تُرصد وحدة IDR في العينات المفحوصة؛ تحقق من بداية النافذة وحدود GOP قبل استنتاج وجود خلل.\n")
+                    }
+                } else {
+                    report.append("عينات AAC التي تبدأ بترويسة ADTS: ").append(stats.adtsHeaders)
+                        .append(" من ").append(stats.samples)
+                        .append(" (غياب ADTS طبيعي غالبًا داخل MP4 لأن العينات تكون AAC access units خامًا).\n")
+                }
+                if (stats.encrypted > 0L) report.append("تعذر التحقق من محتوى العينات المشفرة دون مسار DRM ومفاتيحه.\n")
+                report.append("\n")
+            }
+            report.append("حدود الفحص:\n")
+            report.append("- فُحصت حدود العينات وأحجامها وأعلامها وتوقيت PTS، مع تحليل NAL مبدئي للفيديو.\n")
+            report.append("- لم يتم فك ضغط كل إطار/كتلة AAC للتحقق من صحة البتات بالكامل.\n")
+            report.append("- لم يتم استنتاج DTS أو الحكم على سلامة الصورة المعروضة.\n")
+            report.append("- أي عينة غير محسومة تحتاج فحصًا أعمق؛ لا تُصنّف تلقائيًا كتالف.")
+            return report.toString()
+        } catch (_: CancellationException) {
+            return "أُلغي فحص العينات المضغوطة. الملف الأصلي لم يتم تعديله."
+        } catch (t: Throwable) {
+            return "تعذر إكمال فحص العينات المضغوطة: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nالملف الأصلي لم يتم تعديله."
+        } finally {
+            try { metadata.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun scanTrack(context: Context, uri: Uri, index: Int, mime: String,
+                          format: MediaFormat, startUs: Long, endUs: Long,
+                          cancelled: java.util.concurrent.atomic.AtomicBoolean): TrackStats {
+        val extractor = MediaExtractor()
+        var samples = 0L
+        var before = 0L
+        var after = 0L
+        var zero = 0L
+        var encrypted = 0L
+        var sync = 0L
+        var minBytes = Int.MAX_VALUE
+        var maxBytes = 0
+        var totalBytes = 0L
+        var regressions = 0L
+        var duplicates = 0L
+        var previousPts = -1L
+        var nalParsed = 0L
+        var nalUnparsed = 0L
+        var nalCount = 0L
+        var idr = 0L
+        var sps = 0L
+        var pps = 0L
+        var vcl = 0L
+        var adts = 0L
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")!!.use {
+                extractor.setDataSource(it.fileDescriptor)
+            }
+            extractor.selectTrack(index)
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var buffer = ByteBuffer.allocate(FALLBACK_BUFFER_BYTES)
+            while (true) {
+                checkCancelled(cancelled)
+                val pts = extractor.sampleTime
+                val flags = extractor.sampleFlags
+                val isSync = (flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                if (shouldStopBeforeSample(mime, pts, endUs, isSync)) break
+                val expectedSize = if (Build.VERSION.SDK_INT >= 28) extractor.sampleSize else -1L
+                if (expectedSize > MAX_SAMPLE_BYTES) throw IllegalStateException("عينة تتجاوز 64 MiB؛ أوقفنا الفحص لحماية الذاكرة.")
+                if (expectedSize > buffer.capacity().toLong()) buffer = ByteBuffer.allocate(expectedSize.toInt())
+                buffer.clear()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                samples++
+                if (pts < startUs) before++ else if (pts > endUs) after++
+                if (pts >= 0L && previousPts >= 0L) {
+                    val delta = pts - previousPts
+                    if (delta < 0L) regressions++ else if (delta == 0L) duplicates++
+                }
+                if (pts >= 0L) previousPts = pts
+                if (size == 0) zero++
+                if (isSync) sync++
+                if ((flags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) encrypted++
+                minBytes = minOf(minBytes, size)
+                maxBytes = maxOf(maxBytes, size)
+                totalBytes += size.toLong()
+                if (mime == "video/avc" && size > 0) {
+                    val bytes = ByteArray(size)
+                    val copy = buffer.duplicate()
+                    copy.position(0)
+                    copy.get(bytes)
+                    val parsed = parseAvcSample(bytes, avcLengthSize(format))
+                    if (parsed.parsed) nalParsed++ else nalUnparsed++
+                    nalCount += parsed.count
+                    idr += parsed.idr
+                    sps += parsed.sps
+                    pps += parsed.pps
+                    vcl += parsed.vcl
+                } else if (mime == "audio/mp4a-latm" && size >= 2) {
+                    val a = buffer.get(0).toInt() and 0xff
+                    val b = buffer.get(1).toInt() and 0xff
+                    if (a == 0xff && (b and 0xf6) == 0xf0) adts++
+                }
+                if (!extractor.advance()) break
+            }
+        } finally {
+            try { extractor.release() } catch (_: Throwable) {}
+        }
+        return TrackStats(samples, before, after, zero, encrypted, sync, minBytes, maxBytes,
+            totalBytes, regressions, duplicates, nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
+    }
+
+    private fun avcLengthSize(format: MediaFormat): Int {
+        val csd = try {
+            if (format.containsKey("csd-0")) {
+                val b = format.getByteBuffer("csd-0")?.duplicate()
+                if (b != null) ByteArray(b.remaining()).also { b.get(it) } else null
+            } else null
+        } catch (_: Throwable) { null }
+        if (csd != null && csd.size >= 5 && (csd[0].toInt() and 0xff) == 1) {
+            return ((csd[4].toInt() and 0x03) + 1).coerceIn(1, 4)
+        }
+        return 4
+    }
+
+    internal fun parseAvcSample(data: ByteArray, lengthSize: Int): NalResult {
+        if (data.isEmpty() || lengthSize !in 1..4) return NalResult(false, 0, 0, 0, 0, 0)
+        var offset = 0
+        var count = 0
+        var idr = 0
+        var sps = 0
+        var pps = 0
+        var vcl = 0
+        while (offset < data.size) {
+            if (data.size - offset < lengthSize) return NalResult(false, count, idr, sps, pps, vcl)
+            var nalSize = 0L
+            for (i in 0 until lengthSize) nalSize = (nalSize shl 8) or (data[offset + i].toLong() and 0xffL)
+            offset += lengthSize
+            if (nalSize <= 0L || nalSize > (data.size - offset).toLong()) {
+                return NalResult(false, count, idr, sps, pps, vcl)
+            }
+            val type = data[offset].toInt() and 0x1f
+            if (type !in 1..23) return NalResult(false, count, idr, sps, pps, vcl)
+            count++
+            when (type) {
+                1, 2, 3, 4 -> vcl++
+                5 -> { idr++; vcl++ }
+                7 -> sps++
+                8 -> pps++
+            }
+            offset += nalSize.toInt()
+        }
+        return NalResult(count > 0, count, idr, sps, pps, vcl)
+    }
+
+    private fun checkCancelled(cancelled: java.util.concurrent.atomic.AtomicBoolean) {
+        if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()
+    }
+
+    private fun time(us: Long): String {
+        if (us < 0L) return "غير متاح"
+        val totalMs = us / 1000L
+        return String.format(Locale.US, "%02d:%02d.%03d",
+            totalMs / 60_000L, (totalMs / 1000L) % 60L, totalMs % 1000L)
+    }
+}
