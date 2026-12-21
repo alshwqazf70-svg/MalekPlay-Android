@@ -135,7 +135,7 @@ object VideoRescue {
             val log = synchronized(errors) { errors.distinct().takeLast(12) }
             return buildString {
                 appendLine("اكتملت محاولة الإنقاذ واجتازت النسخة الناتجة التحقق.")
-                appendLine("طريقة المعالجة: إعادة ترميز الفيديو H.264 باستخدام libx264.")
+                appendLine("طريقة المعالجة: إعادة ترميز الفيديو H.264 باستخدام $videoEncoder.")
                 appendLine(if (passUsed == 1) "الصوت: نُقلت عينات المسار الصوتي الأول دون إعادة ضغط." else "الصوت: أُعيد ترميز المسار الصوتي الأول إلى AAC.")
                 appendLine("المدة: المصدر ${formatDuration(sourceInfo.durationUs)} | الناتج ${formatDuration(outputInfo.durationUs)}")
                 appendLine("فحص فك الترميز الكامل: ناجح.")
