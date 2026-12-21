@@ -239,6 +239,7 @@ object Mp4PayloadDiagnostics {
         return null
     }
     private fun parseSizes(ch: FileChannel, b: Box, c: AtomicBoolean): LongArray {
+        require(b.end - b.payload >= 12L) { "جدول الأحجام مبتور" }
         require(u32(ch, b.payload) == 0L) { "إصدار جدول الأحجام غير مدعوم" }
         val n = u32(ch, b.payload + 8)
         require(n in 1..1_000_000L) { "عدد العينات خارج حد الذاكرة الآمن" }
@@ -272,15 +273,18 @@ object Mp4PayloadDiagnostics {
         }
     }
     private fun parseSc(ch:FileChannel,b:Box,c:AtomicBoolean):List<Sc> {
+        require(b.end - b.payload >= 8L) { "stsc مبتور" }
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*12<=b.end-b.payload)
         return (0 until n.toInt()).map{i->if(i%8192==0&&c.get())throw CancellationException();Sc(u32(ch,b.payload+8+i*12L),u32(ch,b.payload+12+i*12L))}
     }
     private fun parseOffsets(ch:FileChannel,b:Box,c:AtomicBoolean):LongArray {
+        require(b.end - b.payload >= 8L) { "جدول chunk offsets مبتور" }
         val n=u32(ch,b.payload+4); val w=if(b.type=="co64")8 else 4
         require(n<=1_000_000&&8+n*w<=b.end-b.payload)
         return LongArray(n.toInt()){i->if(i%8192==0&&c.get())throw CancellationException();if(w==8) ch.readLong(b.payload+8+i*8L) else u32(ch,b.payload+8+i*4L)}
     }
     private fun parseRuns(ch:FileChannel,b:Box,composition:Boolean,c:AtomicBoolean):List<Run> {
+        require(b.end - b.payload >= 8L) { "جدول التوقيت مبتور" }
         val version=u8(ch,b.payload); require(version==0 || (composition&&version==1))
         val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*8<=b.end-b.payload)
         return (0 until n.toInt()).map{i->
