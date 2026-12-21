@@ -160,6 +160,160 @@ object Mp4TableDiagnostics {
         }
     }
 
+
+    /**
+     * Compare raw stsz/stz2 sizes with MediaExtractor using absolute sample
+     * indexes from the beginning of each track. This is read-only.
+     */
+    fun crossCheckExtractor(context: Context, uri: Uri, startUs: Long, endUs: Long,
+                            cancelled: java.util.concurrent.atomic.AtomicBoolean,
+                            onProgress: (String) -> Unit): String {
+        if (startUs < 0L || endUs <= startUs) return "نطاق المقارنة غير صالح."
+        val started = SystemClock.elapsedRealtime()
+        val lastThermalCheck = AtomicLong(started)
+        val extractor = android.media.MediaExtractor()
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                    val top = boxes(channel, 0L, channel.size(), cancelled)
+                    val moov = top.singleOrNull { it.type == "moov" }
+                        ?: return "تعذر تحديد صندوق moov واحد."
+                    if (top.any { it.type == "moof" } ||
+                        children(channel, moov, cancelled).any { it.type == "mvex" }) {
+                        return "الملف fragmented MP4؛ هذه المقارنة لا تدعم trun/tfhd."
+                    }
+                    val traks = children(channel, moov, cancelled).filter { it.type == "trak" }
+                    val tableTracks = traks.mapNotNull { parseTrack(channel, it, cancelled) }
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { source ->
+                        extractor.setDataSource(source.fileDescriptor)
+                    } ?: return "تعذر فتح الملف لمقارنة MediaExtractor."
+                    if (extractor.trackCount != traks.size) {
+                        return "عدد مسارات MediaExtractor لا يطابق عدد trak؛ أوقفنا المقارنة لتجنب فهرسة خاطئة."
+                    }
+                    val report = StringBuilder()
+                    report.append("مقارنة مستقلة بين stsz/stz2 وMediaExtractor\n")
+                    report.append("الملف الأصلي للقراءة فقط؛ لم تتم كتابة أو تعديل أي بيانات.\n")
+                    report.append("نطاق PTS: ").append(time(startUs)).append(" إلى ").append(time(endUs)).append("\n")
+                    report.append("العد يبدأ من أول عينة في المسار؛ الفهارس مطلقة وليست نسبية إلى seek.\n\n")
+                    var checkedTracks = 0
+                    for (trackIndex in traks.indices) {
+                        check(cancelled, started, lastThermalCheck, context)
+                        val table = tableTracks.getOrNull(trackIndex)
+                        if (table == null) {
+                            report.append("المسار ").append(trackIndex).append(": تعذر تحليل جداول MP4.\n\n")
+                            continue
+                        }
+                        val mime = extractor.getTrackFormat(trackIndex)
+                            .getString(android.media.MediaFormat.KEY_MIME) ?: "unknown"
+                        val expectedPrefix = when (table.handler) {
+                            "vide" -> "video/"
+                            "soun" -> "audio/"
+                            else -> ""
+                        }
+                        if (expectedPrefix.isNotEmpty() && !mime.startsWith(expectedPrefix)) {
+                            report.append("المسار ").append(trackIndex)
+                                .append(": نوع المسار لا يطابق handler؛ تخطينا المقارنة.\n\n")
+                            continue
+                        }
+                        if (Build.VERSION.SDK_INT < 28) {
+                            report.append("المسار ").append(trackIndex)
+                                .append(": sampleSize غير متاح قبل API 28.\n\n")
+                            continue
+                        }
+                        extractor.selectTrack(trackIndex)
+                        var sampleIndex = 0L
+                        var windowCount = 0L
+                        var matched = 0L
+                        var mismatched = 0L
+                        var tableZero = 0L
+                        var extractorZero = 0L
+                        var bothZero = 0L
+                        var tablePositiveExtractorZero = 0L
+                        var tableZeroExtractorPositive = 0L
+                        var noTableEntry = 0L
+                        var firstMismatch = -1L
+                        val examples = mutableListOf<String>()
+                        while (true) {
+                            check(cancelled, started, lastThermalCheck, context)
+                            if (SystemClock.elapsedRealtime() - started > 10L * 60L * 1000L) {
+                                throw IllegalStateException("تجاوزت المقارنة حد 10 دقائق؛ أوقفناها لحماية الهاتف.")
+                            }
+                            val pts = extractor.sampleTime
+                            if (pts < 0L) break
+                            val extractorSize = extractor.sampleSize
+                            if (pts in startUs..endUs) {
+                                windowCount++
+                                val tableSize = if (sampleIndex < table.sampleSizes.size.toLong())
+                                    table.sampleSizes[sampleIndex.toInt()] else null
+                                if (tableSize == null) {
+                                    noTableEntry++
+                                } else {
+                                    if (tableSize == 0L) tableZero++
+                                    if (extractorSize == 0L) extractorZero++
+                                    if (tableSize == 0L && extractorSize == 0L) bothZero++
+                                    if (tableSize > 0L && extractorSize == 0L) tablePositiveExtractorZero++
+                                    if (tableSize == 0L && extractorSize > 0L) tableZeroExtractorPositive++
+                                    if (tableSize == extractorSize) {
+                                        matched++
+                                    } else {
+                                        mismatched++
+                                        if (firstMismatch < 0L) firstMismatch = sampleIndex + 1L
+                                        if (examples.size < 24) {
+                                            examples.add("#" + (sampleIndex + 1L) + " PTS=" + time(pts) +
+                                                " stsz=" + tableSize + " extractor=" + extractorSize +
+                                                " flags=" + extractor.sampleFlags)
+                                        }
+                                    }
+                                }
+                            }
+                            sampleIndex++
+                            if (sampleIndex % 5000L == 0L) {
+                                onProgress("مقارنة المسار " + trackIndex + ": تمت مراجعة " + sampleIndex + " عينة من البداية...")
+                            }
+                            if (!extractor.advance()) break
+                        }
+                        report.append("المسار ").append(trackIndex).append(" (").append(mime)
+                            .append(", track_ID=").append(table.trackId).append(")\n")
+                        report.append("عينات الجدول=").append(table.sampleSizes.size)
+                            .append(" | عينات MediaExtractor=").append(sampleIndex).append("\n")
+                        report.append("داخل نافذة PTS=").append(windowCount)
+                            .append(" | مطابق=").append(matched).append(" | مختلف=").append(mismatched)
+                            .append(" | بلا مدخل جدول=").append(noTableEntry).append("\n")
+                        report.append("أحجام صفرية داخل النافذة: stsz=").append(tableZero)
+                            .append(" | extractor=").append(extractorZero)
+                            .append(" | كلاهما=").append(bothZero)
+                            .append(" | stsz موجب وextractor صفر=").append(tablePositiveExtractorZero)
+                            .append(" | stsz صفر وextractor موجب=").append(tableZeroExtractorPositive).append("\n")
+                        if (sampleIndex != table.sampleSizes.size.toLong()) {
+                            report.append("تحذير: فرق عدد العينات الكلي=")
+                                .append(sampleIndex - table.sampleSizes.size.toLong()).append("\n")
+                        }
+                        if (mismatched > 0L) {
+                            report.append("أول فهرس مختلف=").append(firstMismatch).append("\n")
+                            report.append("أمثلة الاختلافات (حتى 24):\n")
+                            examples.forEach { report.append("- ").append(it).append("\n") }
+                        } else if (windowCount > 0L && noTableEntry == 0L) {
+                            report.append("نتيجة المقارنة: أحجام العينات متطابقة داخل النافذة.\n")
+                        }
+                        report.append("\n")
+                        extractor.unselectTrack(trackIndex)
+                        checkedTracks++
+                    }
+                    report.append("المسارات المكتملة=").append(checkedTracks).append("/").append(traks.size).append("\n")
+                    report.append("هذه مقارنة أحجام وفهرسة؛ لا تفك H.264 ولا تثبت سلامة الصورة المعروضة.")
+                    return report.toString()
+                }
+            } ?: return "تعذر فتح الملف للقراءة."
+        } catch (_: CancellationException) {
+            return "أُلغيت المقارنة؛ الملف الأصلي لم يتم تعديله."
+        } catch (t: Throwable) {
+            return "تعذرت المقارنة: " + t.javaClass.simpleName + ": " +
+                (t.message ?: "خطأ غير معروف") + "\nالملف الأصلي لم يتم تعديله."
+        } finally {
+            try { extractor.release() } catch (_: Throwable) {}
+        }
+    }
+
     private data class Mapping(
         val mapped: Long, val bytesInsideMdat: Long, val zeroSamples: Long,
         val zeroOffsetsInsideMdat: Long, val outsideFile: Long, val outsideMdat: Long,
