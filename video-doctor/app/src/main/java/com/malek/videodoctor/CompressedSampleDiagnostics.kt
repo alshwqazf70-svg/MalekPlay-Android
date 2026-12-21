@@ -71,7 +71,7 @@ object CompressedSampleDiagnostics {
                 report.append("المسار ").append(index).append(" (").append(mime).append(")\n")
                 report.append("العينات المفحوصة ضمن نافذة القراءة: ").append(stats.samples)
                     .append(" | قبل النطاق: ").append(stats.before)
-                    .append(" | بعد النطاق: ").append(stats.after).append("\n")
+                    .append(" | بعد النطاق (عينات أُخذت لإكمال GOP قبل حد التوقف): ").append(stats.after).append("\n")
                 report.append("الحجم: ").append(stats.totalBytes).append(" bytes إجمالًا")
                     .append(" | أصغر/أكبر عينة: ").append(if (stats.minBytes == Int.MAX_VALUE) 0 else stats.minBytes)
                     .append("/").append(stats.maxBytes).append(" bytes")
