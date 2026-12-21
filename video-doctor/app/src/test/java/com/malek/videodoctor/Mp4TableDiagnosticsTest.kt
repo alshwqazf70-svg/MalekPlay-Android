@@ -30,7 +30,7 @@ class Mp4TableDiagnosticsTest {
     }
 
     @Test fun acceptsValidStscSequenceAndDescriptionIndex() {
-        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 4L, 1L), Triple(3L, 2L, 2L)), 5L, 2L, 16L)
+        val issues = Mp4TableDiagnostics.validateStscEntries(listOf(Triple(1L, 4L, 1L), Triple(3L, 2L, 2L)), 5L, 2L, 14L)
         assertTrue(issues.isEmpty())
     }
 
