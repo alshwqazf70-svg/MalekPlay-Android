@@ -92,6 +92,7 @@ object Mp4PayloadDiagnostics {
                         for ((position, idx) in reportSamples.withIndex()) {
                             if (cancelled.get() || Thread.currentThread().isInterrupted) throw CancellationException()
                             if (position % 128 == 0) check(cancelled, started, context)
+                            val countedInRange = position < region.size
                             val s = samples[idx]
                             val inMdat = mdats.any { s.offset >= it.first && s.offset <= it.second && s.size.toLong() <= it.second - s.offset }
                             val next = samples.getOrNull(idx + 1)
@@ -105,28 +106,29 @@ object Mp4PayloadDiagnostics {
                             var status = ""
                             var nal = NalCheck(false, 0, "لم يُحلل")
                             if (s.size == 0) {
-                                empty++
+                                if (countedInRange) empty++
                                 status = "EMPTY"
                             } else if (!inMdat || !rangeSafe) {
-                                if (!inMdat) outsideMdat++ else overlap++
-                                unsafe++
+                                if (countedInRange) {
+                                    if (!inMdat) outsideMdat++ else overlap++
+                                    unsafe++
+                                }
                                 status = if (!inMdat) "OUTSIDE_MDAT" else "BOUNDARY_ERROR"
                             } else if (!boundaryOk) {
-                                overlap++
-                                unsafe++
+                                if (countedInRange) { overlap++; unsafe++ }
                                 status = "BOUNDARY_ERROR"
                             } else if (s.size > 16 * 1024 * 1024) {
-                                unsafe++
+                                if (countedInRange) unsafe++
                                 status = "OVERSIZE"
                             } else if (desc == null || config == null || !config.valid) {
-                                unsupportedDescription++
+                                if (countedInRange) unsupportedDescription++
                                 status = "NO_VALID_AVCC"
                             } else {
                                 val bytes = read(ch, s.offset, s.size)
                                 nal = inspectAvcPayload(bytes, bytes.size, config.lengthSize)
-                                if (nal.valid) parsed++ else {
-                                    malformed++
-                                    if (failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
+                                if (nal.valid) { if (countedInRange) parsed++ } else {
+                                    if (countedInRange) malformed++
+                                    if (countedInRange && failures.size < 24) failures.add("#${idx + 1} PTS=${fmt(s.pts)} desc=${s.descriptionIndex}: ${nal.summary}")
                                 }
                                 status = if (nal.valid) "PARSED" else "NAL_PARSE_FAILED"
                             }
@@ -399,7 +401,7 @@ object Mp4PayloadDiagnostics {
     private fun parseRuns(ch:FileChannel,b:Box,composition:Boolean,c:AtomicBoolean):List<Run> {
         require(b.end - b.payload >= 8L) { "جدول التوقيت مبتور" }
         val version=u8(ch,b.payload); require(version==0 || (composition&&version==1))
-        val n=u32(ch,b.payload+4); require(n<=1_000_000&&8+n*8<=b.end-b.payload)
+        val n=u32(ch,b.payload+4); require(n in 1..1_000_000L&&8+n*8<=b.end-b.payload)
         return (0 until n.toInt()).map{i->
             if(i%8192==0&&c.get())throw CancellationException()
             val p=b.payload+8+i*8L
