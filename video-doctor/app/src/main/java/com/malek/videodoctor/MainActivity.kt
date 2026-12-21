@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
@@ -34,6 +35,7 @@ class MainActivity : Activity() {
     @Volatile private var scanCancellation: AtomicBoolean? = null
     private var input: Uri? = null
     private var busy = false
+    private var canRemux = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,6 +192,7 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data?.data == null) return
         if (requestCode == REQ_INPUT) {
             input = data.data
+            canRemux = false
             try { contentResolver.takePersistableUriPermission(data.data!!, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             report.text = "تم اختيار الملف. اضغط فحص الملف أولاً."
             repairButton.isEnabled = true
@@ -205,6 +208,8 @@ class MainActivity : Activity() {
         if (busy) return
         busy = true
         repairButton.isEnabled = false
+        decodeButton.isEnabled = false
+        saveButton.isEnabled = false
         report.text = "جارٍ فحص مسارات الفيديو والصوت وقراءة العينات...\nقد تستغرق العملية بعض الوقت."
         worker.execute {
             val result = try {
@@ -214,9 +219,10 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 report.text = result
+                canRemux = result.contains("video/") || result.contains("audio/")
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
-                saveButton.isEnabled = true
+                saveButton.isEnabled = canRemux
                 busy = false
             }
         }
@@ -258,7 +264,7 @@ class MainActivity : Activity() {
                         trackExtractor.setDataSource(it.fileDescriptor)
                     }
                     trackExtractor.selectTrack(index)
-                    val buffer = ByteBuffer.allocate(16 * 1024 * 1024)
+                    var buffer = ByteBuffer.allocate(if (Build.VERSION.SDK_INT >= 28) 1024 * 1024 else 16 * 1024 * 1024)
                     var samples = 0L
                     var syncSamples = 0L
                     var firstPts = -1L
@@ -269,6 +275,13 @@ class MainActivity : Activity() {
                     var regressivePts = 0L
                     var largestSampleBytes = 0
                     while (true) {
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            val required = trackExtractor.sampleSize
+                            if (required > 64L * 1024L * 1024L) {
+                                throw IllegalStateException("حجم عينة غير معتاد يتجاوز 64 MiB؛ أوقفنا الفحص لحماية الذاكرة.")
+                            }
+                            if (required > buffer.capacity().toLong()) buffer = ByteBuffer.allocate(required.toInt())
+                        }
                         buffer.clear()
                         val size = trackExtractor.readSampleData(buffer, 0)
                         if (size < 0) break
@@ -327,6 +340,7 @@ class MainActivity : Activity() {
         val startMinutes = startMinuteInput.text.toString().trim().toDoubleOrNull()
         val endMinutes = endMinuteInput.text.toString().trim().toDoubleOrNull()
         if (startMinutes == null || endMinutes == null ||
+            !startMinutes.isFinite() || !endMinutes.isFinite() ||
             startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
             busy = false
             scanCancellation = null
@@ -356,7 +370,7 @@ class MainActivity : Activity() {
                 report.text = result
                 repairButton.isEnabled = true
                 decodeButton.isEnabled = true
-                saveButton.isEnabled = true
+                saveButton.isEnabled = canRemux
                 cancelButton.isEnabled = false
                 cancelButton.text = "إلغاء الفحص الجاري"
                 scanCancellation = null
@@ -368,53 +382,81 @@ class MainActivity : Activity() {
     private fun remux(source: Uri, target: Uri) {
         if (busy) return
         busy = true
+        repairButton.isEnabled = false
+        decodeButton.isEnabled = false
         saveButton.isEnabled = false
-        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\nلا تغلق التطبيق."
+        report.text = "جارٍ إنشاء نسخة جديدة دون إعادة ضغط...\\nلا تغلق التطبيق."
         worker.execute {
             var extractor: MediaExtractor? = null
             var muxer: MediaMuxer? = null
+            var outputPfd: android.os.ParcelFileDescriptor? = null
+            var muxerStarted = false
             val result = try {
                 extractor = MediaExtractor()
                 contentResolver.openFileDescriptor(source, "r")!!.use { extractor.setDataSource(it.fileDescriptor) }
-                contentResolver.openFileDescriptor(target, "w")!!.use { pfd ->
-                    muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    val trackMap = mutableMapOf<Int, Int>()
-                    for (i in 0 until extractor.trackCount) {
-                        val format = extractor.getTrackFormat(i)
-                        val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                        if (mime.startsWith("video/") || mime.startsWith("audio/")) trackMap[i] = muxer!!.addTrack(format)
+                outputPfd = contentResolver.openFileDescriptor(target, "w")
+                    ?: throw IllegalStateException("تعذر فتح ملف الوجهة للكتابة.")
+                muxer = MediaMuxer(outputPfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val trackMap = mutableMapOf<Int, Int>()
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                        trackMap[i] = muxer!!.addTrack(format)
                     }
-                    if (trackMap.isEmpty()) throw IllegalStateException("لم يتم العثور على مسارات صوت أو فيديو.")
-                    trackMap.keys.forEach { extractor.selectTrack(it) }
-                    muxer!!.start()
-                    val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
-                    val info = MediaCodec.BufferInfo()
-                    while (true) {
-                        buffer.clear()
-                        val size = extractor.readSampleData(buffer, 0)
-                        if (size < 0) break
-                        val outTrack = trackMap[extractor.sampleTrackIndex]
-                        if (outTrack != null) {
-                            info.offset = 0
-                            info.size = size
-                            info.presentationTimeUs = extractor.sampleTime
-                            info.flags = extractor.sampleFlags
-                            muxer!!.writeSampleData(outTrack, buffer, info)
-                        }
-                        if (!extractor.advance()) break
-                    }
-                    muxer!!.stop()
                 }
-                "اكتملت محاولة إعادة التغليف. اختبر النسخة عند موضع التوقف. إذا بقي العطل، فقد يكون التلف داخل بيانات الترميز نفسها."
+                if (trackMap.isEmpty()) throw IllegalStateException("لم يتم العثور على مسارات صوت أو فيديو قابلة لإعادة التغليف.")
+                trackMap.keys.forEach { extractor.selectTrack(it) }
+                muxer!!.start()
+                muxerStarted = true
+                var buffer = ByteBuffer.allocate(if (Build.VERSION.SDK_INT >= 28) 1024 * 1024 else 16 * 1024 * 1024)
+                val info = MediaCodec.BufferInfo()
+                var samplesWritten = 0L
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) {
+                        throw InterruptedException("تم إيقاف إعادة التغليف.")
+                    }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        val required = extractor.sampleSize
+                        if (required > 64L * 1024L * 1024L) {
+                            throw IllegalStateException("حجم عينة يتجاوز 64 MiB؛ أوقفنا العملية لحماية الذاكرة.")
+                        }
+                        if (required > buffer.capacity().toLong()) buffer = ByteBuffer.allocate(required.toInt())
+                    }
+                    buffer.clear()
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    val outTrack = trackMap[extractor.sampleTrackIndex]
+                    if (outTrack != null) {
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = extractor.sampleTime
+                        info.flags = extractor.sampleFlags
+                        muxer!!.writeSampleData(outTrack, buffer, info)
+                        samplesWritten++
+                    }
+                    if (!extractor.advance()) break
+                }
+                if (samplesWritten == 0L) throw IllegalStateException("لم تُكتب أي عينات؛ النسخة الناتجة غير صالحة.")
+                muxer!!.stop()
+                muxerStarted = false
+                "اكتملت محاولة إعادة التغليف. عدد العينات المكتوبة: $samplesWritten. اختبر النسخة عند موضع التوقف؛ إعادة التغليف لا تصلح تلف بيانات الترميز."
             } catch (t: Throwable) {
-                "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\nاحتفظ بالأصل؛ لم يتم تعديله."
+                "فشلت إعادة التغليف: ${t.javaClass.simpleName}: ${t.message ?: "خطأ غير معروف"}\\nاحتفظ بالأصل؛ لم يتم تعديله. إذا أُنشئ ملف وجهة جزئي، احذفه قبل إعادة المحاولة."
             } finally {
+                if (muxerStarted) {
+                    try { muxer?.stop() } catch (_: Throwable) {}
+                }
                 try { extractor?.release() } catch (_: Throwable) {}
+                // Release the muxer before closing the file descriptor it writes to.
                 try { muxer?.release() } catch (_: Throwable) {}
+                try { outputPfd?.close() } catch (_: Throwable) {}
             }
             runOnUiThread {
                 report.text = result
-                saveButton.isEnabled = true
+                repairButton.isEnabled = true
+                decodeButton.isEnabled = true
+                saveButton.isEnabled = canRemux
                 busy = false
             }
         }
