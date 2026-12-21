@@ -22,7 +22,6 @@ object Mp4PayloadDiagnostics {
     private data class Run(val count: Long, val value: Long)
     internal data class StscEntry(val firstChunk: Long, val samplesPerChunk: Long, val descriptionIndex: Long)
     private data class Sample(val index: Int, val offset: Long, val size: Int, val pts: Long, val chunk: Int, val chunkEnd: Long, val descriptionIndex: Long)
-    private data class ChunkRange(val chunk: Int, val start: Long, val end: Long)
     private data class Description(val codec: String, val avc: AvcConfig?)
     private data class AvcConfig(val lengthSize: Int, val valid: Boolean, val detail: String)
     internal data class NalCheck(val valid: Boolean, val count: Int, val summary: String)
@@ -161,7 +160,7 @@ object Mp4PayloadDiagnostics {
                         out.append("\nنتيجة فحص النطاق الكامل:\n")
                         val classified = parsed + malformed + empty + unsafe + unsupportedDescription
                         val unclassified = (region.size.toLong() - classified).coerceAtLeast(0L)
-                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | chunks متداخلة: ${overlappingChunks.size} | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
+                        out.append("داخل PTS: ${region.size} | اجتازت تحليل بنية NAL: $parsed | فشل تحليل NAL: $malformed | عينات حجمها صفر: $empty | غير آمنة/لم تُقرأ: $unsafe | خارج mdat: $outsideMdat | تداخل/حدود غير سليمة: $overlap | chunks متداخلة في المسار: ${overlappingChunks.size} | وصف/avcC غير مدعوم: $unsupportedDescription | غير مصنفة: $unclassified\n")
                         out.append("عينات سياق إضافية قبل/بعد النطاق: ${contextSamples.size}\n")
                         if (validExamples.isNotEmpty()) {
                             out.append("أمثلة عينات اجتازت تحليل بنية NAL (حتى 8):\n")
