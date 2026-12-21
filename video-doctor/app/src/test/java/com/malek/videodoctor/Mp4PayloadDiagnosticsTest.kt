@@ -3,8 +3,10 @@ package com.malek.videodoctor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
+import java.io.File
+import java.io.FileInputStream
 import org.junit.Test
 
 class Mp4PayloadDiagnosticsTest {
@@ -88,4 +90,48 @@ class Mp4PayloadDiagnosticsTest {
         val sample = byteArrayOf(0, 0, 0, 2, 0x65, 1)
         assertFalse(Mp4PayloadDiagnostics.inspectAvcPayload(sample, sample.size, 2).valid)
     }
+    @Test fun readsTheRequestedBytesFromAnAbsoluteFileOffset() {
+        val file = File.createTempFile("mp4-payload", ".bin")
+        try {
+            file.writeBytes(byteArrayOf(10, 20, 30, 40, 50))
+            FileInputStream(file).channel.use { channel ->
+                val target = ByteArray(4)
+                Mp4PayloadDiagnostics.readSampleBytes(channel, 1L, target, 3)
+                assertArrayEquals(byteArrayOf(20, 30, 40, 0), target)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun rejectsDirectReadWhoseOffsetAndLengthExceedTheFile() {
+        val file = File.createTempFile("mp4-payload-bounds", ".bin")
+        try {
+            file.writeBytes(byteArrayOf(1, 2, 3, 4))
+            FileInputStream(file).channel.use { channel ->
+                var rejected = false
+                try { Mp4PayloadDiagnostics.readSampleBytes(channel, 3L, ByteArray(2), 2) }
+                catch (_: IllegalArgumentException) { rejected = true }
+                assertTrue(rejected)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun rejectsZeroLengthDirectRead() {
+        val file = File.createTempFile("mp4-payload-zero", ".bin")
+        try {
+            file.writeBytes(byteArrayOf(1, 2, 3))
+            FileInputStream(file).channel.use { channel ->
+                var rejected = false
+                try { Mp4PayloadDiagnostics.readSampleBytes(channel, 0L, ByteArray(1), 0) }
+                catch (_: IllegalArgumentException) { rejected = true }
+                assertTrue(rejected)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
 }
