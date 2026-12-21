@@ -58,14 +58,19 @@ object VideoRescue {
             val sourceInfo = inspectMp4(inputPath)
             if (!sourceInfo.hasVideo) throw IllegalStateException("لم يتم العثور على مسار فيديو صالح في الملف الأصلي.")
 
-            onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ بدء الإنقاذ...")
-            var result = executePass(context, inputPath, temp, true, cancelled, errors, onProgress, 1)
+            onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ فحص مشفّرات H.264 المتاحة...")
+            val videoEncoder = discoverH264Encoder(context, cancelled, onProgress)
+            val targetVideoBitrate = sourceInfo.videoBitrate
+                .takeIf { it in 250_000L..12_000_000L }
+                ?: 1_500_000L
+            onProgress("المشفّر المتاح: $videoEncoder | معدل الفيديو المستهدف: ${targetVideoBitrate / 1000} kbps. بدء الإنقاذ...")
+            var result = executePass(context, inputPath, temp, true, videoEncoder, targetVideoBitrate, cancelled, errors, onProgress, 1)
             var passUsed = 1
             if (!result) {
                 checkCancelled(cancelled)
                 temp.delete()
-                onProgress("تعذر نقل الصوت الأصلي مع الفيديو؛ ستبدأ محاولة بديلة بإعادة ترميز الصوت أيضًا...")
-                result = executePass(context, inputPath, temp, false, cancelled, errors, onProgress, 2)
+                onProgress("تعذر نقل الصوت الأصلي؛ ستبدأ محاولة بديلة بإعادة ترميز الصوت أيضًا...")
+                result = executePass(context, inputPath, temp, false, videoEncoder, targetVideoBitrate, cancelled, errors, onProgress, 2)
                 passUsed = 2
             }
             checkCancelled(cancelled)
@@ -157,7 +162,8 @@ object VideoRescue {
     private data class Mp4Info(
         val hasVideo: Boolean,
         val hasAudio: Boolean,
-        val durationUs: Long
+        val durationUs: Long,
+        val videoBitrate: Long
     )
 
     private fun inspectMp4(path: String): Mp4Info {
@@ -167,16 +173,22 @@ object VideoRescue {
             var video = false
             var audio = false
             var duration = 0L
+            var videoBitrate = 0L
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("video/")) video = true
+                if (mime.startsWith("video/")) {
+                    video = true
+                    if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                        videoBitrate = try { format.getInteger(MediaFormat.KEY_BIT_RATE).toLong() } catch (_: Throwable) { 0L }
+                    }
+                }
                 if (mime.startsWith("audio/")) audio = true
                 if (format.containsKey(MediaFormat.KEY_DURATION)) {
                     duration = maxOf(duration, try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Throwable) { 0L })
                 }
             }
-            return Mp4Info(video, audio, duration)
+            return Mp4Info(video, audio, duration, videoBitrate)
         } finally {
             extractor.release()
         }
@@ -193,11 +205,46 @@ object VideoRescue {
         }
     }
 
+    /**
+     * Never assume a codec is compiled into the selected FFmpegKit flavor.
+     * The LGPL "full" artifact does not ship libx264; it may expose libopenh264
+     * and Android MediaCodec encoders. Query the actual runtime registry first.
+     */
+    private fun discoverH264Encoder(
+        context: Context,
+        cancelled: AtomicBoolean,
+        onProgress: (String) -> Unit
+    ): String {
+        val available = Collections.synchronizedSet(mutableSetOf<String>())
+        val encoderLine = Regex("""^\\s*V\\S*\\s+(libopenh264|h264_mediacodec)\\b""")
+        val ok = runSession(
+            context,
+            arrayOf("-hide_banner", "-encoders"),
+            cancelled,
+            onProgress,
+            "فحص مشفّرات H.264 المثبتة",
+            onLog = { line ->
+                val match = encoderLine.find(line)
+                if (match != null) available.add(match.groupValues[1])
+            }
+        ) { session -> ReturnCode.isSuccess(session.returnCode) }
+        if (!ok) throw IllegalStateException("تعذر قراءة قائمة مشفّرات FFmpeg المضمنة.")
+        return when {
+            "libopenh264" in available -> "libopenh264"
+            "h264_mediacodec" in available -> "h264_mediacodec"
+            else -> throw IllegalStateException(
+                "حزمة FFmpeg الحالية لا توفر مشفّر H.264 صالحًا. المشفّر libx264 غير موجود في نسخة full العادية؛ لن نبدأ عملية ستفشل حتمًا."
+            )
+        }
+    }
+
     private fun executePass(
         context: Context,
         inputPath: String,
         outputFile: File,
         copyAudio: Boolean,
+        videoEncoder: String,
+        videoBitrate: Long,
         cancelled: AtomicBoolean,
         errors: MutableList<String>,
         onProgress: (String) -> Unit,
@@ -213,11 +260,9 @@ object VideoRescue {
             "-map", "0:v:0",
             "-map", "0:a:0?",
             "-sn", "-dn",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-threads:v", "2"
+            "-c:v", videoEncoder,
+            "-b:v", videoBitrate.toString(),
+            "-pix_fmt", "yuv420p"
         )
         if (copyAudio) args.addAll(listOf("-c:a", "copy"))
         else args.addAll(listOf("-c:a", "aac", "-b:a", "160k", "-threads:a", "1"))
