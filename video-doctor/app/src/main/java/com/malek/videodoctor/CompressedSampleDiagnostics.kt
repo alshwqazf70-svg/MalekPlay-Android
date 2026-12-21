@@ -26,7 +26,8 @@ object CompressedSampleDiagnostics {
     private data class TrackStats(
         val samples: Long, val before: Long, val after: Long,
         val configSps: Int, val configPps: Int, val configParsed: Boolean,
-        val zeroSize: Long, val encrypted: Long, val sync: Long,
+        val zeroSize: Long, val declaredZeroSize: Long, val zeroReadWithDeclaredData: Long,
+        val sizeMismatches: Long, val encrypted: Long, val sync: Long,
         val minBytes: Int, val maxBytes: Int, val totalBytes: Long,
         val ptsRegressions: Long, val ptsDuplicates: Long,
         val nalParsed: Long, val nalUnparsed: Long, val nalCount: Long,
@@ -68,7 +69,10 @@ object CompressedSampleDiagnostics {
                 report.append("الحجم: ").append(stats.totalBytes).append(" bytes إجمالًا")
                     .append(" | أصغر/أكبر عينة: ").append(if (stats.minBytes == Int.MAX_VALUE) 0 else stats.minBytes)
                     .append("/").append(stats.maxBytes).append(" bytes")
-                    .append(" | عينات صفرية الحجم: ").append(stats.zeroSize).append("\n")
+                    .append(" | readSampleData أعاد صفرًا: ").append(stats.zeroSize)
+                    .append(" | sampleSize المعلن صفر: ").append(stats.declaredZeroSize)
+                    .append(" | قراءة صفرية رغم حجم معلن موجب: ").append(stats.zeroReadWithDeclaredData)
+                    .append(" | اختلاف الحجم المعلن/المقروء: ").append(stats.sizeMismatches).append("\n")
                 report.append("أعلام العينات: Sync=").append(stats.sync)
                     .append(" | مشفرة/DRM=").append(stats.encrypted)
                     .append(" | PTS مكرر/متراجع=").append(stats.ptsDuplicates).append("/")
@@ -122,6 +126,9 @@ object CompressedSampleDiagnostics {
         var before = 0L
         var after = 0L
         var zero = 0L
+        var declaredZero = 0L
+        var zeroReadWithDeclaredData = 0L
+        var sizeMismatches = 0L
         var encrypted = 0L
         var sync = 0L
         var minBytes = Int.MAX_VALUE
@@ -152,6 +159,7 @@ object CompressedSampleDiagnostics {
                 val isSync = (flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
                 if (shouldStopBeforeSample(mime, pts, endUs, isSync)) break
                 val expectedSize = if (Build.VERSION.SDK_INT >= 28) extractor.sampleSize else -1L
+                if (expectedSize == 0L) declaredZero++
                 if (expectedSize > MAX_SAMPLE_BYTES) throw IllegalStateException("عينة تتجاوز 64 MiB؛ أوقفنا الفحص لحماية الذاكرة.")
                 if (expectedSize > buffer.capacity().toLong()) buffer = ByteBuffer.allocate(expectedSize.toInt())
                 buffer.clear()
@@ -164,7 +172,11 @@ object CompressedSampleDiagnostics {
                     if (delta < 0L) regressions++ else if (delta == 0L) duplicates++
                 }
                 if (pts >= 0L) previousPts = pts
-                if (size == 0) zero++
+                if (size == 0) {
+                    zero++
+                    if (expectedSize > 0L) zeroReadWithDeclaredData++
+                }
+                if (expectedSize >= 0L && size.toLong() != expectedSize) sizeMismatches++
                 if (isSync) sync++
                 if ((flags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) encrypted++
                 minBytes = minOf(minBytes, size)
@@ -193,7 +205,8 @@ object CompressedSampleDiagnostics {
             try { extractor.release() } catch (_: Throwable) {}
         }
         return TrackStats(samples, before, after, avcConfig.sps, avcConfig.pps, avcConfig.parsed,
-            zero, encrypted, sync, minBytes, maxBytes, totalBytes, regressions, duplicates,
+            zero, declaredZero, zeroReadWithDeclaredData, sizeMismatches,
+            encrypted, sync, minBytes, maxBytes, totalBytes, regressions, duplicates,
             nalParsed, nalUnparsed, nalCount, idr, sps, pps, vcl, adts)
     }
 
@@ -266,16 +279,16 @@ object CompressedSampleDiagnostics {
         var pps = 0
         var vcl = 0
         while (offset < data.size) {
-            if (data.size - offset < lengthSize) return NalResult(false, count, idr, sps, pps, vcl)
+            if (data.size - offset < lengthSize) return NalResult(false, 0, 0, 0, 0, 0)
             var nalSize = 0L
             for (i in 0 until lengthSize) nalSize = (nalSize shl 8) or (data[offset + i].toLong() and 0xffL)
             offset += lengthSize
             if (nalSize <= 0L || nalSize > (data.size - offset).toLong()) {
-                return NalResult(false, count, idr, sps, pps, vcl)
+                return NalResult(false, 0, 0, 0, 0, 0)
             }
             val header = data[offset].toInt() and 0xff
             val type = header and 0x1f
-            if ((header and 0x80) != 0 || type !in 1..23) return NalResult(false, count, idr, sps, pps, vcl)
+            if ((header and 0x80) != 0 || type !in 1..23) return NalResult(false, 0, 0, 0, 0, 0)
             count++
             when (type) {
                 1, 2, 3, 4 -> vcl++
