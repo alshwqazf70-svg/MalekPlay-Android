@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
 object FFmpegDiagnostics {
     private const val KNOWN_FAILURE_POINT_SECONDS = 42.0 * 60.0 + 29.647
     private val activeSessionId = AtomicLong(-1L)
-    private val videoFramePattern = Regex("""Parsed_showinfo[^\\n]*?n:\\s*(\\d+)[^\\n]*?pts_time:\\s*([+-]?\\d+(?:\\.\\d+)?)""")
-    private val audioFramePattern = Regex("""Parsed_ashowinfo[^\\n]*?n:\\s*(\\d+)[^\\n]*?pts_time:\\s*([+-]?\\d+(?:\\.\\d+)?)""")
+    private val videoFramePattern = Regex("""Parsed_showinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
+    private val audioFramePattern = Regex("""Parsed_ashowinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
 
     fun cancelActive() {
         val id = activeSessionId.get()
