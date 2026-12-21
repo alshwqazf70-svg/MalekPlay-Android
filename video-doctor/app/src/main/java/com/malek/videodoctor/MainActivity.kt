@@ -98,7 +98,7 @@ class MainActivity : Activity() {
             setOnClickListener { runMp4TableScan() }
         }
         crossCheckButton = Button(this).apply {
-            text = "مطابقة stsz مع MediaExtractor (فحص حاسم)"
+            text = "مطابقة جداول MP4 مع MediaExtractor (فحص ثلاثي)"
             isEnabled = false
             setOnClickListener { runExtractorTableCrossCheck() }
         }
