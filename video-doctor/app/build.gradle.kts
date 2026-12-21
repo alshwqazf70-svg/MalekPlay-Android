@@ -9,8 +9,8 @@ android {
         applicationId = "com.malek.videodoctor"
         minSdk = 23
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.6.1"
+        versionCode = 17
+        versionName = "0.6.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
