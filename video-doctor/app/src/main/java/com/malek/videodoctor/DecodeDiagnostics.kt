@@ -9,40 +9,68 @@ import android.os.SystemClock
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 
-/** Read-only decoder diagnostics. Never modifies the selected media. */
+/**
+ * Read-only decoder diagnostics. The selected source is opened in read-only mode
+ * and is never rewritten. This checks decoder output timing, not visual pixel quality.
+ */
 object DecodeDiagnostics {
     private const val DEQUEUE_TIMEOUT_US = 10_000L
-    private const val MAX_TRACK_DURATION_MS = 10L * 60L * 1000L
+    private const val MAX_TRACK_WALL_MS = 10L * 60L * 1000L
     private const val MAX_IDLE_MS = 45_000L
+    private const val PROGRESS_SAMPLE_STEP = 750L
 
-    fun scan(context: Context, uri: Uri, startUs: Long, endUs: Long,
-        cancelled: AtomicBoolean, onProgress: (String) -> Unit): String {
+    fun scan(
+        context: Context,
+        uri: Uri,
+        startUs: Long,
+        endUs: Long,
+        cancelled: AtomicBoolean,
+        onProgress: (String) -> Unit
+    ): String {
+        if (startUs < 0L || endUs <= startUs) return "نطاق الفحص غير صالح."
         val metadata = MediaExtractor()
         try {
             checkCancelled(cancelled)
             context.contentResolver.openFileDescriptor(uri, "r")!!.use {
                 metadata.setDataSource(it.fileDescriptor)
             }
-            val tracks = mutableListOf<Pair<Int, String>>()
+            val tracks = mutableListOf<Triple<Int, String, MediaFormat>>()
+            var longestDurationUs = 0L
             for (i in 0 until metadata.trackCount) {
                 checkCancelled(cancelled)
-                val mime = metadata.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/") || mime.startsWith("audio/")) tracks += i to mime
+                val format = metadata.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    tracks += Triple(i, mime, format)
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                        longestDurationUs = max(longestDurationUs, format.getLong(MediaFormat.KEY_DURATION))
+                    }
+                }
             }
             if (tracks.isEmpty()) return "لم يتم العثور على مسارات صوت أو فيديو."
+            if (longestDurationUs > 0L && startUs >= longestDurationUs) {
+                return "بداية النطاق تتجاوز مدة الملف. مدة المسارات: ${time(longestDurationUs)}."
+            }
+            val effectiveEndUs = if (longestDurationUs > 0L) minOf(endUs, longestDurationUs) else endUs
+            if (effectiveEndUs <= startUs) return "النطاق المحدد لا يحتوي على بيانات قابلة للفحص."
+
             val report = StringBuilder()
-            report.append("فحص فك الترميز الفعلي: ").append(time(startUs))
-                .append(" إلى ").append(time(endUs)).append("\n")
-            report.append("الملف الأصلي للقراءة فقط.\n\n")
-            for ((index, mime) in tracks) {
+            report.append("فحص فك الترميز وتحليل التوقيت: ").append(time(startUs))
+                .append(" إلى ").append(time(effectiveEndUs)).append("\n")
+            report.append("الملف الأصلي للقراءة فقط؛ لم تتم كتابة أي بيانات عليه.\n")
+            report.append("عدد المسارات الصوتية/المرئية: ").append(tracks.size).append("\n\n")
+            for ((index, mime, format) in tracks) {
                 checkCancelled(cancelled)
-                onProgress("فحص المسار " + index + " (" + mime + ") من " +
-                    time(startUs) + " إلى " + time(endUs))
-                report.append(decodeTrack(context, uri, index, mime, startUs, endUs, cancelled, onProgress))
+                onProgress("تحليل المسار $index ($mime) من ${time(startUs)} إلى ${time(effectiveEndUs)}")
+                report.append(decodeTrack(context, uri, index, mime, format, startUs, effectiveEndUs, cancelled, onProgress))
                     .append("\n\n")
             }
-            report.append("تنبيه: اكتمال فك الترميز دون استثناء لا يثبت سلامة كل إطار بصريًا؛ بعض المفككات تتجاوز أخطاء الإطارات.")
+            report.append("كيفية قراءة التقرير:\n")
+            report.append("- مخازن الإخراج تعني أن المفكك أعاد بيانات؛ ولا تثبت وحدها أن الصورة سليمة.\n")
+            report.append("- فجوات التوقيت الكبيرة أو التوقيتات الصفرية/المكررة/المتراجعة تستحق التحقيق، لكنها ليست وحدها إثباتًا لفساد الملف.\n")
+            report.append("- الفحص لا يعرض الإطارات على الشاشة ولا يقيس نجاح Surface/renderer في المشغل.")
             return report.toString()
         } catch (_: CancellationException) {
             return "أُلغي الفحص بناءً على طلبك.\nالملف الأصلي لم يتم تعديله."
@@ -53,104 +81,205 @@ object DecodeDiagnostics {
         }
     }
 
-    private fun decodeTrack(context: Context, uri: Uri, trackIndex: Int, mime: String,
-        startUs: Long, endUs: Long, cancelled: AtomicBoolean, onProgress: (String) -> Unit): String {
+    private fun decodeTrack(
+        context: Context,
+        uri: Uri,
+        trackIndex: Int,
+        mime: String,
+        sourceFormat: MediaFormat,
+        startUs: Long,
+        endUs: Long,
+        cancelled: AtomicBoolean,
+        onProgress: (String) -> Unit
+    ): String {
         var extractor: MediaExtractor? = null
         var codec: MediaCodec? = null
-        var samples = 0L
-        var outputs = 0L
+        var samplesFed = 0L
+        var prerollSamples = 0L
+        var outputBuffers = 0L
         var nonEmptyOutputs = 0L
         var decodedBytes = 0L
+        var outputInRange = 0L
+        var zeroPtsOutputs = 0L
+        var firstInputUs = -1L
         var lastInputUs = -1L
+        var firstOutputUs = -1L
         var lastOutputUs = -1L
+        var minOutputUs = Long.MAX_VALUE
+        var maxOutputUs = Long.MIN_VALUE
+        var inputLargestGapUs = 0L
+        var outputLargestGapUs = 0L
+        var inputRegressions = 0L
+        var outputRegressions = 0L
+        var inputDuplicates = 0L
+        var outputDuplicates = 0L
         var codecName = "غير معروف"
+        var outputFormatDescription = "لم يبلّغ المفكك عن صيغة إخراج جديدة"
+        val outputDeltas = ArrayList<Long>(4096)
         val startedAt = SystemClock.elapsedRealtime()
         var lastActivityAt = startedAt
+        var lastProgressAt = startedAt
+        var previousInputUs = -1L
+        var previousOutputUs = -1L
+
         try {
             extractor = MediaExtractor()
             context.contentResolver.openFileDescriptor(uri, "r")!!.use {
                 extractor.setDataSource(it.fileDescriptor)
             }
-            val format = extractor.getTrackFormat(trackIndex)
             extractor.selectTrack(trackIndex)
+            // Decode from the previous sync sample so inter-frame references are available.
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             codec = MediaCodec.createDecoderByType(mime)
             codecName = codec.name
-            codec.configure(format, null, null, 0)
+            codec.configure(sourceFormat, null, null, 0)
             codec.start()
 
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            var lastReported = 0L
             while (!outputDone) {
                 checkCancelled(cancelled)
                 val now = SystemClock.elapsedRealtime()
-                if (now - startedAt > MAX_TRACK_DURATION_MS) {
+                if (now - startedAt > MAX_TRACK_WALL_MS) {
                     throw IllegalStateException("تجاوز المسار الحد الوقائي البالغ 10 دقائق.")
                 }
                 if (now - lastActivityAt > MAX_IDLE_MS) {
                     throw IllegalStateException("لم يحدث أي تقدم لمدة 45 ثانية؛ أوقفنا الفحص لتجنب التعليق.")
                 }
                 var didWork = false
+
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                             ?: throw IllegalStateException("تعذر الوصول إلى مخزن إدخال المفكك")
                         inputBuffer.clear()
-                        val pts = extractor.sampleTime
-                        val size = if (pts >= 0L && pts <= endUs) extractor.readSampleData(inputBuffer, 0) else -1
-                        if (size < 0) {
-                            codec.queueInputBuffer(inputIndex, 0, 0,
+                        val samplePts = extractor.sampleTime
+                        val sampleSize = if (samplePts >= 0L && samplePts <= endUs) {
+                            extractor.readSampleData(inputBuffer, 0)
+                        } else {
+                            -1
+                        }
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(
+                                inputIndex, 0, 0,
                                 if (lastInputUs >= 0L) lastInputUs else endUs,
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
                             inputDone = true
                         } else {
-                            lastInputUs = pts
-                            codec.queueInputBuffer(inputIndex, 0, size, pts, extractor.sampleFlags)
-                            samples++
-                            extractor.advance()
-                            if (samples - lastReported >= 500L) {
-                                lastReported = samples
-                                onProgress("المسار " + trackIndex + ": " + samples +
-                                    " عينة؛ آخر توقيت " + time(lastInputUs) + "؛ المفكك " + codecName)
+                            if (samplePts < startUs) {
+                                prerollSamples++
+                            } else {
+                                if (firstInputUs < 0L) firstInputUs = samplePts
+                                if (previousInputUs >= 0L) {
+                                    val delta = samplePts - previousInputUs
+                                    when {
+                                        delta < 0L -> inputRegressions++
+                                        delta == 0L -> inputDuplicates++
+                                        else -> inputLargestGapUs = max(inputLargestGapUs, delta)
+                                    }
+                                }
+                                previousInputUs = samplePts
+                                lastInputUs = samplePts
+                                samplesFed++
+                            }
+                            codec.queueInputBuffer(inputIndex, 0, sampleSize, samplePts, extractor.sampleFlags)
+                            if (!extractor.advance()) {
+                                // The next loop iteration queues EOS using the last valid PTS.
+                            }
+                            didWork = true
+                            val progressNow = SystemClock.elapsedRealtime()
+                            if (samplesFed > 0L && (samplesFed % PROGRESS_SAMPLE_STEP == 0L ||
+                                    progressNow - lastProgressAt >= 2_000L)) {
+                                lastProgressAt = progressNow
+                                onProgress("المسار $trackIndex: $samplesFed عينة ضمن النطاق؛ آخر إدخال ${time(lastInputUs)}؛ المفكك $codecName")
                             }
                         }
                         didWork = true
                     }
                 }
+
                 val outputIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
                 when {
                     outputIndex >= 0 -> {
-                        lastOutputUs = info.presentationTimeUs
-                        outputs++
-                        if (info.size > 0) {
-                            nonEmptyOutputs++
-                            decodedBytes += info.size.toLong()
+                        outputBuffers++
+                        val pts = info.presentationTimeUs
+                        if (pts == 0L) zeroPtsOutputs++
+                        if (pts in startUs..endUs && (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+                            outputInRange++
+                            if (info.size > 0) {
+                                nonEmptyOutputs++
+                                decodedBytes += info.size.toLong()
+                            }
+                            if (firstOutputUs < 0L) firstOutputUs = pts
+                            minOutputUs = minOf(minOutputUs, pts)
+                            maxOutputUs = maxOf(maxOutputUs, pts)
+                            if (previousOutputUs >= 0L) {
+                                val delta = pts - previousOutputUs
+                                when {
+                                    delta < 0L -> outputRegressions++
+                                    delta == 0L -> outputDuplicates++
+                                    else -> {
+                                        outputLargestGapUs = max(outputLargestGapUs, delta)
+                                        if (outputDeltas.size < 100_000) outputDeltas.add(delta)
+                                    }
+                                }
+                            }
+                            previousOutputUs = pts
+                            lastOutputUs = pts
                         }
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        codec.releaseOutputBuffer(outputIndex, false)
-                        if (eos) outputDone = true
+                        try {
+                            codec.releaseOutputBuffer(outputIndex, false)
+                        } finally {
+                            if (eos) outputDone = true
+                        }
                         didWork = true
                     }
-                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> didWork = true
+                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        outputFormatDescription = describeFormat(codec.outputFormat)
+                        didWork = true
+                    }
                 }
                 if (didWork) lastActivityAt = SystemClock.elapsedRealtime()
             }
-            if (samples == 0L || outputs == 0L) {
-                throw IllegalStateException("لم ينتج المفكك عينات أو مخازن إخراج ضمن النطاق المطلوب؛ تحقق من مدة الملف ونطاق الفحص.")
+
+            if (samplesFed == 0L || outputBuffers == 0L) {
+                throw IllegalStateException("لم ينتج المفكك عينات أو مخازن إخراج ضمن النطاق المطلوب؛ تحقق من النطاق وترميز المسار.")
             }
+            val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
+            val medianDeltaUs = median(outputDeltas)
+            val suspiciousGapUs = if (medianDeltaUs > 0L) max(500_000L, medianDeltaUs * 5L) else 1_000_000L
+            val suspiciousGaps = if (medianDeltaUs > 0L) outputDeltas.count { it > suspiciousGapUs } else 0
+            val kind = if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت"
+
             return buildString {
-                append(if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت")
-                append(" (").append(mime).append(")\nالمفكك: ").append(codecName)
-                append("\nالعينات المرسلة: ").append(samples)
-                append("\nمخازن الإخراج: ").append(outputs)
-                append("\nمخازن الإخراج غير الفارغة: ").append(nonEmptyOutputs)
-                append("\nحجم البيانات المفكوكة: ").append(decodedBytes / 1024L).append(" KiB")
-                append("\nآخر توقيت إدخال: ").append(time(lastInputUs))
-                append("\nآخر توقيت إخراج: ").append(time(lastOutputUs))
-                append("\nالنتيجة: اكتمل فك ترميز المسار دون استثناء؛ هذه ليست شهادة سلامة بصرية كاملة.")
+                append(kind).append(" (").append(mime).append(")\n")
+                append("المفكك: ").append(codecName).append("\n")
+                append("صيغة الإخراج التي أبلغ عنها المفكك: ").append(outputFormatDescription).append("\n")
+                append("عينات الإدخال ضمن النطاق: ").append(samplesFed).append("\n")
+                append("عينات ما قبل نقطة البداية (لتهيئة الإطارات المرجعية): ").append(prerollSamples).append("\n")
+                append("مخازن الإخراج الكلية: ").append(outputBuffers).append("\n")
+                append("مخازن الإخراج ذات PTS داخل النطاق: ").append(outputInRange).append("\n")
+                append("مخازن الإخراج غير الفارغة داخل النطاق: ").append(nonEmptyOutputs).append("\n")
+                append("حجم بيانات الإخراج الخام: ").append(decodedBytes / 1024L).append(" KiB\n")
+                append("أول توقيت إدخال ضمن النطاق: ").append(time(firstInputUs)).append("\n")
+                append("آخر توقيت إدخال ضمن النطاق: ").append(time(lastInputUs)).append("\n")
+                append("أول توقيت إخراج ضمن النطاق: ").append(time(firstOutputUs)).append("\n")
+                append("آخر توقيت إخراج ضمن النطاق: ").append(time(lastOutputUs)).append("\n")
+                append("مدى توقيتات الإخراج: ").append(if (minOutputUs == Long.MAX_VALUE) "غير متاح" else time(minOutputUs))
+                    .append(" إلى ").append(if (maxOutputUs == Long.MIN_VALUE) "غير متاح" else time(maxOutputUs)).append("\n")
+                append("مخرجات بتوقيت صفري (PTS=0): ").append(zeroPtsOutputs).append("\n")
+                append("أكبر فجوة بين عينات الإدخال: ").append(timeDelta(inputLargestGapUs)).append("\n")
+                append("أكبر فجوة بين توقيتات الإخراج: ").append(timeDelta(outputLargestGapUs)).append("\n")
+                append("وسيط الفاصل بين توقيتات الإخراج: ").append(timeDelta(medianDeltaUs)).append("\n")
+                append("فجوات إخراج أكبر من ").append(timeDelta(suspiciousGapUs)).append(": ").append(suspiciousGaps).append("\n")
+                append("توقيتات إدخال مكررة/متراجعة: ").append(inputDuplicates).append(" / ").append(inputRegressions).append("\n")
+                append("توقيتات إخراج مكررة/متراجعة: ").append(outputDuplicates).append(" / ").append(outputRegressions).append("\n")
+                append("زمن الفحص لهذا المسار: ").append(elapsedMs / 1000.0).append(" ثانية\n")
+                append("النتيجة: انتهى المفكك حتى نهاية النطاق دون استثناء. هذا لا يثبت سلامة كل إطار بصريًا.")
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -158,17 +287,36 @@ object DecodeDiagnostics {
             return buildString {
                 append(if (mime.startsWith("video/")) "مسار الفيديو" else "مسار الصوت")
                 append(" (").append(mime).append(")\nالمفكك: ").append(codecName)
-                append("\nالعينات المرسلة قبل الخطأ: ").append(samples)
-                append("\nمخازن الإخراج قبل الخطأ: ").append(outputs)
+                append("\nعينات الإدخال ضمن النطاق قبل الخطأ: ").append(samplesFed)
+                append("\nمخازن الإخراج قبل الخطأ: ").append(outputBuffers)
                 append("\nآخر توقيت إدخال: ").append(time(lastInputUs))
                 append("\nآخر توقيت إخراج: ").append(time(lastOutputUs))
-                append("\nالنتيجة: فشل/توقف فك الترميز: ").append(describeError(t))
+                append("\nالنتيجة: توقف/فشل الفحص: ").append(describeError(t))
             }
         } finally {
             try { codec?.stop() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
             try { extractor?.release() } catch (_: Throwable) {}
         }
+    }
+
+    private fun describeFormat(format: MediaFormat): String {
+        val parts = mutableListOf<String>()
+        fun addInt(key: String, label: String) {
+            try { if (format.containsKey(key)) parts += "$label=${format.getInteger(key)}" } catch (_: Throwable) {}
+        }
+        addInt(MediaFormat.KEY_WIDTH, "width")
+        addInt(MediaFormat.KEY_HEIGHT, "height")
+        addInt(MediaFormat.KEY_SAMPLE_RATE, "sample-rate")
+        addInt(MediaFormat.KEY_CHANNEL_COUNT, "channels")
+        addInt(MediaFormat.KEY_COLOR_FORMAT, "color-format")
+        return if (parts.isEmpty()) format.toString() else parts.joinToString(", ")
+    }
+
+    private fun median(values: List<Long>): Long {
+        if (values.isEmpty()) return 0L
+        val sorted = values.sorted()
+        return sorted[sorted.size / 2]
     }
 
     private fun checkCancelled(cancelled: AtomicBoolean) {
@@ -186,6 +334,11 @@ object DecodeDiagnostics {
                 "\ntransient=" + t.isTransient
         }
         return t.javaClass.simpleName + ": " + (t.message ?: "خطأ غير معروف")
+    }
+
+    private fun timeDelta(us: Long): String {
+        if (us <= 0L) return "00:00.000"
+        return String.format(Locale.US, "%.3f ms", us / 1000.0)
     }
 
     private fun time(us: Long): String {
