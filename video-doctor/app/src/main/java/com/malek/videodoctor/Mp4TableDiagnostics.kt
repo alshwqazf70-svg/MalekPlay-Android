@@ -32,6 +32,8 @@ object Mp4TableDiagnostics {
         val cttsVersion: Int,
         val syncSamples: LongArray?,
         val hasStsz: Boolean,
+        val hasStz2: Boolean,
+        val sampleDescriptionCount: Long,
         val hasStsc: Boolean,
         val hasChunkOffsets: Boolean,
         val hasStts: Boolean
@@ -70,7 +72,7 @@ object Mp4TableDiagnostics {
                         out.append("المسار $trackIndex (${tables.handler}, track_ID=${tables.trackId})\n")
                         out.append("timescale: ").append(tables.timescale).append("\n")
                         val sizes = tables.sampleSizes
-                        out.append("stsz: samples=").append(sizes.size)
+                        out.append(if (tables.hasStz2 && !tables.hasStsz) "stz2: samples=" else "stsz: samples=").append(sizes.size)
                             .append(" | zero=").append(sizes.count { it == 0L })
                             .append(" | nonzero=").append(sizes.count { it > 0L })
                             .append(" | total_bytes=").append(sizes.fold(0L) { a, b -> safeAdd(a, b) }).append("\n")
@@ -81,8 +83,10 @@ object Mp4TableDiagnostics {
                             .append(" (version ").append(tables.cttsVersion).append(")")
                             .append(" | stss: ").append(if (tables.syncSamples == null) "غير موجود (كل العينات قد تُعد sync وفق الصيغة)" else tables.syncSamples.size.toString()).append("\n")
                         val issues = mutableListOf<String>()
-                        if (!tables.hasStsz) issues += "stsz مفقود"
+                        if (!tables.hasStsz && !tables.hasStz2) issues += "جدول أحجام العينات stsz/stz2 مفقود"
+                        if (tables.hasStsz && tables.hasStz2) issues += "وجود stsz وstz2 معًا؛ يجب مراجعة الجدول"
                         if (!tables.hasStsc) issues += "stsc مفقود"
+                        issues += validateStscEntries(tables.stsc.map { Triple(it.firstChunk, it.samplesPerChunk, it.descriptionIndex) }, tables.chunkOffsets.size.toLong(), tables.sampleDescriptionCount)
                         if (!tables.hasChunkOffsets) issues += "stco/co64 مفقود"
                         if (!tables.hasStts) issues += "stts مفقود"
                         if (tables.stsc.isEmpty()) issues += "stsc بلا entries"
@@ -247,12 +251,19 @@ object Mp4TableDiagnostics {
         val stbl = children(ch, minf, cancelled).firstOrNull { it.type == "stbl" } ?: return null
         val tableBoxes = children(ch, stbl, cancelled)
         val stszBox = tableBoxes.firstOrNull { it.type == "stsz" }
+        val stz2Box = tableBoxes.firstOrNull { it.type == "stz2" }
+        val stsdBox = tableBoxes.firstOrNull { it.type == "stsd" }
         val stscBox = tableBoxes.firstOrNull { it.type == "stsc" }
         val stcoBox = tableBoxes.firstOrNull { it.type == "stco" || it.type == "co64" }
         val sttsBox = tableBoxes.firstOrNull { it.type == "stts" }
         val cttsBox = tableBoxes.firstOrNull { it.type == "ctts" }
         val stssBox = tableBoxes.firstOrNull { it.type == "stss" }
-        val sizes = stszBox?.let { parseStsz(ch, it) } ?: LongArray(0)
+        val sizes = when {
+            stszBox != null -> parseStsz(ch, stszBox)
+            stz2Box != null -> parseStz2(ch, stz2Box)
+            else -> LongArray(0)
+        }
+        val descriptionCount = stsdBox?.let { parseStsdCount(ch, it) } ?: 0L
         val stsc = stscBox?.let { parseStsc(ch, it) } ?: emptyList()
         val offsets = stcoBox?.let { parseOffsets(ch, it) } ?: LongArray(0)
         val stts = sttsBox?.let { parseRuns(ch, it, false).first } ?: emptyList()
@@ -261,7 +272,8 @@ object Mp4TableDiagnostics {
         val cttsVersion = cttsParsed?.second ?: 0
         val sync = stssBox?.let { parseSync(ch, it) }
         return TrackTables(handler, trackId, timescale, sizes, stsc, offsets, stts, ctts,
-            cttsVersion, sync, stszBox != null, stscBox != null, stcoBox != null, sttsBox != null)
+            cttsVersion, sync, stszBox != null, stz2Box != null, descriptionCount,
+            stscBox != null, stcoBox != null, sttsBox != null)
     }
 
     private fun parseStsz(ch: FileChannel, b: Box): LongArray {
