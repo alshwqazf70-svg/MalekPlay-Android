@@ -260,26 +260,8 @@ object VideoRescue {
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit
     ): String {
-        val encoderInventory = Collections.synchronizedList(mutableListOf<String>())
-        val listed = runSession(
-            context,
-            arrayOf("-hide_banner", "-encoders"),
-            cancelled,
-            onProgress,
-            "قراءة قائمة مشفّرات FFmpeg للتشخيص",
-            onLog = { line ->
-                if (line.contains("264", ignoreCase = true) ||
-                    line.contains("openh264", ignoreCase = true) ||
-                    line.contains("mediacodec", ignoreCase = true)) {
-                    synchronized(encoderInventory) {
-                        if (encoderInventory.size < 40) encoderInventory.add(line.take(500))
-                    }
-                }
-            }
-        ) { session -> ReturnCode.isSuccess(session.returnCode) }
-
-        // Do not filter candidates using parsed console text. The real encode test below
-        // is authoritative and also handles devices/builds whose encoder listing differs.
+        // Avoid a separate encoder-inventory FFmpeg session: the real short encode below
+        // is authoritative and works even when FFmpegKit formats its encoder list differently.
         val candidates = listOf("h264_mediacodec", "libopenh264")
         val probe = File(context.cacheDir, "malek_h264_encoder_probe.mp4")
         val failures = Collections.synchronizedList(mutableListOf<String>())
@@ -292,7 +274,7 @@ object VideoRescue {
                     "-hide_banner", "-nostdin", "-y", "-v", "warning",
                     "-f", "lavfi", "-i",
                     "testsrc2=size=${sourceInfo.width}x${sourceInfo.height}:rate=${sourceInfo.frameRate}",
-                    "-t", "2", "-an",
+                    "-t", "1", "-an",
                     "-c:v", candidate, "-b:v", targetVideoBitrate.toString(),
                     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                     probe.absolutePath
@@ -318,17 +300,13 @@ object VideoRescue {
 
                 try {
                     val info = inspectMp4(probe.absolutePath)
-                    if (!info.hasVideo || info.durationUs < 500_000L) {
+                    if (!info.hasVideo || info.durationUs < 400_000L) {
                         throw IllegalStateException("ملف الاختبار لا يحتوي فيديو بمدة صحيحة.")
                     }
-                    validateFullDecode(
-                        context, probe, cancelled, onProgress,
-                        requireAudio = false,
-                        expectedVideoDurationUs = info.videoDurationUs,
-                        expectedAudioDurationUs = info.audioDurationUs,
-                        frameRate = sourceInfo.frameRate
-                    )
-                    onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4 وفك الترميز الكامل. سيُستخدم الآن.")
+                    // The probe is intentionally short. Confirm that MediaExtractor can
+                    // reopen its MP4 structure here; the actual rescue output still receives
+                    // the mandatory full software decode before it is ever copied to SAF.
+                    onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4. سيُستخدم الآن.")
                     return candidate
                 } catch (t: Throwable) {
                     if (t is java.util.concurrent.CancellationException) throw t
@@ -338,15 +316,10 @@ object VideoRescue {
                 }
             }
 
-            val inventory = synchronized(encoderInventory) {
-                encoderInventory.joinToString("\n").ifBlank {
-                    if (listed) "لم يظهر في سجل FFmpeg أي اسم H.264." else "تعذرت قراءة قائمة المشفّرات."
-                }
-            }
             val details = synchronized(failures) { failures.takeLast(24).joinToString("\n") }
             throw IllegalStateException(
                 "لم ينجح أي مشفّر H.264 في اختبار الترميز الفعلي على هذا الهاتف. لم تبدأ معالجة الفيديو الأصلي.\n" +
-                    "الأسطر المتعلقة بـ H.264 من قائمة FFmpeg:\n$inventory\n" +
+                    "المشفّرات التي جرى اختبارها: h264_mediacodec و libopenh264.\n" +
                     "تفاصيل الاختبارات:\n$details"
             )
         } finally {
