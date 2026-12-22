@@ -128,7 +128,7 @@ class MainActivity : Activity() {
             }
         }
         val rangeLabel = TextView(this).apply {
-            text = "نطاق الفحص بالدقائق (يمكن إدخال كسور مثل 42.5):"
+            text = "نطاق الفحص والإنقاذ بالدقائق (يمكن إدخال كسور مثل 42.5):"
             textSize = 14f
             setTextColor(0xFFE5E5E5.toInt())
             setPadding(0, 8, 0, 4)
@@ -886,6 +886,15 @@ class MainActivity : Activity() {
      */
     private fun repairWithFfmpeg(source: Uri, target: Uri) {
         if (busy) return
+        val startMinutes = readMinuteValue(startMinuteInput)
+        val endMinutes = readMinuteValue(endMinuteInput)
+        if (startMinutes == null || endMinutes == null || !startMinutes.isFinite() ||
+            !endMinutes.isFinite() || startMinutes < 0.0 || endMinutes <= startMinutes || endMinutes > 1440.0) {
+            android.widget.Toast.makeText(this, "أدخل نطاقًا صحيحًا بالدقائق قبل بدء الإنقاذ.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val startUs = (startMinutes * 60_000_000.0).toLong()
+        val endUs = (endMinutes * 60_000_000.0).toLong()
         busy = true
         val cancellation = AtomicBoolean(false)
         scanCancellation = cancellation
@@ -897,7 +906,7 @@ class MainActivity : Activity() {
         report.text = "بدء محاولة إنقاذ الفيديو...\nسيبقى الملف الأصلي للقراءة فقط. قد تستغرق إعادة الترميز وقتًا طويلًا وترفع حرارة الهاتف."
         worker.execute {
             val result = try {
-                VideoRescue.repair(this, source, target, cancellation) { progress ->
+                VideoRescue.repair(this, source, target, startUs, endUs, cancellation) { progress ->
                     runOnUiThread { if (!cancellation.get()) report.text = progress }
                 }
             } catch (_: CancellationException) {
