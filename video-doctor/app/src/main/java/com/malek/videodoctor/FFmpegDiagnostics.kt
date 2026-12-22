@@ -52,7 +52,7 @@ object FFmpegDiagnostics {
             val inputPath = "/proc/self/fd/${pfd.fd}"
             val start = String.format(Locale.US, "%.6f", startUs / 1_000_000.0)
             val duration = String.format(Locale.US, "%.6f", (endUs - startUs) / 1_000_000.0)
-            data class StreamResult(val name: String, val code: String, val frames: Long, val firstFrame: String, val errors: List<String>, val tail: List<String>, val timedOut: Boolean)
+            data class StreamResult(val name: String, val code: String, val frames: Long, val firstFrame: String, val errorContext: String, val errors: List<String>, val tail: List<String>, val timedOut: Boolean)
             fun runStream(name: String, map: String, filter: String, disableOther: String): StreamResult {
                 if (cancelled.get()) throw java.util.concurrent.CancellationException()
                 val args = arrayOf(
@@ -66,6 +66,8 @@ object FFmpegDiagnostics {
                 val tail = java.util.Collections.synchronizedList(mutableListOf<String>())
                 val frames = AtomicLong(0L)
                 val firstFrame = AtomicReference("غير متاح")
+                val lastFrame = AtomicReference("لم تُرصد إطارات قبل الخطأ")
+                val firstErrorContext = AtomicReference("لم تُلتقط رسالة خطأ")
                 val done = CountDownLatch(1)
                 val completed = AtomicReference<FFmpegSession?>(null)
                 val started = SystemClock.elapsedRealtime()
@@ -76,9 +78,14 @@ object FFmpegDiagnostics {
                         val match = if (map.startsWith("0:v")) videoFramePattern.find(line) else audioFramePattern.find(line)
                         if (match != null) {
                             frames.incrementAndGet()
-                            if (firstFrame.get() == "غير متاح") firstFrame.set("n=${match.groupValues[1]}, pts_time=${match.groupValues[2]}")
+                            val frameLabel = "n=${match.groupValues[1]}, pts_time=${match.groupValues[2]}"
+                            if (firstFrame.get() == "غير متاح") firstFrame.set(frameLabel)
+                            lastFrame.set(frameLabel)
                         }
-                        if (diagnosticPattern.containsMatchIn(line)) synchronized(errors) { if (errors.size < 80) errors.add(line) }
+                        if (diagnosticPattern.containsMatchIn(line)) {
+                            if (firstErrorContext.get() == "لم تُلتقط رسالة خطأ") firstErrorContext.set("${lastFrame.get()} | $line")
+                            synchronized(errors) { if (errors.size < 80) errors.add(line) }
+                        }
                         synchronized(tail) { if (tail.size >= 20) tail.removeAt(0); tail.add(line) }
                     }
                 }, { stats -> onProgress("تشخيص مستقل للمسار $name...\nتقدم FFmpeg: ${stats.time} ms | الإطارات/العينات المرصودة: ${frames.get()}\nالملف الأصلي للقراءة فقط.") })
@@ -96,18 +103,19 @@ object FFmpegDiagnostics {
                     if (cancelled.get()) throw java.util.concurrent.CancellationException()
                 } finally { activeSessionId.compareAndSet(session.sessionId, -1L) }
                 val finished = completed.get() ?: throw IllegalStateException("انتهت جلسة $name دون نتيجة.")
-                return StreamResult(name, finished.returnCode.toString(), frames.get(), firstFrame.get(), synchronized(errors) { errors.toList() }, synchronized(tail) { tail.toList() }, timedOut)
+                return StreamResult(name, finished.returnCode.toString(), frames.get(), firstFrame.get(), firstErrorContext.get(), synchronized(errors) { errors.toList() }, synchronized(tail) { tail.toList() }, timedOut)
             }
             // Video first, then audio: separate decoders make the failing stream unambiguous.
             val video = runStream("الفيديو H.264", "0:v:0", "showinfo", "-an")
             val audio = try { runStream("الصوت AAC", "0:a:0", "ashowinfo", "-vn") } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) throw t
-                StreamResult("الصوت AAC", "ERROR", 0L, "غير متاح", listOf(t.message ?: t.javaClass.simpleName), emptyList(), false)
+                StreamResult("الصوت AAC", "ERROR", 0L, "غير متاح", t.message ?: t.javaClass.simpleName, listOf(t.message ?: t.javaClass.simpleName), emptyList(), false)
             }
             fun render(r: StreamResult): String = buildString {
                 appendLine("المسار: ${r.name}")
                 appendLine("رمز الخروج: ${r.code} | الإطارات/العينات التي ظهرت في مرشح المعلومات: ${r.frames}")
                 appendLine("أول إطار/عينة مرصودة: ${r.firstFrame}")
+                appendLine("أقرب إطار/عينة قبل أول رسالة خطأ: ${r.errorContext}")
                 appendLine("النتيجة: " + when { r.timedOut -> "تجاوز حد 8 دقائق؛ التقرير جزئي."; r.code == "0" && r.errors.isEmpty() -> "لم يظهر خطأ قاتل في هذا المسار ضمن النطاق."; else -> "فشل/تحذير في هذا المسار؛ راجع أول الرسائل أدناه." })
                 appendLine("أول رسائل الخطأ/التحذير الملتقطة (حتى 80):")
                 if (r.errors.isEmpty()) appendLine("- لا توجد رسالة مطابقة.") else r.errors.take(20).forEach { appendLine("- $it") }
