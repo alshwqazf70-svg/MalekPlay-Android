@@ -236,6 +236,33 @@ object VideoRescue {
         }
     }
 
+    private fun verifyFirstVideoSample(file: File) {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            var videoTrack = -1
+            for (index in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrack = index
+                    break
+                }
+            }
+            if (videoTrack < 0) throw IllegalStateException("لم يعثر MediaExtractor على مسار الفيديو التجريبي.")
+            extractor.selectTrack(videoTrack)
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val sampleSize = extractor.sampleSize
+            if (sampleSize <= 0L || sampleSize > 16L * 1024L * 1024L) {
+                throw IllegalStateException("حجم عينة الفيديو التجريبية غير صالح: $sampleSize bytes.")
+            }
+            val buffer = java.nio.ByteBuffer.allocateDirect(sampleSize.toInt())
+            val read = extractor.readSampleData(buffer, 0)
+            if (read <= 0) throw IllegalStateException("تعذر قراءة عينة الفيديو التجريبية من MP4.")
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun ensureSeekable(pfd: ParcelFileDescriptor) {
         try {
             Os.lseek(pfd.fileDescriptor, 0L, OsConstants.SEEK_CUR)
@@ -303,10 +330,11 @@ object VideoRescue {
                     if (!info.hasVideo || info.durationUs < 400_000L) {
                         throw IllegalStateException("ملف الاختبار لا يحتوي فيديو بمدة صحيحة.")
                     }
+                    verifyFirstVideoSample(probe)
                     // The probe is intentionally short. Confirm that MediaExtractor can
-                    // reopen its MP4 structure here; the actual rescue output still receives
-                    // the mandatory full software decode before it is ever copied to SAF.
-                    onProgress("اجتاز $candidate اختبار الترميز وقراءة MP4. سيُستخدم الآن.")
+                    // reopen and read a real encoded sample; the actual rescue output still
+                    // receives the mandatory full software decode before it is copied to SAF.
+                    onProgress("اجتاز $candidate اختبار الترميز وقراءة عينة MP4 فعلية. سيُستخدم الآن.")
                     return candidate
                 } catch (t: Throwable) {
                     if (t is java.util.concurrent.CancellationException) throw t
