@@ -106,7 +106,7 @@ class MainActivity : Activity() {
             setOnClickListener { runExtractorTableCrossCheck() }
         }
         ffmpegButton = Button(this).apply {
-            text = "اختبار FFmpeg المستقل (فك H.264 + AAC)"
+            text = "تحديد موضع أخطاء فك الترميز (فيديو / صوت)"
             isEnabled = false
             setOnClickListener { runFfmpegScan() }
         }
@@ -350,10 +350,10 @@ class MainActivity : Activity() {
         saveButton.isEnabled = false
         cancelButton.isEnabled = true
         cancelButton.text = "إلغاء فحص FFmpeg"
-        report.text = "جارٍ تشغيل FFmpeg بمحلل MP4 ومفكك H.264/AAC مستقلين عن MediaExtractor...\\nالملف الأصلي للقراءة فقط. قد يستغرق فك 19 دقيقة عدة دقائق."
+        report.text = "جارٍ فحص H.264 وAAC كلٌّ على حدة لتحديد المسار الذي يفشل أولًا...\nالملف الأصلي للقراءة فقط. لا يتم إنشاء ملف ناتج."
         worker.execute {
             val result = try {
-                FFmpegDiagnostics.scan(
+                FFmpegDiagnostics.scanIsolated(
                     this, uri,
                     (startMinutes * 60_000_000.0).toLong(),
                     (endMinutes * 60_000_000.0).toLong(),
