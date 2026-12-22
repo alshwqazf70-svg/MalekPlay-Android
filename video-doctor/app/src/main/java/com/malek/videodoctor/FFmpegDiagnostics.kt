@@ -35,6 +35,99 @@ object FFmpegDiagnostics {
         if (id >= 0L) FFmpegKit.cancel(id)
     }
 
+    /**
+     * Decode video and audio independently with fail-fast handling. This isolates the
+     * first failing stream and keeps bounded logs; the source descriptor is read-only.
+     */
+    fun scanIsolated(
+        context: Context, uri: Uri, startUs: Long, endUs: Long,
+        cancelled: AtomicBoolean, onProgress: (String) -> Unit
+    ): String {
+        require(startUs >= 0L && endUs > startUs) { "Invalid diagnostic range." }
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalStateException("تعذر فتح الملف للقراءة.")
+        try {
+            try { Os.lseek(pfd.fileDescriptor, 0L, OsConstants.SEEK_CUR) }
+            catch (t: Throwable) { throw IllegalStateException("مصدر الملف لا يدعم البحث العشوائي؛ أوقفنا التشخيص دون نسخ الملف.", t) }
+            val inputPath = "/proc/self/fd/${pfd.fd}"
+            val start = String.format(Locale.US, "%.6f", startUs / 1_000_000.0)
+            val duration = String.format(Locale.US, "%.6f", (endUs - startUs) / 1_000_000.0)
+            data class StreamResult(val name: String, val code: String, val frames: Long, val firstFrame: String, val errors: List<String>, val tail: List<String>, val timedOut: Boolean)
+            fun runStream(name: String, map: String, filter: String, disableOther: String): StreamResult {
+                if (cancelled.get()) throw java.util.concurrent.CancellationException()
+                val args = arrayOf(
+                    "-hide_banner", "-nostdin", "-loglevel", "info", "-xerror",
+                    "-threads", "2", "-ss", start, "-i", inputPath, "-t", duration,
+                    "-map", map, disableOther, "-sn", "-dn",
+                    if (filter.isNotEmpty()) if (map.startsWith("0:v")) "-vf" else "-af" else "-map",
+                    filter.ifEmpty { "0:$map" }, "-f", "null", "-"
+                )
+                val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+                val tail = java.util.Collections.synchronizedList(mutableListOf<String>())
+                val frames = AtomicLong(0L)
+                val firstFrame = AtomicReference("غير متاح")
+                val done = CountDownLatch(1)
+                val completed = AtomicReference<FFmpegSession?>(null)
+                val started = SystemClock.elapsedRealtime()
+                val session = FFmpegKit.executeWithArgumentsAsync(args, { finished -> completed.set(finished); done.countDown() }, { log ->
+                    for (raw in log.message.orEmpty().lineSequence()) {
+                        val line = raw.trim()
+                        if (line.isEmpty()) continue
+                        val match = if (map.startsWith("0:v")) videoFramePattern.find(line) else audioFramePattern.find(line)
+                        if (match != null) {
+                            frames.incrementAndGet()
+                            if (firstFrame.get() == "غير متاح") firstFrame.set("n=${match.groupValues[1]}, pts_time=${match.groupValues[2]}")
+                        }
+                        if (diagnosticPattern.containsMatchIn(line)) synchronized(errors) { if (errors.size < 80) errors.add(line) }
+                        synchronized(tail) { if (tail.size >= 20) tail.removeAt(0); tail.add(line) }
+                    }
+                }, { stats -> onProgress("تشخيص مستقل للمسار $name...\nتقدم FFmpeg: ${stats.time} ms | الإطارات/العينات المرصودة: ${frames.get()}\nالملف الأصلي للقراءة فقط.") })
+                activeSessionId.set(session.sessionId)
+                var timedOut = false
+                try {
+                    while (!done.await(250, TimeUnit.MILLISECONDS)) {
+                        if (cancelled.get() || Thread.currentThread().isInterrupted || SystemClock.elapsedRealtime() - started > 8L * 60L * 1000L) {
+                            timedOut = !cancelled.get()
+                            FFmpegKit.cancel(session.sessionId)
+                            break
+                        }
+                    }
+                    while (!done.await(250, TimeUnit.MILLISECONDS)) { if (cancelled.get()) throw java.util.concurrent.CancellationException() }
+                    if (cancelled.get()) throw java.util.concurrent.CancellationException()
+                } finally { activeSessionId.compareAndSet(session.sessionId, -1L) }
+                val finished = completed.get() ?: throw IllegalStateException("انتهت جلسة $name دون نتيجة.")
+                return StreamResult(name, finished.returnCode.toString(), frames.get(), firstFrame.get(), synchronized(errors) { errors.toList() }, synchronized(tail) { tail.toList() }, timedOut)
+            }
+            // Video first, then audio: separate decoders make the failing stream unambiguous.
+            val video = runStream("الفيديو H.264", "0:v:0", "showinfo", "-an")
+            val audio = try { runStream("الصوت AAC", "0:a:0", "ashowinfo", "-vn") } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) throw t
+                StreamResult("الصوت AAC", "ERROR", 0L, "غير متاح", listOf(t.message ?: t.javaClass.simpleName), emptyList(), false)
+            }
+            fun render(r: StreamResult): String = buildString {
+                appendLine("المسار: ${r.name}")
+                appendLine("رمز الخروج: ${r.code} | الإطارات/العينات التي ظهرت في مرشح المعلومات: ${r.frames}")
+                appendLine("أول إطار/عينة مرصودة: ${r.firstFrame}")
+                appendLine("النتيجة: " + when { r.timedOut -> "تجاوز حد 8 دقائق؛ التقرير جزئي."; r.code == "0" && r.errors.isEmpty() -> "لم يظهر خطأ قاتل في هذا المسار ضمن النطاق."; else -> "فشل/تحذير في هذا المسار؛ راجع أول الرسائل أدناه." })
+                appendLine("أول رسائل الخطأ/التحذير الملتقطة (حتى 80):")
+                if (r.errors.isEmpty()) appendLine("- لا توجد رسالة مطابقة.") else r.errors.take(20).forEach { appendLine("- $it") }
+                if (r.tail.isNotEmpty()) { appendLine("آخر رسائل المسار:"); r.tail.takeLast(8).forEach { appendLine("- $it") } }
+            }
+            return buildString {
+                appendLine("تشخيص موضع أخطاء فك الترميز — اختبار مستقل لكل مسار")
+                appendLine("النطاق: $start ثانية إلى ${(endUs / 1_000_000.0)} ثانية (مدة $duration ثانية)")
+                appendLine("\n========== الفيديو ==========")
+                append(render(video))
+                appendLine("\n========== الصوت ==========")
+                append(render(audio))
+                appendLine("\nالخلاصة:")
+                appendLine("- فصلنا فك الفيديو عن فك الصوت؛ لذلك لا تختلط أخطاء AAC بأخطاء H.264.")
+                appendLine("- PTS الظاهر في showinfo/ashowinfo هو توقيت إطار/عينة بعد seek، وليس رقم عينة MP4 المطلق.")
+                appendLine("- إزاحة البايت الدقيقة لا تُذكر هنا؛ FFmpeg لا يوفرها في هذه الرسائل بشكل موثوق.")
+                appendLine("- هذا تشخيص قراءة فقط، ولم يُنشئ ملفًا ولم يلمس الأصل.")
+            }
+        } finally { try { pfd.close() } catch (_: Throwable) {} }
+    }
     fun scan(
         context: Context,
         uri: Uri,
