@@ -28,7 +28,7 @@ object FFmpegDiagnostics {
     private val videoFramePattern = Regex("""Parsed_showinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
     private val audioFramePattern = Regex("""Parsed_ashowinfo[^\n]*?n:\s*(\d+)[^\n]*?pts_time:\s*([+-]?\d+(?:\.\d+)?)""")
     // FFmpeg stream-mapping line used by the legacy combined scan to detect audio presence.
-    private val audioStreamPattern = Regex("""(?i)\\bStream #\\d+:\\d+.*\\bAudio:""")
+    private val audioStreamPattern = Regex("""(?i)\bStream #\d+:\d+.*\bAudio:""")
     private val diagnosticPattern = Regex(
         """(?i)(\berrors?\b|\bwarning\b|failed|failure|invalid|corrupt|conceal|non[- ]?monoton|missing|unable|could not|not found|overflow|underflow|unexpected|end of file|eof|i/o error|input/output error|permission denied|unsupported|no such file|overread|non-existing pps|invalid nal|conversion failed|exiting)"""
     )
