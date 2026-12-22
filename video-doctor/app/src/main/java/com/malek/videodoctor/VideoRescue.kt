@@ -42,6 +42,8 @@ object VideoRescue {
         context: Context,
         source: Uri,
         destination: Uri,
+        startUs: Long,
+        endUs: Long,
         cancelled: AtomicBoolean,
         onProgress: (String) -> Unit
     ): String {
@@ -56,9 +58,14 @@ object VideoRescue {
             ensureSeekable(sourcePfd!!)
             val inputPath = "/proc/self/fd/${sourcePfd!!.fd}"
             val sourceInfo = inspectMp4(inputPath)
+            require(startUs >= 0L && endUs > startUs) { "نطاق الإنقاذ غير صالح؛ يجب أن تكون النهاية بعد البداية." }
+            if (sourceInfo.durationUs <= 0L || endUs > sourceInfo.durationUs + 1_000_000L) {
+                throw IllegalArgumentException("نطاق الإنقاذ يتجاوز مدة الفيديو الأصلية (" + formatDuration(sourceInfo.durationUs) + ").")
+            }
+            val rescueDurationUs = endUs - startUs
             if (!sourceInfo.hasVideo) throw IllegalStateException("لم يتم العثور على مسار فيديو صالح في الملف الأصلي.")
 
-            onProgress("تم فتح المصدر للقراءة فقط. المدة: ${formatDuration(sourceInfo.durationUs)}. جارٍ فحص مشفّرات H.264 المتاحة...")
+            onProgress("تم فتح المصدر للقراءة فقط. نطاق الإنقاذ: ${formatDuration(startUs)} إلى ${formatDuration(endUs)} (المدة ${formatDuration(rescueDurationUs)}). جارٍ فحص مشفّرات H.264 المتاحة...")
             if (sourceInfo.width < 16 || sourceInfo.height < 16) {
                 throw IllegalStateException("تعذر قراءة أبعاد الفيديو الأصلية؛ لن نختبر مشفّرًا بإعدادات مختلفة عن الفيديو.")
             }
@@ -69,13 +76,13 @@ object VideoRescue {
                 context, sourceInfo, targetVideoBitrate, cancelled, onProgress
             )
             onProgress("المشفّر المتاح: $videoEncoder | معدل الفيديو المستهدف: ${targetVideoBitrate / 1000} kbps. بدء الإنقاذ...")
-            var result = executePass(context, inputPath, temp, true, videoEncoder, targetVideoBitrate, cancelled, errors, onProgress, 1)
+            var result = executePass(context, inputPath, temp, true, videoEncoder, targetVideoBitrate, startUs, rescueDurationUs, cancelled, errors, onProgress, 1)
             var passUsed = 1
             if (!result) {
                 checkCancelled(cancelled)
                 temp.delete()
                 onProgress("تعذر نقل الصوت الأصلي؛ ستبدأ محاولة بديلة بإعادة ترميز الصوت أيضًا...")
-                result = executePass(context, inputPath, temp, false, videoEncoder, targetVideoBitrate, cancelled, errors, onProgress, 2)
+                result = executePass(context, inputPath, temp, false, videoEncoder, targetVideoBitrate, startUs, rescueDurationUs, cancelled, errors, onProgress, 2)
                 passUsed = 2
             }
             checkCancelled(cancelled)
@@ -95,10 +102,11 @@ object VideoRescue {
                 throw IllegalStateException("فشل التحقق: اختفى مسار الصوت من النسخة الناتجة.")
             }
             if (sourceInfo.durationUs > 0L && outputInfo.durationUs > 0L) {
-                val allowedShortfallUs = maxOf(5_000_000L, sourceInfo.durationUs / 1000L)
-                if (outputInfo.durationUs + allowedShortfallUs < sourceInfo.durationUs) {
+                val allowedShortfallUs = maxOf(3_000_000L, rescueDurationUs / 100L)
+                if (outputInfo.durationUs + allowedShortfallUs < rescueDurationUs ||
+                    outputInfo.durationUs > rescueDurationUs + 3_000_000L) {
                     throw IllegalStateException(
-                        "فشل التحقق من المدة: المصدر ${formatDuration(sourceInfo.durationUs)}، والناتج ${formatDuration(outputInfo.durationUs)}. قد تكون نهاية الفيديو مفقودة."
+                        "فشل التحقق من مدة المقطع: المطلوب ${formatDuration(rescueDurationUs)}، والناتج ${formatDuration(outputInfo.durationUs)}. لن نعتمد مقطعًا ناقصًا أو أطول من النطاق المحدد."
                     )
                 }
             } else {
@@ -152,7 +160,8 @@ object VideoRescue {
                     passUsed == 1 -> "الصوت: نُقلت عينات المسار الصوتي الأول دون إعادة ضغط."
                     else -> "الصوت: أُعيد ترميز المسار الصوتي الأول إلى AAC."
                 })
-                appendLine("المدة: المصدر ${formatDuration(sourceInfo.durationUs)} | الناتج ${formatDuration(outputInfo.durationUs)}")
+                appendLine("نطاق الإنقاذ: ${formatDuration(startUs)} إلى ${formatDuration(endUs)}")
+                appendLine("المدة: المقطع المطلوب ${formatDuration(rescueDurationUs)} | الناتج ${formatDuration(outputInfo.durationUs)}")
                 appendLine("فحص فك الترميز الكامل: ناجح.")
                 appendLine("الحجم: ${copied} bytes")
                 appendLine("المصدر الأصلي بقي للقراءة فقط ولم يتم تعديله.")
@@ -352,6 +361,8 @@ object VideoRescue {
         copyAudio: Boolean,
         videoEncoder: String,
         videoBitrate: Long,
+        startUs: Long,
+        durationUs: Long,
         cancelled: AtomicBoolean,
         errors: MutableList<String>,
         onProgress: (String) -> Unit,
@@ -363,7 +374,9 @@ object VideoRescue {
             "-threads", "2",
             "-fflags", "+discardcorrupt+genpts",
             "-err_detect", "ignore_err",
+            "-ss", String.format(java.util.Locale.US, "%.6f", startUs / 1_000_000.0),
             "-i", inputPath,
+            "-t", String.format(java.util.Locale.US, "%.6f", durationUs / 1_000_000.0),
             "-map", "0:v:0",
             "-map", "0:a:0?",
             "-sn", "-dn",
