@@ -30,10 +30,13 @@ status=0
 mkdir -p emulator-diagnostics/video-enhancement-evidence
 if adb exec-out run-as com.malekplay.test cat files/balanced-low-resolution.png \
   > emulator-diagnostics/video-enhancement-evidence/balanced-low-resolution.png; then
-  if [ -s emulator-diagnostics/video-enhancement-evidence/balanced-low-resolution.png ]; then
-    echo "Production GLES before/after comparison PNG collected."
+  comparison_png="emulator-diagnostics/video-enhancement-evidence/balanced-low-resolution.png"
+  png_signature="$(od -An -tx1 -N8 "$comparison_png" | tr -d ' \n')"
+  if [ "$png_signature" = "89504e470d0a1a0a" ]; then
+    echo "Production GLES before/after comparison PNG collected and signature verified."
   else
-    echo "::warning::Comparison PNG was empty after extraction."
+    rm -f "$comparison_png"
+    echo "::warning::Comparison output was not a valid PNG (signature: ${png_signature:-missing})."
   fi
 else
   rm -f emulator-diagnostics/video-enhancement-evidence/balanced-low-resolution.png
