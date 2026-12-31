@@ -497,9 +497,10 @@ class PrivateVaultArchiveBrowserAndSafetyTest {
         cShort(nameLen)
         cShort(0)
         cShort(commentLen)
-        cShort(0); cShort(0); cShort(0)
-        cInt(0L)
-        cInt(0L)
+        cShort(0) // disk number start
+        cShort(0) // internal attributes
+        cInt(0L) // external attributes
+        cInt(0L) // relative offset of local header
         System.arraycopy(nameBytes, 0, central, p, nameLen); p += nameLen
         System.arraycopy(commentBytes, 0, central, p, commentLen)
 
