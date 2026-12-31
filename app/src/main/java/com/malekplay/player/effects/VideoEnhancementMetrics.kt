@@ -58,7 +58,14 @@ object VideoEnhancementMetrics {
         val duration = submissionDurationNanos.coerceAtLeast(0L)
         lastDrawSubmissionDurationNanos = duration
         totalDrawSubmissionDurationNanos.addAndGet(duration)
-        maxDrawSubmissionDurationNanos.accumulateAndGet(duration) { current, next -> maxOf(current, next) }
+        // Use the long-standing CAS API: AtomicLong.accumulateAndGet is not
+        // available on every Android release supported by this app (minSdk 23).
+        var observedMaximum = maxDrawSubmissionDurationNanos.get()
+        while (duration > observedMaximum &&
+            !maxDrawSubmissionDurationNanos.compareAndSet(observedMaximum, duration)
+        ) {
+            observedMaximum = maxDrawSubmissionDurationNanos.get()
+        }
         lastPipelineStage = "draw_frame_succeeded"
     }
 
