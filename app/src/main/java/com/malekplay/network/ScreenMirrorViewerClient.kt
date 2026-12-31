@@ -140,15 +140,20 @@ class ScreenMirrorViewerClient internal constructor(
     }
 
     fun notifyDecoderFailure(message: String) {
+        val failureMessage = message.ifBlank { "تعذر فك ترميز الفيديو." }
+        // A decoder failure is terminal for this receive session. Cancel the reader
+        // before closing its socket so its IOException handler cannot overwrite the
+        // user-visible ERROR state with RECONNECTING/CONNECTING.
+        watchdogJob?.cancel()
+        readerJob?.cancel()
+        runCatching { activeSocket?.close() }
         synchronized(playbackLock) {
-            playbackTracker.onDecoderFailure(message)
+            playbackTracker.onDecoderFailure(failureMessage)
             _status.value = _status.value.copy(
                 phase = ConnectionPhase.ERROR,
-                errorMessage = message
+                errorMessage = failureMessage
             )
         }
-        watchdogJob?.cancel()
-        runCatching { activeSocket?.close() }
     }
 
     private fun syncStageLocked() {
