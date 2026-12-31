@@ -3,9 +3,11 @@ name: Video decoding instrumentation
 on:
   push:
     branches:
+      - arena/**
       - arena/b1fc4fe7-malekplay-android
   pull_request:
     branches:
+      - arena/**
       - arena/b1fc4fe7-malekplay-android
   workflow_dispatch:
 
