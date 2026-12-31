@@ -28,16 +28,18 @@ class AssTexOverlay(private val handler: AssHandler, private val render: AssRend
             }
         """.trimIndent()
 
-    // alpha
+    // Premultiplied output: RGB carries both the glyph mask and the text colour
+    // alpha so it composites correctly with GL_ONE / GL_ONE_MINUS_SRC_ALPHA.
+    // The previous u_Color * alpha output combined with GL_SRC_ALPHA blending
+    // multiplied alpha twice (alpha squared), hiding glyph edges and shadows.
     private val fragmentShaderCode = """
             precision mediump float;
             varying vec2 v_TexCoord;
             uniform sampler2D u_Texture;
             uniform vec4 u_Color;
             void main() {
-                float alpha = texture2D(u_Texture, v_TexCoord).a;
-                gl_FragColor = u_Color * alpha;
-
+                float alpha = texture2D(u_Texture, v_TexCoord).a * u_Color.a;
+                gl_FragColor = vec4(u_Color.rgb * alpha, alpha);
             }
         """.trimIndent()
 
@@ -102,6 +104,9 @@ class AssTexOverlay(private val handler: AssHandler, private val render: AssRend
         if (assFrame != null && assFrame.changed == 0) return texId
         if (assFrame == null && !texDirty) return texId
 
+        var aPosition = -1
+        var aTexCoord = -1
+        var attributesEnabled = false
         val blendWasEnabled = GLES20.glIsEnabled(GLES20.GL_BLEND)
         GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, preFbo, 0)
         GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, preViewPort, 0)
@@ -130,20 +135,25 @@ class AssTexOverlay(private val handler: AssHandler, private val render: AssRend
             texDirty = false
 
             GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            // The fragment shader emits premultiplied RGB (u_Color.rgb * mask *
+            // u_Color.a) and combined alpha (u_Color.a * mask). Blending with
+            // GL_SRC_ALPHA multiplied alpha a second time (alpha squared),
+            // making glyph edges and translucent shadows nearly invisible.
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
             assFrame?.images?.let { frames ->
                 texDirty = true
                 GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
                 glProgram.use()
                 GLES20.glUniform1i(glProgram.getUniformLocation("u_Texture"), 0)
-                val aPosition = glProgram.getAttributeArrayLocationAndEnable("a_Position")
+                aPosition = glProgram.getAttributeArrayLocationAndEnable("a_Position")
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vertexBufferId)
                 GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 0, 0)
-                val aTexCoord = glProgram.getAttributeArrayLocationAndEnable("a_TexCoord")
+                aTexCoord = glProgram.getAttributeArrayLocationAndEnable("a_TexCoord")
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, texCoordBufferId)
                 GLES20.glVertexAttribPointer(aTexCoord, 2, GLES20.GL_FLOAT, false, 0, 0)
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+                attributesEnabled = true
                 GlUtil.checkGlError()
 
                 frames.forEach { frame ->
@@ -193,6 +203,10 @@ class AssTexOverlay(private val handler: AssHandler, private val render: AssRend
                 }
             }
         } finally {
+            if (attributesEnabled) {
+                GLES20.glDisableVertexAttribArray(aPosition)
+                GLES20.glDisableVertexAttribArray(aTexCoord)
+            }
             GLES20.glUseProgram(preProgram[0])
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, preArrayBuffer[0])
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, preBoundTexture[0])
@@ -219,8 +233,8 @@ class AssTexOverlay(private val handler: AssHandler, private val render: AssRend
         releaseGlResources()
         super.configure(videoSize)
         this.texSize = videoSize
-        executor = AssExecutor(render)
-        render.setFrameSize(videoSize.width, videoSize.height)
+        executor = AssExecutor(render, handler.nativeRenderAccess)
+        handler.nativeRenderAccess.setFrameSize(render, videoSize.width, videoSize.height)
         texId = GlUtil.createTexture(videoSize.width, videoSize.height, false)
         fboId = GlUtil.createFboForTexture(texId)
         glProgram = GlProgram(vertexShaderCode, fragmentShaderCode)

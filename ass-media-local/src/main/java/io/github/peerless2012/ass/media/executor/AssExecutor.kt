@@ -10,10 +10,22 @@ import java.util.concurrent.TimeUnit
 /**
  * Serializes native libass rendering and keeps only the latest completed frame.
  */
-class AssExecutor(private val render: AssRender) {
+class AssExecutor(
+    private val render: AssRender,
+    private val nativeAccess: AssNativeRenderAccess? = null
+) {
 
     private val assFrameNotChange = AssFrame(null, 0)
     private val executor = Executors.newSingleThreadExecutor()
+
+    private fun renderNative(timeUs: Long, type: AssTexType): AssFrame? {
+        val access = nativeAccess
+        return if (access != null) {
+            access.renderFrame(render, timeUs / 1000, type)
+        } else {
+            render.renderFrame(timeUs / 1000, type)
+        }
+    }
 
     @Volatile
     private var lastFrame: AssFrame? = null
@@ -35,7 +47,7 @@ class AssExecutor(private val render: AssRender) {
             try {
                 executor.submit<AssFrame?> {
                     try {
-                        render.renderFrame(presentationTimeUs / 1000, type).also {
+                        renderNative(presentationTimeUs, type).also {
                             if (!released) lastFrame = it
                         }
                     } finally {
@@ -79,7 +91,7 @@ class AssExecutor(private val render: AssRender) {
                     try {
                         executor.execute {
                             val result = try {
-                                render.renderFrame(presentationTimeUs / 1000, type).also {
+                                renderNative(presentationTimeUs, type).also {
                                     if (!released) lastFrame = it
                                 }
                             } catch (_: Exception) {
@@ -111,5 +123,9 @@ class AssExecutor(private val render: AssRender) {
             lastFrame = null
             executor.shutdownNow()
         }
+        // shutdownNow() cannot interrupt a native ass_render_frame call. Wait
+        // for the worker to unwind so callers can release AssRender safely.
+        runCatching { executor.awaitTermination(250, TimeUnit.MILLISECONDS) }
+        if (Thread.currentThread().isInterrupted) Thread.currentThread().interrupt()
     }
 }

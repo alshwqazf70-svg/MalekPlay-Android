@@ -106,6 +106,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -450,6 +451,35 @@ fun VideoPlayerScreen(
         onDispose {
             observer?.close()
             if (observer != null) viewModel.reportVideoOutputGeometry(false)
+        }
+    }
+
+    // Feed the real video aspect ratio to PiP instead of a hard-coded 16:9,
+    // so portrait or ultra-wide clips are not letterboxed in the PiP window.
+    val pipController = viewModel.pipController
+    DisposableEffect(controller, pipController) {
+        val activeController = controller
+        if (activeController == null) {
+            onDispose { }
+        } else {
+            fun updateRatio(videoSize: VideoSize) {
+                pipController.setAspectRatio(
+                    videoSize.width,
+                    videoSize.height,
+                    videoSize.pixelWidthHeightRatio
+                )
+            }
+            updateRatio(activeController.videoSize)
+            val listener = object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    updateRatio(videoSize)
+                }
+            }
+            activeController.addListener(listener)
+            onDispose {
+                activeController.removeListener(listener)
+                pipController.clearAspectRatio()
+            }
         }
     }
 
@@ -1488,7 +1518,7 @@ fun VideoPlayerScreen(
                         onSubtitleStyle = { showSubtitleStyle = true },
                         onStats = { showStats = true },
                         onBookmarks = { showBookmarks = true },
-                        onPip = { viewModel.pipController.request() },
+                        onPip = { pipController.request() },
                         onRepeat = viewModel::cycleRepeatMode,
                         repeatActive = repeatMode != Player.REPEAT_MODE_OFF
                     )
@@ -1533,7 +1563,7 @@ fun VideoPlayerScreen(
                             }
                         },
                         onQueue = { showQueue = true },
-                        onPip = { viewModel.pipController.request() },
+                        onPip = { pipController.request() },
                         onLock = { locked = true }
                     )
                     }

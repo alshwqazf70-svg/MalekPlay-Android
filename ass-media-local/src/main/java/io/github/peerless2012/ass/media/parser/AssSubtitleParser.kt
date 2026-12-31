@@ -31,7 +31,9 @@ abstract class AssSubtitleParser(
         if (assHandler.renderType != AssRenderType.CUES) {
             return
         }
-        val events = track.getEvents()
+        val events = assHandler.render?.let { currentRender ->
+            assHandler.nativeRenderAccess.withRender(currentRender) { track.getEvents() }
+        }
         events?.forEach {event ->
 
             // Note
@@ -42,15 +44,28 @@ abstract class AssSubtitleParser(
             var fadeIn = 0
             var fadeOut = 0
             fadeMatch?.destructured?.let { (newFadeIn, newFadeOut) ->
-                fadeIn = newFadeIn.trim().toInt()
-                fadeOut = newFadeOut.trim().toInt()
+                // Malformed or huge \fad values (or non-numeric fields) used to
+                // throw NumberFormatException and abort subtitle parsing. Clamp
+                // each field and keep the fade window inside the event duration
+                // so cues never get a negative duration.
+                val durationMs = event.duration.toLong().coerceAtLeast(0L)
+                fadeIn = (newFadeIn.trim().toIntOrNull() ?: 0).toLong()
+                    .coerceIn(0L, durationMs / 2L).toInt()
+                fadeOut = (newFadeOut.trim().toIntOrNull() ?: 0).toLong()
+                    .coerceIn(0L, (durationMs - fadeIn).coerceAtLeast(0L)).toInt()
             }
 
             val cues = mutableListOf<Cue>()
             val videoWidth = assHandler.videoSize.width
             val videoHeight = assHandler.videoSize.height
             if (videoWidth <= 0 || videoHeight <= 0) return@forEach
-            val frames = assHandler.render?.renderFrame(event.start + fadeIn, AssTexType.BITMAP_RGBA)
+            val frames = assHandler.render?.let { currentRender ->
+                assHandler.nativeRenderAccess.renderFrame(
+                    currentRender,
+                    event.start + fadeIn,
+                    AssTexType.BITMAP_RGBA
+                )
+            }
             frames?.images?.let { texts ->
                 texts.forEach { tex ->
                     tex.bitmap?.let { bitmap ->
@@ -67,13 +82,18 @@ abstract class AssSubtitleParser(
                         cues.add(cue)
                     }
                 }
-                val cwt = CuesWithTiming(cues, (event.start + fadeIn) * 1000
-                    , (event.duration - fadeIn - fadeOut) * 1000)
+                val cwt = CuesWithTiming(
+                    cues,
+                    (event.start + fadeIn) * 1000L,
+                    ((event.duration - fadeIn - fadeOut).toLong() * 1000L).coerceAtLeast(0L)
+                )
                 output.accept(cwt)
             }
         }
         if (segment) {
-            track.clearEvent()
+            assHandler.render?.let { currentRender ->
+                assHandler.nativeRenderAccess.withRender(currentRender) { track.clearEvent() }
+            }
         }
     }
 

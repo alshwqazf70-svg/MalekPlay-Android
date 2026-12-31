@@ -1,10 +1,17 @@
 package com.malekplay.safety
 
 import android.content.Context
+import android.os.SystemClock
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** PIN verifier with salted PBKDF2 hashes and persisted progressive lockout. */
+/**
+ * PIN verifier with salted PBKDF2 hashes and persisted progressive lockout.
+ *
+ * All timers use elapsedRealtime (monotonic, continues during deep sleep) plus
+ * the wall clock as a secondary anchor: changing the device clock forward or
+ * backward must not clear a lockout or end a kids-mode session early.
+ */
 class ParentalControlManager(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("malekplay_family", Context.MODE_PRIVATE)
 
@@ -16,19 +23,53 @@ class ParentalControlManager(context: Context) {
     val sessionStartedAtMs: Long get() = prefs.getLong(KEY_SESSION_STARTED_AT_MS, 0L)
 
     fun remainingLockoutSeconds(): Int {
-        val until = prefs.getLong(KEY_LOCK_UNTIL, 0L)
-        val remaining = until - System.currentTimeMillis()
+        val durationMs = prefs.getLong(KEY_LOCK_DURATION, 0L)
+        val remaining = remainingMs(
+            anchorElapsed = prefs.getLong(KEY_LOCK_ELAPSED, 0L),
+            anchorWall = prefs.getLong(KEY_LOCK_UNTIL, 0L) - durationMs,
+            durationMs = durationMs
+        )
         return if (remaining > 0L) ((remaining + 999L) / 1000L).toInt() else 0
     }
 
     fun remainingSessionSeconds(): Int {
         val limitMin = sessionLimitMinutes
         if (!isEnabled || limitMin <= 0) return Int.MAX_VALUE
+        val durationMs = limitMin * 60_000L
+        val anchorElapsed = prefs.getLong(KEY_SESSION_START_ELAPSED, 0L)
         val startedAt = sessionStartedAtMs
-        if (startedAt <= 0L) return limitMin * 60
-        val deadline = startedAt + limitMin * 60_000L
-        val remaining = deadline - System.currentTimeMillis()
+        if (anchorElapsed <= 0L && startedAt <= 0L) return limitMin * 60
+        val remaining = remainingMs(anchorElapsed, startedAt, durationMs)
         return if (remaining <= 0L) 0 else ((remaining + 999L) / 1000L).toInt()
+    }
+
+    /**
+     * Milliseconds left on a deadline tracked by both a monotonic and a wall
+     * clock anchor. The monotonic anchor is authoritative when it is usable,
+     * because neither a forward nor a backward system-clock change can move it.
+     * The wall clock is only a fallback for a device reboot (which resets
+     * elapsedRealtime), and its elapsed span is clamped to the configured
+     * duration so one lockout can never become unbounded.
+     */
+    private fun remainingMs(anchorElapsed: Long, anchorWall: Long, durationMs: Long): Long {
+        if (durationMs <= 0L) return 0L
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (anchorElapsed > 0L && nowElapsed >= anchorElapsed) {
+            val elapsedUsed = (nowElapsed - anchorElapsed).coerceIn(0L, durationMs)
+            return durationMs - elapsedUsed
+        }
+        if (anchorWall > 0L) {
+            val wallUsed = (System.currentTimeMillis() - anchorWall).coerceIn(0L, durationMs)
+            return durationMs - wallUsed
+        }
+        return 0L
+    }
+
+    private fun resetLockoutAnchors(editor: android.content.SharedPreferences.Editor) {
+        editor.putInt(KEY_FAILURES, 0)
+            .putLong(KEY_LOCK_UNTIL, 0L)
+            .putLong(KEY_LOCK_DURATION, 0L)
+            .putLong(KEY_LOCK_ELAPSED, 0L)
     }
 
     fun isSessionExpired(): Boolean =
@@ -39,6 +80,7 @@ class ParentalControlManager(context: Context) {
         val editor = prefs.edit().putInt(KEY_SESSION_LIMIT_MIN, clean)
         if (isEnabled && clean > 0) {
             editor.putLong(KEY_SESSION_STARTED_AT_MS, System.currentTimeMillis())
+                .putLong(KEY_SESSION_START_ELAPSED, SystemClock.elapsedRealtime())
         }
         check(editor.commit()) { "تعذر حفظ مؤقت وضع الأطفال" }
     }
@@ -49,6 +91,7 @@ class ParentalControlManager(context: Context) {
         prefs.edit()
             .putInt(KEY_SESSION_LIMIT_MIN, cleanMinutes)
             .putLong(KEY_SESSION_STARTED_AT_MS, System.currentTimeMillis())
+            .putLong(KEY_SESSION_START_ELAPSED, SystemClock.elapsedRealtime())
             .commit()
     }
 
@@ -76,8 +119,7 @@ class ParentalControlManager(context: Context) {
             check(prefs.edit()
                 .putString(KEY_SALT, salt.toHex())
                 .putString(KEY_HASH, hash.toHex())
-                .putInt(KEY_FAILURES, 0)
-                .putLong(KEY_LOCK_UNTIL, 0L)
+                .also { resetLockoutAnchors(it) }
                 .commit()) { "تعذر حفظ إعدادات رمز PIN" }
         } finally {
             salt.fill(0)
@@ -88,8 +130,7 @@ class ParentalControlManager(context: Context) {
     fun verifyPin(pin: String): Boolean = synchronized(PIN_LOCK) {
         val normalizedPin = normalizePin(pin)
         if (!isValidPin(normalizedPin)) return@synchronized false
-        val now = System.currentTimeMillis()
-        if (now < prefs.getLong(KEY_LOCK_UNTIL, 0L)) return@synchronized false
+        if (remainingLockoutSeconds() > 0) return@synchronized false
 
         val salt = prefs.getString(KEY_SALT, null)?.hexToBytes()
             ?.takeIf { it.size == SALT_LENGTH } ?: return@synchronized false
@@ -108,7 +149,7 @@ class ParentalControlManager(context: Context) {
         }
 
         val editor = if (valid) {
-            prefs.edit().putInt(KEY_FAILURES, 0).putLong(KEY_LOCK_UNTIL, 0L)
+            prefs.edit().also { resetLockoutAnchors(it) }
         } else {
             // Legacy versions reset failures to zero when starting a lockout.
             // A retained deadline is evidence of that first threshold, even after expiry.
@@ -116,8 +157,8 @@ class ParentalControlManager(context: Context) {
                 if (it == 0 && prefs.getLong(KEY_LOCK_UNTIL, 0L) > 0L) MAX_FAILURES else it
             }
             val failures = (previous.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            val lockUntil = if (failures % MAX_FAILURES == 0 || failures == Int.MAX_VALUE) {
-                now + when (failures / MAX_FAILURES) {
+            val lockDuration = if (failures % MAX_FAILURES == 0 || failures == Int.MAX_VALUE) {
+                when (failures / MAX_FAILURES) {
                     1 -> 60_000L
                     2 -> 300_000L
                     else -> 1_800_000L
@@ -125,7 +166,9 @@ class ParentalControlManager(context: Context) {
             } else 0L
             prefs.edit()
                 .putInt(KEY_FAILURES, failures)
-                .putLong(KEY_LOCK_UNTIL, lockUntil)
+                .putLong(KEY_LOCK_UNTIL, if (lockDuration > 0L) System.currentTimeMillis() + lockDuration else 0L)
+                .putLong(KEY_LOCK_DURATION, lockDuration)
+                .putLong(KEY_LOCK_ELAPSED, if (lockDuration > 0L) SystemClock.elapsedRealtime() else 0L)
         }
         check(editor.commit()) { "تعذر تحديث حالة رمز PIN" }
         valid
@@ -136,6 +179,7 @@ class ParentalControlManager(context: Context) {
         prefs.edit()
             .putBoolean(KEY_ENABLED, true)
             .putLong(KEY_SESSION_STARTED_AT_MS, System.currentTimeMillis())
+            .putLong(KEY_SESSION_START_ELAPSED, SystemClock.elapsedRealtime())
             .commit()
     }
 
@@ -144,6 +188,7 @@ class ParentalControlManager(context: Context) {
         prefs.edit()
             .putBoolean(KEY_ENABLED, false)
             .putLong(KEY_SESSION_STARTED_AT_MS, 0L)
+            .putLong(KEY_SESSION_START_ELAPSED, 0L)
             .commit()
     }
 
@@ -181,6 +226,9 @@ class ParentalControlManager(context: Context) {
         const val KEY_ALLOWED_MEDIA = "allowed_media_ids"
         const val KEY_SESSION_LIMIT_MIN = "kids_session_limit_min"
         const val KEY_SESSION_STARTED_AT_MS = "kids_session_started_at_ms"
+        const val KEY_SESSION_START_ELAPSED = "kids_session_start_elapsed"
+        const val KEY_LOCK_DURATION = "pin_lock_duration"
+        const val KEY_LOCK_ELAPSED = "pin_lock_elapsed"
         const val MAX_ALLOWED_MEDIA = 10_000
         const val MAX_MEDIA_ID_LENGTH = 512
         const val SALT_LENGTH = 16

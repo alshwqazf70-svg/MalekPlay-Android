@@ -108,6 +108,7 @@ private val BOTTOM_DESTINATIONS = listOf(
 @Composable
 fun MalekPlayNavHost(
     externalUri: Uri? = null,
+    externalUriGeneration: Long = 0L,
     navController: NavHostController = rememberNavController()
 ) {
     val context = LocalContext.current
@@ -133,6 +134,18 @@ fun MalekPlayNavHost(
         navController.openMedia(item)
     }
     val parentalControl = remember(context) { ParentalControlManager(context) }
+
+    // New ACTION_VIEW intents arrive while the Activity stays alive (onNewIntent).
+    // Navigate to the handed-over media instead of recreating the Activity.
+    LaunchedEffect(externalUriGeneration) {
+        if (externalUriGeneration <= 0L) return@LaunchedEffect
+        val uri = externalUri ?: return@LaunchedEffect
+        if (!parentalControl.isEnabled) {
+            navController.navigate(Screen.VideoPlayer.create(uri.toString())) {
+                launchSingleTop = true
+            }
+        }
+    }
     
     // متغير لحفظ الملفات القادمة من تطبيقات أخرى
     var pendingTransferUris by remember { mutableStateOf<List<Uri>>(emptyList()) }

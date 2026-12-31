@@ -30,8 +30,8 @@ class AssCanvasOverlay(private val handler: AssHandler, private val render: AssR
         if (::executor.isInitialized) executor.shutdown()
         texDirty = true
         super.configure(videoSize)
-        executor = AssExecutor(render)
-        render.setFrameSize(videoSize.width, videoSize.height)
+        executor = AssExecutor(render, handler.nativeRenderAccess)
+        handler.nativeRenderAccess.setFrameSize(render, videoSize.width, videoSize.height)
     }
 
     override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {

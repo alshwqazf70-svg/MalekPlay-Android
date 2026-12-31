@@ -65,14 +65,18 @@ class AssSubtitleCanvasView : View, AssSubtitleRender {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        assHandler.render?.let {
-            assExecutor = AssExecutor(it)
+        // A view can be detached and re-attached (RecyclerView, recomposition).
+        // Reuse the existing executor instead of leaking one thread pool per attach.
+        if (assExecutor == null) {
+            assHandler.render?.let {
+                assExecutor = AssExecutor(it, assHandler.nativeRenderAccess)
+            }
         }
         assHandler.renderCallback = { assRender ->
             assExecutor?.shutdown()
             assExecutor = null
             if (assRender != null) {
-                assExecutor = AssExecutor(assRender)
+                assExecutor = AssExecutor(assRender, assHandler.nativeRenderAccess)
             }
         }
 

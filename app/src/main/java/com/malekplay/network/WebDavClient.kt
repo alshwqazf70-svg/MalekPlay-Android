@@ -194,6 +194,27 @@ internal fun canonicalWebDavHrefPath(rawPath: String): String? = runCatching {
     canonical
 }.getOrNull()
 
+/**
+ * Converts a WebDAV href (absolute URL or encoded path) into the encoded browse
+ * path that [webDavCollectionUrl] expects. The path stays percent-encoded on
+ * purpose: browse paths are decoded exactly once by [validateWebDavPath].
+ * Uri.parse(...).path used to unescape here as well, so a name containing a
+ * literal percent sign was decoded twice and could no longer be opened.
+ * Returns null when the href fails the collection-boundary policy checks.
+ */
+internal fun webDavBrowsePathFromHref(href: String): String? {
+    val trimmed = href.trim()
+    if (trimmed.isEmpty()) return null
+    val rawPath = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+        runCatching { URL(trimmed).toURI().rawPath }.getOrNull()
+    } else {
+        trimmed
+    }
+    if (rawPath.isNullOrEmpty()) return null
+    val normalized = if (rawPath.startsWith('/')) rawPath else "/$rawPath"
+    return normalized.takeIf { canonicalWebDavHrefPath(it) != null }
+}
+
 private fun isWithinWebDavCollection(collectionPath: String, candidatePath: String): Boolean {
     val root = collectionPath.trimEnd('/').ifBlank { "/" }
     return if (root == "/") candidatePath.startsWith("/")

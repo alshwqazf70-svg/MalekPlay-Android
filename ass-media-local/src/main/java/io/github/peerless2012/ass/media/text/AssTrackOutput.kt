@@ -36,7 +36,7 @@ class AssTrackOutput(
         cryptoData: TrackOutput.CryptoData?
     ) {
         if (isAss && timeUs != C.TIME_UNSET && size > 0) {
-            val sample = extractor.subtitleSample
+            val sample = extractor.subtitleSample ?: return
             val sampleLimit = sample.limit().coerceIn(0, sample.data.size)
             val endIndex = findTokenIndex(sample.data, sampleLimit, 1)
             val lineIndex = findTokenIndex(sample.data, sampleLimit, 2)

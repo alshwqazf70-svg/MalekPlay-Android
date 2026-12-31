@@ -203,16 +203,17 @@ class AssSubtitleTextureView : TextureView, AssSubtitleRender, TextureView.Surfa
             }
         """.trimIndent()
 
-        // alpha
+        // Premultiplied output so GL_ONE blending composites correctly; the
+        // previous u_Color * alpha output with GL_SRC_ALPHA blending applied the
+        // text colour alpha twice.
         private val fragmentShaderCode = """
             precision mediump float;
             varying vec2 v_TexCoord;
             uniform sampler2D u_Texture;
             uniform vec4 u_Color;
             void main() {
-                float alpha = texture2D(u_Texture, v_TexCoord).a;
-                gl_FragColor = u_Color * alpha;
-
+                float alpha = texture2D(u_Texture, v_TexCoord).a * u_Color.a;
+                gl_FragColor = vec4(u_Color.rgb * alpha, alpha);
             }
         """.trimIndent()
 
@@ -273,18 +274,26 @@ class AssSubtitleTextureView : TextureView, AssSubtitleRender, TextureView.Surfa
 
             // enable blend
             GLES20.glEnable(GLES20.GL_BLEND);
-            // set blend mode
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            // set blend mode (premultiplied alpha)
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         }
 
         override fun onSurfaceChanged(width: Int, height: Int) {
             surfaceSize = Size(width, height)
-            assHandler.render?.setFrameSize(width, height)
+            assHandler.render?.let { currentRender ->
+                assHandler.nativeRenderAccess.setFrameSize(currentRender, width, height)
+            }
             GLES20.glViewport(0, 0, width, height)
         }
 
         override fun onDrawFrame(timestampNanos: Long): Boolean {
-            val assFrame = assHandler.render?.renderFrame(timestampNanos / 1000, AssTexType.TEXTURE)
+            val assFrame = assHandler.render?.let { currentRender ->
+                assHandler.nativeRenderAccess.renderFrame(
+                    currentRender,
+                    timestampNanos / 1000,
+                    AssTexType.TEXTURE
+                )
+            }
 
             // if content not change, just return the tex
             if (assFrame != null && assFrame.changed == 0) {

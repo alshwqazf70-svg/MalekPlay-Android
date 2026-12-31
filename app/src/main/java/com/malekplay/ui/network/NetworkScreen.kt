@@ -98,6 +98,7 @@ import com.malekplay.network.SmbClient
 import com.malekplay.network.SmbPathPolicy
 import com.malekplay.network.SftpClient
 import com.malekplay.network.WebDavClient
+import com.malekplay.network.webDavBrowsePathFromHref
 import com.malekplay.player.NetworkPlaybackUriBuilder
 import com.malekplay.player.cast.CastMediaHttpServer
 import com.malekplay.player.cast.WebCastItem
@@ -1388,13 +1389,15 @@ private fun parentPath(path: String, rootPath: String): String {
 }
 
 /**
- * WebDAV entries are absolute HTTPS URLs and must be decoded as URI paths.
+ * WebDAV entries are absolute HTTPS URLs and must be decoded as URI paths once
+ * (via the raw path), because the browse layer later decodes the segment itself.
+ * Uri.parse().path already unescapes %XX, so using it here decoded names twice
+ * and broke files whose names contain a literal percent sign.
  * SMB/SFTP paths are remote names: parsing them as a Uri corrupts #, ? and %.
  */
 private fun relativePath(protocol: NetworkProtocol, entryPath: String): String {
     if (protocol == NetworkProtocol.WEBDAV || entryPath.startsWith("https://", ignoreCase = true)) {
-        return runCatching { Uri.parse(entryPath).path }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: "/"
+        return webDavBrowsePathFromHref(entryPath) ?: "/"
     }
     return entryPath
 }

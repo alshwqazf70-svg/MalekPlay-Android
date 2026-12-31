@@ -1,5 +1,6 @@
 package io.github.peerless2012.ass.media.extractor
 
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
@@ -21,7 +22,12 @@ class AssMatroskaExtractor(
     private var currentAttachmentName: String? = null
     private var currentAttachmentMime: String? = null
 
-    internal val subtitleSample = subtitleSampleField.get(this) as ParsableByteArray
+    /** Nullable when a future Media3 release renames the internal field. */
+    internal val subtitleSample: ParsableByteArray? by lazy {
+        runCatching { subtitleSampleField?.get(this) as? ParsableByteArray }
+            .onFailure { Log.w(TAG, "Could not access Media3 subtitleSample", it) }
+            .getOrNull()
+    }
 
     override fun getElementType(id: Int): Int {
         return when (id) {
@@ -42,12 +48,21 @@ class AssMatroskaExtractor(
         when (id) {
             ID_EBML -> {
                 if (assHandler.renderType != AssRenderType.CUES) {
-                    val currentExtractor = extractorOutput.get(this) as ExtractorOutput
-                    if (currentExtractor !is AssSubtitleExtractorOutput) {
-                        extractorOutput.set(
-                            this,
-                            AssSubtitleExtractorOutput(currentExtractor, assHandler, this)
-                        )
+                    val field = extractorOutputField
+                    val currentExtractor = field?.let {
+                        runCatching { it.get(this) as? ExtractorOutput }.getOrNull()
+                    }
+                    if (field != null && currentExtractor != null &&
+                        currentExtractor !is AssSubtitleExtractorOutput
+                    ) {
+                        runCatching {
+                            field.set(
+                                this,
+                                AssSubtitleExtractorOutput(currentExtractor, assHandler, this)
+                            )
+                        }.onFailure {
+                            Log.w(TAG, "Could not wrap Media3 extractor output", it)
+                        }
                     }
                 }
                 super.startMasterElement(id, contentPosition, contentSize)
@@ -88,7 +103,10 @@ class AssMatroskaExtractor(
                     return
                 }
 
-                if (attachmentMime in fontMimeTypes) {
+                // Attachment size comes from an untrusted MKV header: reject
+                // negative or oversized values before allocating (OOM / negative
+                // array size on a crafted file).
+                if (attachmentMime in fontMimeTypes && contentSize in 1..MAX_FONT_BYTES) {
                     val data = ByteArray(contentSize)
                     input.readFully(data, 0, contentSize)
                     assHandler.addFont(attachmentName, data)
@@ -106,6 +124,8 @@ class AssMatroskaExtractor(
     }
 
     companion object {
+        private const val TAG = "AssMatroskaExtractor"
+        const val MAX_FONT_BYTES = 16 * 1024 * 1024
         const val ID_EBML = 0x1A45DFA3
         const val ID_VIDEO = 0xE0
         const val ID_ATTACHMENTS = 0x1941A469
@@ -127,11 +147,13 @@ class AssMatroskaExtractor(
             "application/x-font-ttf",
         )
 
-        val extractorOutput = MatroskaExtractor::class.java.getDeclaredField("extractorOutput").apply {
-            isAccessible = true
-        }
-        val subtitleSampleField = MatroskaExtractor::class.java.getDeclaredField("subtitleSample").apply {
-            isAccessible = true
-        }
+        // Lazy, failure-tolerant reflection: a Media3 rename must not take down
+        // the whole extractor class with ExceptionInInitializerError.
+        private fun internalField(name: String) = runCatching {
+            MatroskaExtractor::class.java.getDeclaredField(name).apply { isAccessible = true }
+        }.onFailure { Log.w(TAG, "Media3 internal field unavailable: $name", it) }.getOrNull()
+
+        val extractorOutputField = internalField("extractorOutput")
+        val subtitleSampleField = internalField("subtitleSample")
     }
 }

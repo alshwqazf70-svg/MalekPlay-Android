@@ -87,7 +87,10 @@ class ParentalControlManagerTest {
             assertTrue(manager.remainingLockoutSeconds() in (seconds - 2)..seconds)
             assertFalse(manager.verifyPin("4826"))
             // Simulate expiry without clearing persisted failure history.
-            prefs.edit().putLong("pin_lock_until", System.currentTimeMillis() - 1).commit()
+            prefs.edit()
+                .putLong("pin_lock_until", System.currentTimeMillis() - 1)
+                .putLong("pin_lock_elapsed", 0L)
+                .commit()
         }
         assertTrue(manager.verifyPin("4826"))
         assertEquals(0, prefs.getInt("pin_failures", -1))

@@ -1,5 +1,6 @@
 package com.malekplay.player
 
+import android.util.Rational
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,25 @@ class PipController @Inject constructor() {
     val inPip: StateFlow<Boolean> = _inPip.asStateFlow()
 
     private var enterPip: (() -> Boolean)? = null
+
+    /** Actual video aspect ratio supplied by the player screen before requesting PiP. */
+    @Volatile
+    var requestedAspectRatio: Rational? = null
+        private set
+
+    fun setAspectRatio(width: Int, height: Int, pixelAspectRatio: Float = 1f) {
+        if (width <= 0 || height <= 0 || !pixelAspectRatio.isFinite() || pixelAspectRatio <= 0f) {
+            requestedAspectRatio = null
+            return
+        }
+        val w = (width * pixelAspectRatio).toInt().coerceIn(1, 10_000)
+        val h = height.coerceIn(1, 10_000)
+        requestedAspectRatio = Rational(w, h)
+    }
+
+    fun clearAspectRatio() {
+        requestedAspectRatio = null
+    }
 
     fun bind(enter: () -> Boolean) {
         enterPip = enter

@@ -18,6 +18,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -49,7 +52,9 @@ class MainActivity : ComponentActivity() {
     lateinit var mediaDeletionCoordinator: MediaDeletionCoordinator
 
     /** Media handed over by another app, or null for a normal launch. */
-    private var externalUri: Uri? = null
+    private var externalUri by mutableStateOf<Uri?>(null)
+    private var externalUriGeneration by mutableLongStateOf(0L)
+    private var activeDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,7 +76,10 @@ class MainActivity : ComponentActivity() {
                     dynamicColor = settings.dynamicColor,
                     textColorMode = settings.textColorMode
                 ) {
-                    MalekPlayNavHost(externalUri = externalUri)
+                    MalekPlayNavHost(
+                        externalUri = externalUri,
+                        externalUriGeneration = externalUriGeneration
+                    )
                 }
             }
         }
@@ -80,11 +88,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Keep Activity.intent in sync: recreate()/onCreate must see the new URI.
         setIntent(intent)
-        if (intent.action == Intent.ACTION_VIEW) {
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            // Update Compose state directly instead of recreate(): rebuilding the
+            // whole Activity/NavHost flashes the screen and loses navigation state.
             externalUri = intent.data
-            recreate()
+            externalUriGeneration += 1L
         }
     }
 
@@ -97,7 +106,8 @@ class MainActivity : ComponentActivity() {
             MediaPermissions.hasFullVideoAccess(this)
         if (libraryAccessReady) return
 
-        AlertDialog.Builder(this)
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
             .setTitle("تجهيز MalekPlayer")
             .setMessage(
                 "لإظهار جميع الفيديوهات والموسيقى الموجودة على هاتفك، امنح MalekPlayer صلاحية الوصول الكامل " +
@@ -106,11 +116,13 @@ class MainActivity : ComponentActivity() {
                     "لن يصل التطبيق إلى الكاميرا أو الميكروفون إلا عند استخدام ميزتي QR ومحلل الصوت."
             )
             .setPositiveButton("متابعة ومنح الأذونات") { _, _ ->
+                activeDialog = null
                 requestRuntimePermissions()
             }
             .setNegativeButton("لاحقاً", null)
             .setCancelable(false)
             .show()
+            .also { activeDialog = it }
     }
 
     private fun requestRuntimePermissions() {
@@ -149,7 +161,8 @@ class MainActivity : ComponentActivity() {
         val hasFullLibraryAccess = MediaPermissions.hasAudioAccess(this) &&
             MediaPermissions.hasFullVideoAccess(this)
         if (!hasFullLibraryAccess) {
-            AlertDialog.Builder(this)
+            activeDialog?.dismiss()
+            activeDialog = AlertDialog.Builder(this)
                 .setTitle("السماح بعرض جميع الوسائط")
                 .setMessage(
                     if (MediaPermissions.hasPartialAccess(this)) {
@@ -159,14 +172,16 @@ class MainActivity : ComponentActivity() {
                     }
                 )
                 .setPositiveButton("فتح إعدادات الصلاحيات") { _, _ ->
+                    activeDialog = null
                     startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.parse("package:$packageName")
                         }
                     )
                 }
-                .setNegativeButton("لاحقاً", null)
+                .setNegativeButton("لاحقاً") { _, _ -> activeDialog = null }
                 .show()
+                .also { activeDialog = it }
         }
     }
 
@@ -182,8 +197,10 @@ class MainActivity : ComponentActivity() {
 
     private fun requestPictureInPicture(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val aspect = pipController.requestedAspectRatio ?: Rational(16, 9)
         val params = android.app.PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
+            .setAspectRatio(aspect)
             .build()
         return runCatching {
             enterPictureInPictureMode(params)
@@ -208,6 +225,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        activeDialog?.dismiss()
+        activeDialog = null
         mediaDeletionCoordinator.detachActivity(this)
         pipController.unbind()
         super.onDestroy()

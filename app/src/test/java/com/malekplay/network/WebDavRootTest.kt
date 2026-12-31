@@ -3,6 +3,7 @@ package com.malekplay.network
 import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import okhttp3.OkHttpClient
@@ -29,6 +30,24 @@ class WebDavRootTest {
         }
         // '+' is a literal path character, not the form-encoding space escape.
         assertEquals("/root/a+b", canonicalWebDavHrefPath(webDavCollectionUrl("https://dav.example/root", "a+b").toURI().rawPath))
+    }
+
+    @Test fun browsePathKeepsHrefEncodingForSingleDecode() {
+        // The browse path must stay percent-encoded: webDavCollectionUrl decodes
+        // each segment once. A decoded name containing '%' used to be decoded a
+        // second time, breaking files such as "100% done" or "a+b".
+        assertEquals(
+            "/root/100%25%20done/a%2Bb.mkv",
+            webDavBrowsePathFromHref("https://dav.example/root/100%25%20done/a%2Bb.mkv")
+        )
+        assertEquals("/root/My%20Film", webDavBrowsePathFromHref("https://dav.example/root/My%20Film"))
+        val browsePath = webDavBrowsePathFromHref(
+            "https://dav.example/root/100%25%20done"
+        )!!
+        val rebuilt = webDavCollectionUrl("https://dav.example/root", browsePath).toString()
+        assertEquals("https://dav.example/root/100%25%20done/", rebuilt)
+        assertNull(webDavBrowsePathFromHref("https://dav.example/root/%2e%2e/private"))
+        assertNull(webDavBrowsePathFromHref(""))
     }
 
     @Test fun profileRootRejectsSiblingCollectionsAndPrefixCollisions() {
