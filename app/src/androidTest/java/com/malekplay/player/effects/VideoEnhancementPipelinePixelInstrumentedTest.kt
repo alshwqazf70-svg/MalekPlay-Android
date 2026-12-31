@@ -1,5 +1,6 @@
 package com.malekplay.player.effects
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,9 @@ import android.opengl.EGLConfig
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES20
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -315,15 +319,42 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
         canvas.drawText("ENHANCED", SIZE * 1.5f, 19f, paint)
         canvas.drawBitmap(sourceBitmap, 0f, 28f, null)
         canvas.drawBitmap(enhancedBitmap, SIZE.toFloat(), 28f, null)
-        val instrumentationContext = InstrumentationRegistry.getInstrumentation().context
-        // Use Context's managed file API directly instead of creating a nested
-        // directory: Android's instrumentation package can have a different
-        // data-directory lifecycle from the target APK under emulator runners.
-        instrumentationContext.openFileOutput("$name.png", Context.MODE_PRIVATE).use { stream ->
-            check(output.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                "Could not encode comparison PNG"
+        // Publish the evidence through MediaStore instead of either APK's
+        // private data directory. The emulator runner may tear down or omit the
+        // instrumentation package data directory between test and artifact steps.
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "MediaStore Downloads evidence export requires Android 10 or newer"
+        }
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.png")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/MalekPlayer-evidence"
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = requireNotNull(
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        ) { "Could not create comparison image in MediaStore Downloads" }
+        try {
+            resolver.openOutputStream(uri, "w").use { stream ->
+                requireNotNull(stream) { "Could not open comparison image output stream" }
+                check(output.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                    "Could not encode comparison PNG"
+                }
+                stream.flush()
             }
-            stream.flush()
+            val published = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            check(resolver.update(uri, published, null, null) == 1) {
+                "Could not publish comparison PNG in MediaStore"
+            }
+        } catch (failure: Throwable) {
+            resolver.delete(uri, null, null)
+            throw failure
         }
         sourceBitmap.recycle()
         enhancedBitmap.recycle()
