@@ -25,6 +25,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
+import com.malekplay.R
 import com.malekplay.core.ui.theme.MalekPlayTheme
 import com.malekplay.core.ui.util.MediaPermissions
 import com.malekplay.data.deletion.LocalMediaDeletionCoordinator

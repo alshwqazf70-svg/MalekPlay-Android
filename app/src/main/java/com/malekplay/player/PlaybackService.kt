@@ -22,6 +22,7 @@ import androidx.media3.common.Effect
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
 import com.malekplay.MainActivity
+import com.malekplay.R
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
