@@ -108,7 +108,8 @@ class RoomMigrationInstrumentedTest {
     private fun createExportedDatabase(context: android.content.Context, file: File, version: Int) {
         file.parentFile?.mkdirs()
         val schemaPath = "com.malekplay.data.local.MalekPlayDatabase/$version.json"
-        val schemaJson = context.assets.open(schemaPath).bufferedReader().use { it.readText() }
+        val schemaAssets = InstrumentationRegistry.getInstrumentation().context.assets
+        val schemaJson = schemaAssets.open(schemaPath).bufferedReader().use { it.readText() }
         val entities = JSONObject(schemaJson).getJSONObject("database").getJSONArray("entities")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             for (index in 0 until entities.length()) {

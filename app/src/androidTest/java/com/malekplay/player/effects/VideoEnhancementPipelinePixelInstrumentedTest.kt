@@ -315,9 +315,7 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
         canvas.drawText("ENHANCED", SIZE * 1.5f, 19f, paint)
         canvas.drawBitmap(sourceBitmap, 0f, 28f, null)
         canvas.drawBitmap(enhancedBitmap, SIZE.toFloat(), 28f, null)
-        val directory = requireNotNull(context.getExternalFilesDir("video-enhancement-evidence")) {
-            "External app files directory is unavailable"
-        }
+        val directory = File(context.filesDir, "video-enhancement-evidence")
         check(directory.exists() || directory.mkdirs()) { "Could not create comparison output directory" }
         File(directory, "$name.png").outputStream().use { stream ->
             check(output.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
