@@ -83,9 +83,6 @@ class VideoEnhancementMetricsTest {
         VideoEnhancementMetrics.recordRenderedFirstFrame("test-surface", 12_345L)
         val snapshot = VideoEnhancementMetrics.snapshot()
         assertEquals(1L, snapshot.drawFrameSuccesses)
-        assertEquals(1_250_000L, snapshot.lastDrawSubmissionDurationNanos)
-        assertEquals(1_250_000L, snapshot.averageDrawSubmissionDurationNanos)
-        assertEquals(1_250_000L, snapshot.maxDrawSubmissionDurationNanos)
         assertEquals(1L, snapshot.renderedFirstFrames)
         assertEquals("String", snapshot.lastRenderedOutputType)
         assertEquals(12_345L, snapshot.lastRenderedFirstFrameTimeMs)
@@ -114,5 +111,15 @@ class VideoEnhancementMetricsTest {
         assertEquals(0L, snapshot.processedDraws)
         VideoEnhancementMetrics.reset()
         assertEquals(creationsBefore + 1L, VideoEnhancementMetrics.snapshot().programCreations)
+    }
+
+    @Test fun drawSubmissionTimingIsTrackedWithoutClaimingGpuExecutionTime() {
+        VideoEnhancementMetrics.reset()
+        VideoEnhancementMetrics.recordDrawFrameSucceeded(1_250_000L)
+        VideoEnhancementMetrics.recordDrawFrameSucceeded(2_750_000L)
+        val snapshot = VideoEnhancementMetrics.snapshot()
+        assertEquals(2_750_000L, snapshot.lastDrawSubmissionDurationNanos)
+        assertEquals(2_000_000L, snapshot.averageDrawSubmissionDurationNanos)
+        assertEquals(2_750_000L, snapshot.maxDrawSubmissionDurationNanos)
     }
 }
