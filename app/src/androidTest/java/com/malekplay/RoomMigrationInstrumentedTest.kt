@@ -28,7 +28,7 @@ class RoomMigrationInstrumentedTest {
             val name = "migration-$version-to-4.db"
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             context.deleteDatabase(name)
-            createExportedDatabase(context.getDatabasePath(name), version)
+            createExportedDatabase(context, context.getDatabasePath(name), version)
             SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use {
                 it.execSQL("INSERT INTO playlists (playlistId, name, createdAtMs, sortOrder) VALUES ('kept', 'Saved', 100, 0)")
                 it.execSQL("INSERT INTO playlist_items (playlistId, mediaId, position, addedAtMs) VALUES ('kept', 'media', 0, 200)")
@@ -69,7 +69,7 @@ class RoomMigrationInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val databaseName = "malekplay-migration-v3-to-v4.db"
         context.deleteDatabase(databaseName)
-        createExportedDatabase(context.getDatabasePath(databaseName), 3)
+        createExportedDatabase(context, context.getDatabasePath(databaseName), 3)
         SQLiteDatabase.openDatabase(context.getDatabasePath(databaseName).path, null, SQLiteDatabase.OPEN_READWRITE).use {
             it.execSQL("INSERT INTO playlists (playlistId, name, createdAtMs, sortOrder) VALUES ('saved-list', 'Saved', 100, 0)")
             it.execSQL("INSERT INTO playlist_items (playlistId, mediaId, position, addedAtMs) VALUES ('saved-list', 'media-1', 0, 200)")
@@ -105,27 +105,19 @@ class RoomMigrationInstrumentedTest {
         }
     }
 
-    private fun createExportedDatabase(file: File, version: Int) {
+    private fun createExportedDatabase(context: android.content.Context, file: File, version: Int) {
         file.parentFile?.mkdirs()
-        val schemaFile = sequenceOf(
-            File("schemas/com.malekplay.data.local.MalekPlayDatabase/$version.json"),
-            File("app/schemas/com.malekplay.data.local.MalekPlayDatabase/$version.json")
-        ).firstOrNull { it.isFile }
-            ?: error("Missing exported Room schema for version $version")
-        val entities = JSONObject(schemaFile.readText())
-            .getJSONObject("database")
-            .getJSONArray("entities")
+        val schemaPath = "com.malekplay.data.local.MalekPlayDatabase/$version.json"
+        val schemaJson = context.assets.open(schemaPath).bufferedReader().use { it.readText() }
+        val entities = JSONObject(schemaJson).getJSONObject("database").getJSONArray("entities")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             for (index in 0 until entities.length()) {
                 val entity = entities.getJSONObject(index)
                 val table = entity.getString("tableName")
-                db.execSQL(entity.getString("createSql").replace("${'$'}{TABLE_NAME}", table))
+                db.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
                 val indices = entity.optJSONArray("indices") ?: continue
                 for (indexInTable in 0 until indices.length()) {
-                    db.execSQL(
-                        indices.getJSONObject(indexInTable).getString("createSql")
-                            .replace("${'$'}{TABLE_NAME}", table)
-                    )
+                    db.execSQL(indices.getJSONObject(indexInTable).getString("createSql").replace("\${TABLE_NAME}", table))
                 }
             }
             db.version = version
