@@ -174,6 +174,9 @@ class CastMediaHttpServer internal constructor(
                 scheme == "malekdlna-https"
         ) { "Unsupported upstream media scheme: $scheme" }
         ensureStarted()
+        // urlFor also uses the registration caches but was the only registration
+        // entry point that never trimmed them.
+        trimRegistrationCachesIfNeeded()
         val key = uri.toString()
         val effectiveMime = mimeType?.takeIf { it.isNotBlank() }
             ?: mimeByUri[key]
