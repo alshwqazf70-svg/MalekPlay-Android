@@ -546,7 +546,16 @@ class PrivateVaultArchiveBrowserAndSafetyTest {
         val legacyZip = buildRawStoredZip(legacyName, flags = 0, commentBytes = ByteArray(0), payload = payload)
         val legacyEntries = VaultZipArchiveReader.parseEntries(seekableSource(legacyZip))
         assertEquals(1, legacyEntries.size)
-        assertEquals("café.mp4", legacyEntries.first().path)
+        // The exact glyph depends on the legacy code page available to the runtime
+        // (IBM437 on desktop JVMs, Latin-1 fallback on Android), so compare against
+        // the same legacy charset instead of a hard-coded character.
+        val legacyCharset = runCatching { java.nio.charset.Charset.forName("IBM437") }
+            .getOrDefault(Charsets.ISO_8859_1)
+        assertEquals(String(legacyName, legacyCharset), legacyEntries.first().path)
+        assertFalse(
+            "Legacy entry name must not decode to UTF-8 replacement characters",
+            legacyEntries.first().path.contains('�')
+        )
 
         val utf8Name = "café.mp4".toByteArray(Charsets.UTF_8)
         val utf8Zip = buildRawStoredZip(utf8Name, flags = 0x800, commentBytes = ByteArray(0), payload = payload)
