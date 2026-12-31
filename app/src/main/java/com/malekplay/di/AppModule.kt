@@ -14,6 +14,7 @@ import com.malekplay.data.repository.PlaylistRepository
 import com.malekplay.data.repository.UserDataRepository
 import com.malekplay.data.scanner.MediaStoreScanner
 import com.malekplay.network.NetworkCredentialVault
+import com.malekplay.network.NetworkSourcesClients
 import com.malekplay.network.OnlineSubtitleRepository
 import com.malekplay.network.NetworkProfileStore
 import com.malekplay.network.SftpClient
@@ -98,6 +99,14 @@ object AppModule {
     @Provides
     @Singleton
     fun provideWebDavClient(): WebDavClient = WebDavClient()
+
+    @Provides
+    @Singleton
+    fun provideNetworkSourcesClients(
+        webDav: WebDavClient,
+        sftp: SftpClient,
+        smb: SmbClient
+    ): NetworkSourcesClients = NetworkSourcesClients(webDav, sftp, smb)
 
     @Provides
     @Singleton

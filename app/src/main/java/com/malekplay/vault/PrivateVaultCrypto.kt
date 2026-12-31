@@ -337,7 +337,12 @@ internal object PrivateVaultCrypto {
             require(plaintextSize >= 0L) { "Invalid plaintext length." }
             headerPrefix = fullHeader.copyOfRange(0, HEADER_PREFIX_V2_BYTES)
             encryptedFullChunkBytes = chunkSize + TAG_BYTES
-            totalChunks = if (plaintextSize == 0L) 1L else (plaintextSize + chunkSize - 1L) / chunkSize
+            // (plaintextSize + chunkSize - 1) overflows for values near Long.MAX_VALUE.
+            totalChunks = if (plaintextSize == 0L) {
+                1L
+            } else {
+                (plaintextSize - 1L) / chunkSize + 1L
+            }
 
             val lastChunkPlainLen = if (plaintextSize == 0L) 0L else {
                 val rem = plaintextSize % chunkSize

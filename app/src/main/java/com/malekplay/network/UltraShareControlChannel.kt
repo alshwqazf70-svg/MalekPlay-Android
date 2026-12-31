@@ -156,6 +156,12 @@ object UltraShareControlChannel {
         onListening: (Int) -> Unit = {},
         onSessionReady: suspend (Request) -> Unit = {},
         pairingSecretResolver: ((String?) -> String?)? = null,
+        /**
+         * Loopback only for in-process tests. Production callers keep the default so a
+         * connection from 127.0.0.1 (e.g. a co-resident VPN/HTTP proxy on the same device)
+         * cannot join the transfer session without crossing the LAN socket path.
+         */
+        allowLoopbackForTest: Boolean = false,
         onRequest: suspend (Request) -> Decision
     ) = withContext(Dispatchers.IO) {
         require(
@@ -178,8 +184,10 @@ object UltraShareControlChannel {
                         continue
                     }
                     val remoteAddress = socket.inetAddress
-                    if (remoteAddress !is java.net.Inet4Address ||
-                        !(remoteAddress.isSiteLocalAddress || remoteAddress.isLinkLocalAddress || remoteAddress.isLoopbackAddress)
+                    // Single shared LAN-peer policy: RFC1918, link-local, CGNAT (100.64/10)
+                    // and matching IPv6 forms, with loopback gated like every other listener.
+                    if (!LanNetworkSupport.isAllowedLanPeerAddress(remoteAddress) ||
+                        (remoteAddress.isLoopbackAddress && !allowLoopbackForTest)
                     ) {
                         runCatching { socket.close() }
                         continue

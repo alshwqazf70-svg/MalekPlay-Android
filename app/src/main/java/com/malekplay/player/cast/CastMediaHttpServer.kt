@@ -194,6 +194,7 @@ class CastMediaHttpServer internal constructor(
     @Synchronized
     fun subtitleUrlFor(subtitleUri: Uri, formatVtt: Boolean = false): Uri {
         ensureStarted()
+        trimRegistrationCachesIfNeeded()
         val key = "uri:$subtitleUri"
         val id = idBySubtitleKey.getOrPut(key) {
             val newId = ByteArray(10).also(random::nextBytes).joinToString("") { "%02x".format(it) }
@@ -210,6 +211,7 @@ class CastMediaHttpServer internal constructor(
     @Synchronized
     fun registerInlineSubtitle(content: String, rawHint: String = "subtitle.srt", formatVtt: Boolean = false): Uri {
         ensureStarted()
+        trimRegistrationCachesIfNeeded()
         val key = "inline:${MessageDigest.getInstance("SHA-256").digest(content.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }}"
         val id = idBySubtitleKey.getOrPut(key) {
             val newId = ByteArray(10).also(random::nextBytes).joinToString("") { "%02x".format(it) }
@@ -227,6 +229,48 @@ class CastMediaHttpServer internal constructor(
 
     fun clearSubtitleAssociation(mediaUri: Uri) {
         subtitleUrlByMediaKey.remove(mediaUri.toString())
+    }
+
+    /**
+     * Bounds the registration caches for the lifetime of the playback service.
+     *
+     * These maps were only cleared in close(), i.e. when the service died. A
+     * long cast/mirroring session registered one media id, name and inline
+     * subtitle per item forever, so the dictionaries (and every inline
+     * subtitle text) grew without limit. Entries beyond the cap are dropped
+     * oldest-first; an evicted entry simply re-registers on next use.
+     */
+    @Synchronized
+    private fun trimRegistrationCachesIfNeeded() {
+        if (idByUri.size <= MAX_REGISTERED_MEDIA) return
+        val keep = MAX_REGISTERED_MEDIA * 3 / 4
+        val excess = idByUri.size - keep
+        val iterator = idByUri.entries.iterator()
+        var removed = 0
+        while (iterator.hasNext() && removed < excess) {
+            val entry = iterator.next()
+            val mediaId = entry.value
+            val mediaKey = entry.key
+            iterator.remove()
+            uriById.remove(mediaId)
+            fileNameById.remove(mediaId)
+            mimeByUri.remove(mediaKey)
+            lengthByUri.remove(mediaKey)
+            subtitleUrlByMediaKey.remove(mediaKey)
+            removed++
+        }
+        if (idBySubtitleKey.size > MAX_REGISTERED_SUBTITLES) {
+            val keepSubtitles = MAX_REGISTERED_SUBTITLES * 3 / 4
+            val subExcess = idBySubtitleKey.size - keepSubtitles
+            val subIterator = idBySubtitleKey.entries.iterator()
+            var subRemoved = 0
+            while (subIterator.hasNext() && subRemoved < subExcess) {
+                val entry = subIterator.next()
+                subIterator.remove()
+                subtitleSourceById.remove(entry.value)
+                subRemoved++
+            }
+        }
     }
 
     /** Maps our own bridge URL back to the original URI when playback returns locally. */
@@ -604,6 +648,11 @@ class CastMediaHttpServer internal constructor(
     }
 
     companion object {
+        /** Upper bound for registered media, name and MIME entries kept for the service lifetime. */
+        internal const val MAX_REGISTERED_MEDIA = 512
+        /** Upper bound for registered subtitle sources (including inline text). */
+        internal const val MAX_REGISTERED_SUBTITLES = 128
+
         internal fun readHttpLine(input: BufferedInputStream, limit: Int): String? {
             val bytes = ArrayList<Byte>()
             while (bytes.size < limit) {

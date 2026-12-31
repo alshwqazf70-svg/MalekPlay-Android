@@ -107,7 +107,12 @@ def validate_manifest(manifest: Manifest) -> Manifest:
             raise ValueError("File type is blocked or its MIME type is invalid.")
         if len(entry.mime_type.encode("utf-8")) > MAX_MIME_BYTES:
             raise ValueError("MIME type exceeds V2 limit.")
-        if not isinstance(entry.size_bytes, int) or not 1 <= entry.size_bytes <= MAX_FILE_BYTES:
+        # bool is a subclass of int: True/False would otherwise pass as size 1/0.
+        if (
+            isinstance(entry.size_bytes, bool)
+            or not isinstance(entry.size_bytes, int)
+            or not 1 <= entry.size_bytes <= MAX_FILE_BYTES
+        ):
             raise ValueError("File size outside V2 limit.")
         if not isinstance(entry.sha256, bytes) or len(entry.sha256) != DIGEST_BYTES:
             raise ValueError("Invalid SHA-256 digest.")

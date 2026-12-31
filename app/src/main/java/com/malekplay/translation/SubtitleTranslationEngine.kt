@@ -82,12 +82,12 @@ class SubtitleTranslationEngine @Inject constructor(
                         val single = stream.read()
                         if (single < 0) break
                         total += 1
-                        require(total <= MAX_SUBTITLE_BYTES) { "حجم ملف الترجمة يجب ألا يتجاوز 5 ميجابايت" }
+                        require(total <= MAX_SUBTITLE_BYTES) { "حجم ملف الترجمة يجب ألا يتجاوز ${MAX_SUBTITLE_BYTES / (1024 * 1024)} ميجابايت" }
                         output.write(single)
                         continue
                     }
                     total += count
-                    require(total <= MAX_SUBTITLE_BYTES) { "حجم ملف الترجمة يجب ألا يتجاوز 5 ميجابايت" }
+                    require(total <= MAX_SUBTITLE_BYTES) { "حجم ملف الترجمة يجب ألا يتجاوز ${MAX_SUBTITLE_BYTES / (1024 * 1024)} ميجابايت" }
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()

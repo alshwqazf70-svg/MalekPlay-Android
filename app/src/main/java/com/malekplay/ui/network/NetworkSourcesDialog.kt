@@ -25,9 +25,12 @@ fun NetworkSourcesDialog(onDismiss: () -> Unit, onPlayNetworkMedia: (Uri, String
     val context = LocalContext.current
     val profileStore = remember(context) { NetworkProfileStore(context) }
     val vault = remember(context) { NetworkCredentialVault(context) }
-    val webDav = remember { WebDavClient() }
-    val smb = remember { SmbClient() }
-    val sftp = remember { SftpClient() }
+    // Application-scoped clients; creating them here leaked an OkHttp thread
+    // pool per dialog open and re-handshook TLS on every open.
+    val clients = remember(context) { resolveNetworkSourcesClients(context) }
+    val webDav = clients.webDav
+    val smb = clients.smb
+    val sftp = clients.sftp
     val scope = rememberCoroutineScope()
     var protocol by remember { mutableStateOf(NetworkProtocol.WEBDAV) }
     var name by remember { mutableStateOf("") }
@@ -237,11 +240,24 @@ fun NetworkSourcesDialog(onDismiss: () -> Unit, onPlayNetworkMedia: (Uri, String
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     if (entry.isDirectory) {
+                                        // URL(...).path decoded the WebDAV href even though both
+                                        // webDavCollectionUrl and the profile-root prefix check decode
+                                        // each segment exactly once: a folder name containing a literal
+                                        // percent escape (e.g. "100%20") was rejected as unsafe. Convert
+                                        // the absolute href to its encoded path without decoding, using
+                                        // the same policy helper as the WebDAV screen.
                                         val next = when (profile.protocol) {
-                                            NetworkProtocol.WEBDAV -> runCatching { java.net.URL(entry.path).path }.getOrDefault(entry.path)
+                                            NetworkProtocol.WEBDAV -> {
+                                                val href = runCatching { java.net.URL(entry.path) }.getOrNull()
+                                                if (href == null) null else webDavPathFromAbsoluteUrl(href)
+                                            }
                                             else -> entry.path
                                         }
-                                        connect(profile, next)
+                                        if (next.isNullOrBlank()) {
+                                            message = "تعذر تحديد مسار المجلد على خادم WebDAV."
+                                        } else {
+                                            connect(profile, next)
+                                        }
                                     } else if (profile.protocol == NetworkProtocol.WEBDAV) {
                                         val mediaUri = runCatching { Uri.parse(entry.path) }.getOrNull()
                                         if (mediaUri == null || mediaUri.scheme != "https" ||

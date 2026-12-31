@@ -43,11 +43,30 @@ class VaultMediaDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
+        // Reject impossible offsets before touching the vault. A negative
+        // position or length could pass the > totalLength check below and then
+        // wrap when computing the remaining byte count.
+        if (dataSpec.position < 0L || (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length < 0L)) {
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
         uri = dataSpec.uri
         val host = dataSpec.uri.host
         val entryId = dataSpec.uri.lastPathSegment
             ?: throw IOException("Missing vault entry identifier.")
 
+        // Any failure after resources are acquired must release them; open() is
+        // retried by Media3 on IO errors, and a leaked reader keeps the vault
+        // key and chunk plaintext alive.
+        try {
+            return openInternal(dataSpec, host, entryId)
+        } catch (failure: Throwable) {
+            closeResources()
+            opened = false
+            throw failure
+        }
+    }
+
+    private fun openInternal(dataSpec: DataSpec, host: String?, entryId: String): Long {
         val totalLength: Long
         if (host == HOST_ARCHIVE) {
             val rawPath = dataSpec.uri.getQueryParameter("path")

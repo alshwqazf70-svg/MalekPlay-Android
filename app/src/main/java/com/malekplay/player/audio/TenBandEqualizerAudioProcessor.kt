@@ -57,9 +57,14 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
     @Volatile private var linearGain = 1f
     @Volatile private var spectrumCaptureEnabled = false
 
-    private var sampleRate = 0
-    private var channelCount = 0
+    // Written by onConfigure/onReset on the audio thread but read by the UI
+    // thread inside rebuildCoefficients() (slider drags). Without @Volatile a
+    // drag could rebuild the biquads for a stale (or zero) sample rate.
+    @Volatile private var sampleRate = 0
+    @Volatile private var channelCount = 0
     private var states = emptyArray<Array<FilterState>>()
+    /** Set when the effect path has fed the biquad delay lines, cleared after zeroing them. */
+    private var filterStateDirty = false
     private var buffersProcessed = 0L
     private var framesProcessed = 0L
     @Volatile private var framesWithEffects = 0L
@@ -82,11 +87,17 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
         if (!enabled && !spectrumCaptureEnabled) return
         spectrumCaptureEnabled = enabled
         if (!enabled) {
-            spectrumSmoothed.fill(0f)
-            lowPassState = 0f
-            prevSampleState = 0f
-            _pcmSpectrum.value = FloatArray(SPECTRUM_BAR_COUNT)
+            clearSpectrumSnapshot()
         }
+    }
+
+    /** Clears the published spectrum snapshot and analysis state without changing the capture flag. */
+    fun clearSpectrumSnapshot() {
+        spectrumSmoothed.fill(0f)
+        lowPassState = 0f
+        prevSampleState = 0f
+        lastSpectrumEmitNs = 0L
+        if (_pcmSpectrum.value.any { it != 0f }) _pcmSpectrum.value = FloatArray(SPECTRUM_BAR_COUNT)
     }
 
     fun setBandsMillibels(values: List<Int>) {
@@ -131,6 +142,7 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         states = Array(channelCount) { Array(BAND_COUNT) { FilterState() } }
+        filterStateDirty = false
         buffersProcessed = 0L
         framesProcessed = 0L
         framesWithEffects = 0L
@@ -140,7 +152,7 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        clearFilterState()
+        resetFilterStateOnAudioThread()
         spectrumSmoothed.fill(0f)
         lowPassState = 0f
         prevSampleState = 0f
@@ -151,6 +163,7 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
         sampleRate = 0
         channelCount = 0
         states = emptyArray()
+        filterStateDirty = false
         spectrumSmoothed.fill(0f)
         lowPassState = 0f
         prevSampleState = 0f
@@ -178,6 +191,13 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
         val frameCount = byteCount / (2 * channels)
         if (!effectEnabled) {
             // Exact byte-for-byte bypass when every control is neutral.
+            // Zero the delay lines once on the way out: otherwise the stale z1/z2
+            // energy from the last boosted buffer made re-enabling the equalizer
+            // start with an audible click/pop.
+            if (filterStateDirty) {
+                clearFilterState()
+                filterStateDirty = false
+            }
             output.put(input)
             output.flip()
             if (spectrumCaptureEnabled) publishPcmSpectrum(output, channels)
@@ -195,6 +215,7 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
             }
             return
         }
+        filterStateDirty = true
         var frame = 0
         while (input.remaining() >= 2) {
             val channel = frame % channels
@@ -272,6 +293,11 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
 
     private fun clearFilterState() {
         states.forEach { channel -> channel.forEach(FilterState::clear) }
+    }
+
+    private fun resetFilterStateOnAudioThread() {
+        clearFilterState()
+        filterStateDirty = false
     }
 
     private fun publishPcmSpectrum(outputBuffer: ByteBuffer, channels: Int) {

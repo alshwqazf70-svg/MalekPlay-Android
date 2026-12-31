@@ -56,14 +56,16 @@ class UltraShareBatchEndToEndTest {
             UltraShareBatchTransport.serveMany(
                 port = 0, pairingSecret = secret, destinationDirectory = receivedDirectory,
                 onListening = { if (!dataReady.isCompleted) dataReady.complete(it) },
-                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) }
+                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) },
+                allowLoopbackForTest = true
             )
         }
         val control = launch(Dispatchers.IO) {
             UltraShareControlChannel.serveOnce(
                 pairingSecret = secret, port = controlPort,
                 onListening = { if (!controlReady.isCompleted) controlReady.complete(Unit) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
         try {
@@ -158,14 +160,16 @@ class UltraShareBatchEndToEndTest {
             UltraShareBatchTransport.serveMany(
                 port = 0, pairingSecret = secret, destinationDirectory = receivedDirectory,
                 onListening = { if (!dataReady.isCompleted) dataReady.complete(it) },
-                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) }
+                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) },
+                allowLoopbackForTest = true
             )
         }
         val control = launch(Dispatchers.IO) {
             UltraShareControlChannel.serveOnce(
                 pairingSecret = secret, port = controlPort,
                 onListening = { if (!controlReady.isCompleted) controlReady.complete(Unit) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
         try {
@@ -237,7 +241,8 @@ class UltraShareBatchEndToEndTest {
                         publicationStarted.complete(Unit)
                         releasePublication.await()
                     }
-                }
+                },
+                allowLoopbackForTest = true
             )
         }
         val control = launch(Dispatchers.IO) {
@@ -245,7 +250,8 @@ class UltraShareBatchEndToEndTest {
                 pairingSecret = secret,
                 port = controlPort,
                 onListening = { if (!controlReady.isCompleted) controlReady.complete(Unit) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
         try {
@@ -400,14 +406,16 @@ class UltraShareBatchEndToEndTest {
             UltraShareBatchTransport.serveMany(
                 port = 0, pairingSecret = secret, destinationDirectory = receivedDirectory,
                 onListening = { if (!dataReady.isCompleted) dataReady.complete(it) },
-                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) }
+                onBatchFinished = { _, result -> if (!receiverResult.isCompleted) receiverResult.complete(result) },
+                allowLoopbackForTest = true
             )
         }
         val control = launch(Dispatchers.IO) {
             UltraShareControlChannel.serveOnce(
                 pairingSecret = secret, port = controlPort,
                 onListening = { if (!controlReady.isCompleted) controlReady.complete(Unit) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
         var process: Process? = null
@@ -511,7 +519,8 @@ class UltraShareBatchEndToEndTest {
                 pairingSecret = secret,
                 destinationDirectory = destinationA,
                 onListening = { readyA.complete(it) },
-                onBatchFinished = { _, batch -> resultA.complete(batch) }
+                onBatchFinished = { _, batch -> resultA.complete(batch) },
+                allowLoopbackForTest = true
             )
         }
         val receiverB = launch(Dispatchers.IO) {
@@ -520,7 +529,8 @@ class UltraShareBatchEndToEndTest {
                 pairingSecret = secret,
                 destinationDirectory = destinationB,
                 onListening = { readyB.complete(it) },
-                onBatchFinished = { _, batch -> resultB.complete(batch) }
+                onBatchFinished = { _, batch -> resultB.complete(batch) },
+                allowLoopbackForTest = true
             )
         }
         val control = launch(Dispatchers.IO) {
@@ -528,7 +538,8 @@ class UltraShareBatchEndToEndTest {
                 pairingSecret = secret,
                 port = controlPort,
                 onListening = { readyControl.complete(Unit) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
 

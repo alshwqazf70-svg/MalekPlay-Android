@@ -192,6 +192,8 @@ object UltraShareBatchTransport {
         onBatchFinished: suspend (String, BatchOutcome) -> Unit = { _, _ -> },
         onPeerError: (String, Throwable) -> Unit = { _, _ -> },
         onListening: (Int) -> Unit = {},
+        /** Loopback only for in-process tests; production stays LAN-only. */
+        allowLoopbackForTest: Boolean = false,
         pairingSecretResolver: ((String) -> String?)? = null
     ) = withContext(Dispatchers.IO) {
         require(UltraShareCore.isValidPairingSecret(pairingSecret))
@@ -214,8 +216,13 @@ object UltraShareBatchTransport {
                     currentCoroutineContext().ensureActive()
                     try {
                         val socket = server.accept()
-                        if (socket.inetAddress !is Inet4Address ||
-                            !(socket.inetAddress.isSiteLocalAddress || socket.inetAddress.isLinkLocalAddress)) {
+                        // Same shared policy as the control channel: RFC1918, link-local,
+                        // CGNAT (100.64/10) and matching IPv6, loopback gated for tests only.
+                        // The old check accepted loopback from any local process and
+                        // rejected hotspot/CGNAT peers entirely.
+                        if (!LanNetworkSupport.isAllowedLanPeerAddress(socket.inetAddress) ||
+                            (socket.inetAddress.isLoopbackAddress && !allowLoopbackForTest)
+                        ) {
                             socket.close()
                             continue
                         }

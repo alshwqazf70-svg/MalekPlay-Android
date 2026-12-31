@@ -155,7 +155,7 @@ class ScreenMirrorBroadcasterHub internal constructor(
                             existing.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
                         ) {
                             iterator.remove()
-                            queuedBytes -= existing.payload.size
+                            queuedBytes = (queuedBytes - existing.payload.size).coerceAtLeast(0)
                         }
                     }
                     awaitingKeyframe = false
@@ -167,7 +167,9 @@ class ScreenMirrorBroadcasterHub internal constructor(
                     queue.isNotEmpty()
                 ) {
                     val dropped = popOldestNonConfigLocked() ?: break
-                    queuedBytes -= dropped.payload.size
+                    // Clamped like the other removal paths: an accounting slip must never
+                    // leave a negative byte count that would disable the per-viewer byte cap.
+                    queuedBytes = (queuedBytes - dropped.payload.size).coerceAtLeast(0)
                     droppedFramesCounter.incrementAndGet()
                     if (dropped.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_IDR ||
                         dropped.frameType == UltraShareScreenMirrorProtocol.FrameType.VIDEO_DELTA
@@ -281,9 +283,12 @@ class ScreenMirrorBroadcasterHub internal constructor(
                     break
                 }
                 val remoteAddr = client.inetAddress
-                val remoteHost = remoteAddr?.hostAddress.orEmpty()
-                val validLan = UltraShareCore.isValidPrivateLanHost(remoteHost) ||
-                    (allowLoopbackForTest && remoteAddr?.isLoopbackAddress == true)
+                // Mirror the shared LAN-peer decision (RFC1918, link-local, CGNAT
+                // 100.64/10 and matching IPv6) from the parsed address instead of
+                // re-parsing the string, so the same peer is accepted or rejected
+                // by every Ultra Share listener. Loopback stays test-only.
+                val validLan = LanNetworkSupport.isAllowedLanPeerAddress(remoteAddr) &&
+                    (remoteAddr?.isLoopbackAddress != true || allowLoopbackForTest)
                 if (!validLan) {
                     runCatching { client.close() }
                     continue

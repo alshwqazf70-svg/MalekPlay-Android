@@ -38,6 +38,7 @@ class UltraShareControlChannelTest {
                 localPeerName = "Receiver Phone",
                 localPeerId = "fedcba9876543210fedcba9876543210",
                 onSessionClosed = { sessionClosed.complete(Unit) },
+                allowLoopbackForTest = true
             ) { request ->
                 authenticatedRequestCount.incrementAndGet()
                 assertEquals("Sender Phone", request.peerName)
@@ -86,7 +87,8 @@ class UltraShareControlChannelTest {
             UltraShareControlChannel.serveOnce(
                 pairingSecret = secret,
                 port = port,
-                localPeerName = "Receiver"
+                localPeerName = "Receiver",
+                allowLoopbackForTest = true
             ) { UltraShareControlChannel.Decision.ACCEPTED }
         }
         delay(150)
@@ -181,7 +183,8 @@ class UltraShareControlChannelTest {
                             roster.payload
                         ))
                     })
-                }
+                },
+                allowLoopbackForTest = true
             ) { UltraShareControlChannel.Decision.ACCEPTED }
         }
         delay(150)
@@ -236,7 +239,8 @@ class UltraShareControlChannelTest {
             UltraShareControlChannel.serveOnce(
                 pairingSecret = correctSecret,
                 port = port,
-                onSessionClosed = { oldSessionClosed.complete(Unit) }
+                onSessionClosed = { oldSessionClosed.complete(Unit) },
+                allowLoopbackForTest = true
             ) {
                 UltraShareControlChannel.Decision.ACCEPTED
             }
@@ -274,11 +278,41 @@ class UltraShareControlChannelTest {
     }
 
     @Test
+    fun defaultServeOnceRejectsLoopbackPeers() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val accepted = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = async {
+            UltraShareControlChannel.serveOnce(
+                pairingSecret = "135792468",
+                port = port,
+                onRequest = {
+                    accepted.incrementAndGet()
+                    UltraShareControlChannel.Decision.ACCEPTED
+                }
+            )
+        }
+        delay(150)
+        val decision = runCatching {
+            UltraShareControlChannel.request(
+                host = "127.0.0.1",
+                pairingSecret = "135792468",
+                peerName = "Local Impostor",
+                port = port
+            )
+        }
+        server.cancelAndJoin()
+        // The listener closes the socket before the handshake, so either the
+        // request fails outright or it never reaches the onRequest callback.
+        assertTrue(decision.isFailure || decision.getOrNull() != UltraShareControlChannel.Decision.ACCEPTED)
+        assertEquals(0, accepted.get())
+    }
+
+    @Test
     fun rejectedRequestReturnsEncryptedRejection() = runBlocking {
         val port = ServerSocket(0).use { it.localPort }
         val secret = "987654321"
         val server = async {
-            UltraShareControlChannel.serveOnce(secret, port) {
+            UltraShareControlChannel.serveOnce(secret, port, allowLoopbackForTest = true) {
                 UltraShareControlChannel.Decision.REJECTED
             }
         }
@@ -309,7 +343,8 @@ class UltraShareControlChannelTest {
                 port = port,
                 localPeerName = "Receiver",
                 localPeerId = "fedcba9876543210fedcba9876543210",
-                onSessionReady = { request -> sessionReady.complete(request) }
+                onSessionReady = { request -> sessionReady.complete(request) },
+                allowLoopbackForTest = true
             ) { UltraShareControlChannel.Decision.ACCEPTED }
         }
         delay(150)
@@ -371,7 +406,8 @@ class UltraShareControlChannelTest {
                 pairingSecret = secret,
                 port = port,
                 localPeerName = "Receiver",
-                localPeerId = "fedcba9876543210fedcba9876543210"
+                localPeerId = "fedcba9876543210fedcba9876543210",
+                allowLoopbackForTest = true
             ) { UltraShareControlChannel.Decision.ACCEPTED }
         }
         delay(150)
@@ -416,7 +452,8 @@ class UltraShareControlChannelTest {
                     if (announcedId == memberId) secret else null
                 },
                 onSessionReady = { ready.complete(it) },
-                onRequest = { UltraShareControlChannel.Decision.ACCEPTED }
+                onRequest = { UltraShareControlChannel.Decision.ACCEPTED },
+                allowLoopbackForTest = true
             )
         }
         delay(150)

@@ -107,6 +107,18 @@ internal object VaultZipArchiveReader {
     private const val FLAG_UTF8 = 1 shl 11
     private const val METHOD_STORED = 0
     private const val METHOD_DEFLATED = 8
+    /** type/subtype, no whitespace or parameters; used to vet untrusted ZIP comments. */
+    private val MIME_TYPE_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*$")
+
+    /**
+     * Code page mandated by the ZIP specification for entries without the
+     * UTF-8 flag. IBM437 is not part of the Android runtime charset table on
+     * every API level, so fall back to single-byte Latin-1 rather than throw.
+     */
+    private val LEGACY_ZIP_CHARSET: java.nio.charset.Charset by lazy {
+        runCatching { java.nio.charset.Charset.forName("IBM437") }
+            .getOrDefault(Charsets.ISO_8859_1)
+    }
 
     fun parseEntries(source: SeekablePlainSource): List<VaultArchiveEntry> {
         val totalLen = source.size
@@ -148,7 +160,9 @@ internal object VaultZipArchiveReader {
             }
         }
 
-        require(cdOffset >= 0L && cdSizeBytes >= 0L && cdOffset + cdSizeBytes <= eocdGlobalOffset) {
+        // Overflow-safe: cdOffset + cdSizeBytes could wrap to a negative Long
+        // for hostile ZIP64 values and slip through an <= comparison.
+        require(cdOffset >= 0L && cdSizeBytes >= 0L && cdOffset <= eocdGlobalOffset - cdSizeBytes) {
             "Corrupted ZIP central directory bounds."
         }
         require(cdSizeBytes <= 64L * 1024L * 1024L) { "ZIP central directory exceeds safety limit." }
@@ -177,7 +191,10 @@ internal object VaultZipArchiveReader {
             val nextCursor = cursor + 46 + nameLen + extraLen + commentLen
             require(nextCursor <= cdBytes.size) { "Truncated ZIP entry metadata." }
 
-            val charset = if ((flags and FLAG_UTF8) != 0) Charsets.UTF_8 else Charsets.UTF_8
+            // ZIP entries without the UTF-8 flag use the legacy PC code page;
+            // decoding them as UTF-8 produced mojibake for old archives. Both
+            // branches used to be Charsets.UTF_8, so the flag did nothing.
+            val charset = if ((flags and FLAG_UTF8) != 0) Charsets.UTF_8 else LEGACY_ZIP_CHARSET
             val rawName = String(cdBytes, cursor + 46, nameLen, charset)
             val extraStart = cursor + 46 + nameLen
             val commentStart = extraStart + extraLen
@@ -229,7 +246,14 @@ internal object VaultZipArchiveReader {
             val mime = if (isExplicitDir) {
                 DocumentsContract.Document.MIME_TYPE_DIR
             } else {
-                comment.takeIf { it.contains('/') } ?: guessMimeType(name)
+                // The ZIP comment is attacker-controlled free text. Only trust
+                // it when it is a syntactically valid MIME type; anything else
+                // (paths, HTML, long prose) falls back to the extension guess.
+                val commentMime = comment.trim().takeIf { candidate ->
+                    candidate.length in 3..100 &&
+                        MIME_TYPE_PATTERN.matches(candidate)
+                }
+                commentMime ?: guessMimeType(name)
             }
 
             entries += VaultArchiveEntry(

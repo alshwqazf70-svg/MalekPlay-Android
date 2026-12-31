@@ -449,6 +449,131 @@ class PrivateVaultArchiveBrowserAndSafetyTest {
         }
     }
 
+    /** Builds a minimal ZIP with explicit flags and comment for parser regression coverage. */
+    private fun buildRawStoredZip(
+        nameBytes: ByteArray,
+        flags: Int,
+        commentBytes: ByteArray,
+        payload: ByteArray
+    ): ByteArray {
+        val crc = CRC32().apply { update(payload) }.value
+        val nameLen = nameBytes.size
+        val commentLen = commentBytes.size
+        val local = ByteArray(30 + nameLen + payload.size)
+        var p = 0
+        fun putShort(value: Int) { local[p++] = (value and 0xFF).toByte(); local[p++] = ((value ushr 8) and 0xFF).toByte() }
+        fun putInt(value: Long) {
+            local[p++] = (value and 0xFF).toByte(); local[p++] = ((value ushr 8) and 0xFF).toByte()
+            local[p++] = ((value ushr 16) and 0xFF).toByte(); local[p++] = ((value ushr 24) and 0xFF).toByte()
+        }
+        putInt(0x04034b50L)
+        putShort(20)
+        putShort(flags)
+        putShort(0) // STORED
+        putShort(0); putShort(0) // time/date
+        putInt(crc)
+        putInt(payload.size.toLong())
+        putInt(payload.size.toLong())
+        putShort(nameLen)
+        putShort(0)
+        System.arraycopy(nameBytes, 0, local, p, nameLen); p += nameLen
+        System.arraycopy(payload, 0, local, p, payload.size)
+
+        val central = ByteArray(46 + nameLen + commentLen)
+        p = 0
+        fun cShort(value: Int) { central[p++] = (value and 0xFF).toByte(); central[p++] = ((value ushr 8) and 0xFF).toByte() }
+        fun cInt(value: Long) {
+            central[p++] = (value and 0xFF).toByte(); central[p++] = ((value ushr 8) and 0xFF).toByte()
+            central[p++] = ((value ushr 16) and 0xFF).toByte(); central[p++] = ((value ushr 24) and 0xFF).toByte()
+        }
+        cInt(0x02014b50L)
+        cShort(20); cShort(20)
+        cShort(flags)
+        cShort(0)
+        cShort(0); cShort(0)
+        cInt(crc)
+        cInt(payload.size.toLong())
+        cInt(payload.size.toLong())
+        cShort(nameLen)
+        cShort(0)
+        cShort(commentLen)
+        cShort(0); cShort(0); cShort(0)
+        cInt(0L)
+        cInt(0L)
+        System.arraycopy(nameBytes, 0, central, p, nameLen); p += nameLen
+        System.arraycopy(commentBytes, 0, central, p, commentLen)
+
+        val out = ByteArrayOutputStream()
+        out.write(local)
+        out.write(central)
+        // EOCD
+        val eocd = ByteArray(22)
+        var q = 0
+        fun eInt(value: Long) {
+            eocd[q++] = (value and 0xFF).toByte(); eocd[q++] = ((value ushr 8) and 0xFF).toByte()
+            eocd[q++] = ((value ushr 16) and 0xFF).toByte(); eocd[q++] = ((value ushr 24) and 0xFF).toByte()
+        }
+        fun eShort(value: Int) { eocd[q++] = (value and 0xFF).toByte(); eocd[q++] = ((value ushr 8) and 0xFF).toByte() }
+        eInt(0x06054b50L)
+        eShort(0); eShort(0)
+        eShort(1); eShort(1)
+        eInt(central.size.toLong())
+        eInt(local.size.toLong())
+        eShort(0)
+        out.write(eocd)
+        return out.toByteArray()
+    }
+
+    private fun seekableSource(bytes: ByteArray) = object : SeekablePlainSource {
+        override val size: Long = bytes.size.toLong()
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+            val pos = position.toInt()
+            if (pos >= bytes.size) return -1
+            val n = minOf(length, bytes.size - pos)
+            bytes.copyInto(buffer, offset, pos, pos + n)
+            return n
+        }
+        override fun close() {}
+    }
+
+    @Test
+    fun legacyEncodedNamesDecodeWithLegacyCharsetWhileUtf8FlagUsesUtf8() {
+        // 0xE9 is "é" in IBM437/ISO-8859-1 but invalid UTF-8; with the flag clear the
+        // parser must use the legacy code page instead of producing replacement chars.
+        val legacyName = byteArrayOf('c'.code.toByte(), 'a'.code.toByte(), 'f'.code.toByte(), 0xE9.toByte(), '.'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte())
+        val payload = byteArrayOf(1, 2, 3)
+        val legacyZip = buildRawStoredZip(legacyName, flags = 0, commentBytes = ByteArray(0), payload = payload)
+        val legacyEntries = VaultZipArchiveReader.parseEntries(seekableSource(legacyZip))
+        assertEquals(1, legacyEntries.size)
+        assertEquals("café.mp4", legacyEntries.first().path)
+
+        val utf8Name = "café.mp4".toByteArray(Charsets.UTF_8)
+        val utf8Zip = buildRawStoredZip(utf8Name, flags = 0x800, commentBytes = ByteArray(0), payload = payload)
+        val utf8Entries = VaultZipArchiveReader.parseEntries(seekableSource(utf8Zip))
+        assertEquals("café.mp4", utf8Entries.first().path)
+    }
+
+    @Test
+    fun archiveCommentIsOnlyTrustedAsMimeTypeWhenWellFormed() {
+        val payload = byteArrayOf(9, 9)
+        val name = "clip.bin".toByteArray(Charsets.UTF_8)
+        val hostile = "<img src=x onerror=alert(1)>".toByteArray(Charsets.UTF_8)
+        val hostileEntry = VaultZipArchiveReader.parseEntries(
+            seekableSource(buildRawStoredZip(name, 0x800, hostile, payload))
+        ).first()
+        assertFalse(
+            "Hostile archive comment must not become a MIME type",
+            hostileEntry.mimeType.contains("onerror")
+        )
+        assertEquals("application/octet-stream", hostileEntry.mimeType)
+
+        val good = "video/mp4".toByteArray(Charsets.UTF_8)
+        val goodEntry = VaultZipArchiveReader.parseEntries(
+            seekableSource(buildRawStoredZip(name, 0x800, good, payload))
+        ).first()
+        assertEquals("video/mp4", goodEntry.mimeType)
+    }
+
     @Test
     fun legacyV1VaultArchiveAndStreamingStoredMediaDataSourceWorkCleanly() {
         val session = repository.create(password)

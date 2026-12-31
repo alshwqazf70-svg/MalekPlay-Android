@@ -47,6 +47,14 @@ class AudioEffectsController {
     /** Legacy field name: approximate three-region PCM energy bars, not a 32-band FFT. */
     val pcmSpectrum: StateFlow<FloatArray> = softwareEqualizerProcessor.pcmSpectrum
 
+    /**
+     * Called both from the audio-effects screen's LaunchedEffect (main thread) and
+     * from startVisualizer/stopVisualizer/release (which hold this controller's
+     * monitor). Without the lock the two paths could interleave so that the UI
+     * turned capture off while release() turned it back on, leaving a released
+     * controller publishing a live spectrum.
+     */
+    @Synchronized
     fun setPcmSpectrumEnabled(enabled: Boolean) {
         softwareEqualizerProcessor.setSpectrumCaptureEnabled(enabled)
     }
@@ -166,6 +174,9 @@ class AudioEffectsController {
     fun release() {
         releaseSessionEffects()
         stopVisualizer()
+        // Drop any last captured frame even when capture had already been turned
+        // off, so a released controller never exposes stale spectrum bars.
+        softwareEqualizerProcessor.clearSpectrumSnapshot()
         _available.value = false
     }
 

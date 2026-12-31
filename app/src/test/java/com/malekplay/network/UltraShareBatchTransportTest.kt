@@ -436,7 +436,8 @@ class UltraShareBatchTransportTest {
                 port = 0,
                 pairingSecret = "123456789",
                 destinationDirectory = directory,
-                onListening = { if (!ready.isCompleted) ready.complete(it) }
+                onListening = { if (!ready.isCompleted) ready.complete(it) },
+                allowLoopbackForTest = true
             )
         }
         try {
@@ -465,7 +466,8 @@ class UltraShareBatchTransportTest {
                 destinationDirectory = directory,
                 onListening = { actualPort ->
                     if (!ready.isCompleted) ready.complete(actualPort)
-                }
+                },
+                allowLoopbackForTest = true
             )
         }
         try {

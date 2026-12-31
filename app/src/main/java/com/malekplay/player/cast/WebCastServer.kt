@@ -103,6 +103,11 @@ class WebCastServer internal constructor(
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var workers: ThreadPoolExecutor = LanNetworkSupport.createBoundedHttpExecutor("MalekWebCast")
+    // The accept loop needs a dedicated thread: it blocks in accept(). The
+    // viewer-reaping loop used to sit in the bounded HTTP worker pool and
+    // permanently held one of its slots, shrinking the pool's real capacity.
+    @Volatile private var acceptThread: Thread? = null
+    @Volatile private var viewerCleanupThread: Thread? = null
     @Volatile private var boundPort: Int = 0
     @Volatile private var boundAddress: Inet4Address? = null
 
@@ -168,7 +173,7 @@ class WebCastServer internal constructor(
             workers = LanNetworkSupport.createBoundedHttpExecutor("MalekWebCast")
         }
         running.set(true)
-        workers.execute {
+        acceptThread = Thread({
             while (running.get()) {
                 try {
                     val client = socket.accept()
@@ -193,8 +198,11 @@ class WebCastServer internal constructor(
                     if (running.get()) stop()
                 }
             }
+        }, "MalekWebCast-accept").apply {
+            isDaemon = true
+            start()
         }
-        workers.execute {
+        viewerCleanupThread = Thread({
             while (running.get()) {
                 try {
                     Thread.sleep(4_000L)
@@ -213,6 +221,9 @@ class WebCastServer internal constructor(
                 }
                 if (removedAny) publishUiState()
             }
+        }, "MalekWebCast-viewers").apply {
+            isDaemon = true
+            start()
         }
         publishUiState()
         return _state.value
@@ -230,6 +241,10 @@ class WebCastServer internal constructor(
         serverSocket = null
         boundPort = 0
         boundAddress = null
+        acceptThread?.interrupt()
+        acceptThread = null
+        viewerCleanupThread?.interrupt()
+        viewerCleanupThread = null
         activeSockets.toList().forEach { sock -> runCatching { sock.close() } }
         activeSockets.clear()
         if (wasRunning) {

@@ -42,6 +42,13 @@ from ultra_share_v2 import (
 
 MAX_HTTP_HEADER_NAME = 240
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+# Browser-side staged batches (/api/stage-v2) were only pruned when a *new*
+# upload arrived, so a user who staged files and closed the tab left the temp
+# copies on disk until the next upload. TTL + periodic sweep + byte cap bound them.
+STAGED_BATCH_TTL_SECONDS = 3600
+STAGED_BATCH_MAX_FILES = 512
+STAGED_BATCH_MAX_BYTES = 8 * 1024 * 1024 * 1024
+STAGED_BATCH_SWEEP_SECONDS = 60
 INLINE_MEDIA_EXTENSIONS = {
     ".mp4", ".m4v", ".webm", ".mov", ".mkv", ".ogv",
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac",
@@ -142,14 +149,22 @@ def validate_upload(host: str, pin: str, filename: str, size: int) -> tuple[str,
     if size < 0 or size > MAX_FILE_BYTES:
         raise ValueError("حجم الملف خارج الحد المدعوم.")
     clean_name = safe_name(filename)
+    if clean_name in {"", ".", ".."} or clean_name != filename.strip():
+        raise ValueError("اسم الملف غير صالح.")
     mime = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
-    if Path(clean_name).suffix.lower() in {".apk", ".pdf"} or mime.lower() in {
-        "application/pdf", "application/x-pdf",
+    suffix = Path(clean_name).suffix.lower()
+    # SVG is active content (script/foreignObject) and a stored XSS vector for the
+    # browser UI, so it is refused alongside APK and PDF. The V2 validator already
+    # blocks it; this keeps the browser upload path consistent.
+    if suffix in {".apk", ".pdf", ".svg"} or mime.lower() in {
+        "application/pdf", "application/x-pdf", "image/svg+xml",
         "application/vnd.android.package-archive",
     }:
-        raise ValueError("لا يمكن مشاركة ملفات APK أو PDF.")
+        raise ValueError("لا يمكن مشاركة ملفات APK أو PDF أو SVG.")
     if len(clean_name.encode("utf-8")) > MAX_HTTP_HEADER_NAME:
         raise ValueError("اسم الملف طويل جداً.")
+    if not isinstance(size, int) or isinstance(size, bool):
+        raise ValueError("حجم الملف غير صالح.")
     return host, pin, clean_name
 
 
@@ -177,6 +192,20 @@ def _parse_range_header(range_header: str, total_size: int) -> tuple[int, int] |
     return start, min(end, total_size - 1)
 
 
+def sweep_expired_staged_batches(staged_batches: dict, staged_lock: threading.Lock,
+                                 now: float | None = None) -> int:
+    """Drops staged browser batches older than the TTL; returns how many were removed."""
+    moment = time.time() if now is None else now
+    removed = []
+    with staged_lock:
+        for key, item in list(staged_batches.items()):
+            if moment - item["created_at"] > STAGED_BATCH_TTL_SECONDS:
+                removed.append(staged_batches.pop(key))
+    for item in removed:
+        shutil.rmtree(item["directory"], ignore_errors=True)
+    return len(removed)
+
+
 def _media_kind(name: str) -> str:
     ext = Path(name).suffix.lower()
     if ext in {".mp4", ".m4v", ".webm", ".mov", ".mkv", ".ogv"}:
@@ -196,6 +225,17 @@ def create_handler(output: Path, secret: str, transfer_port: int, v2_port: int,
     staged_batches: dict[str, dict] = {}
     staged_lock = threading.Lock()
     approvals = approval_queue or PairingApprovalQueue(auto_approve=False)
+
+    def staged_sweeper() -> None:
+        while True:
+            time.sleep(STAGED_BATCH_SWEEP_SECONDS)
+            try:
+                sweep_expired_staged_batches(staged_batches, staged_lock)
+            except Exception:
+                # A failing sweep must never kill the timer thread.
+                continue
+
+    threading.Thread(target=staged_sweeper, name="ultrashare-staged-sweeper", daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "MalekPlayUltraShare/2"
@@ -337,15 +377,22 @@ def create_handler(output: Path, secret: str, transfer_port: int, v2_port: int,
                     self.end_headers()
                     if size == 0:
                         return
-                    with candidate.open("rb") as stream:
-                        stream.seek(start)
-                        remaining = chunk_len
-                        while remaining > 0:
-                            block = stream.read(min(UPLOAD_CHUNK_BYTES, remaining))
-                            if not block:
-                                break
-                            self.wfile.write(block)
-                            remaining -= len(block)
+                    try:
+                        with candidate.open("rb") as stream:
+                            stream.seek(start)
+                            remaining = chunk_len
+                            while remaining > 0:
+                                block = stream.read(min(UPLOAD_CHUNK_BYTES, remaining))
+                                if not block:
+                                    break
+                                self.wfile.write(block)
+                                remaining -= len(block)
+                    except (BrokenPipeError, ConnectionResetError):
+                        # The browser seeked or closed the tab mid-stream. Headers and
+                        # body bytes are already on the wire, so an error page cannot
+                        # be written; just drop the connection quietly.
+                        self.close_connection = True
+                        return
                 except (OSError, ValueError):
                     self._json(404, {"ok": False, "error": "الملف غير موجود."})
                 return
@@ -450,15 +497,8 @@ def create_handler(output: Path, secret: str, transfer_port: int, v2_port: int,
                     except (ValueError, TypeError) as failure:
                         raise ValueError("معرّف دفعة المتصفح غير صالح.") from failure
                     now = time.time()
+                    sweep_expired_staged_batches(staged_batches, staged_lock, now)
                     with staged_lock:
-                        expired = [
-                            key for key, item in staged_batches.items()
-                            if now - item["created_at"] > 3600
-                        ]
-                        for key in expired:
-                            old = staged_batches.pop(key, None)
-                            if old:
-                                shutil.rmtree(old["directory"], ignore_errors=True)
                         batch = staged_batches.get(batch_id)
                         if batch is None:
                             directory = Path(tempfile.mkdtemp(prefix=".ultrashare-web-batch-", dir=output_root))
@@ -469,13 +509,18 @@ def create_handler(output: Path, secret: str, transfer_port: int, v2_port: int,
                             staged_batches[batch_id] = batch
                         elif batch["host"] != host or batch["pin"] != pin:
                             raise PermissionError("بيانات الهاتف أو رمز الاقتران تغيرت أثناء تجهيز الدفعة.")
-                        if len(batch["paths"]) >= 512:
-                            raise ValueError("الحد الأقصى للدفعة هو 512 ملفاً.")
+                        if len(batch["paths"]) >= STAGED_BATCH_MAX_FILES:
+                            raise ValueError(
+                                f"الحد الأقصى للدفعة هو {STAGED_BATCH_MAX_FILES} ملفاً."
+                            )
+                        if batch.get("bytes", 0) + length > STAGED_BATCH_MAX_BYTES:
+                            raise ValueError("حجم الدفعة المجهزة يتجاوز الحد الآمن للذاكرة المؤقتة.")
                         item_dir = batch["directory"] / f"item-{len(batch['paths']):04d}"
                         item_dir.mkdir(parents=True, exist_ok=False)
                         destination = item_dir / filename
                         os.replace(source, destination)
                         batch["paths"].append(destination)
+                        batch["bytes"] = batch.get("bytes", 0) + length
                         batch["created_at"] = now
                     self._json(200, {
                         "ok": True, "staged": len(batch["paths"]),

@@ -24,6 +24,12 @@ class WebDavClient {
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    /** Releases the pooled connections and dispatcher threads owned by this client. */
+    fun close() {
+        runCatching { http.dispatcher.executorService.shutdown() }
+        runCatching { http.connectionPool.evictAll() }
+    }
+
     suspend fun list(
         endpoint: String,
         path: String,
@@ -202,6 +208,20 @@ internal fun canonicalWebDavHrefPath(rawPath: String): String? = runCatching {
  * literal percent sign was decoded twice and could no longer be opened.
  * Returns null when the href fails the collection-boundary policy checks.
  */
+/**
+ * Extracts the encoded path of an absolute URL that [WebDavClient.list] already
+ * validated (same HTTPS authority as the profile, no user info/query/fragment).
+ * Unlike the former `URL(...).path` call this never decodes the path, so names
+ * containing literal percent escapes survive the single decode in
+ * [validateWebDavPath] and the profile-root prefix check in [webDavCollectionUrl].
+ */
+internal fun webDavPathFromAbsoluteUrl(url: URL): String? {
+    val raw = runCatching { url.toURI().rawPath }.getOrNull()
+    if (raw.isNullOrEmpty()) return null
+    val path = if (raw.startsWith('/')) raw else "/$raw"
+    return path.takeIf { canonicalWebDavHrefPath(it) != null }
+}
+
 internal fun webDavBrowsePathFromHref(href: String): String? {
     val trimmed = href.trim()
     if (trimmed.isEmpty()) return null
