@@ -316,12 +316,14 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
         canvas.drawBitmap(sourceBitmap, 0f, 28f, null)
         canvas.drawBitmap(enhancedBitmap, SIZE.toFloat(), 28f, null)
         val instrumentationContext = InstrumentationRegistry.getInstrumentation().context
-        val directory = File(instrumentationContext.filesDir, "video-enhancement-evidence")
-        check(directory.exists() || directory.mkdirs()) { "Could not create comparison output directory" }
-        File(directory, "$name.png").outputStream().use { stream ->
+        // Use Context's managed file API directly instead of creating a nested
+        // directory: Android's instrumentation package can have a different
+        // data-directory lifecycle from the target APK under emulator runners.
+        instrumentationContext.openFileOutput("$name.png", Context.MODE_PRIVATE).use { stream ->
             check(output.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
                 "Could not encode comparison PNG"
             }
+            stream.flush()
         }
         sourceBitmap.recycle()
         enhancedBitmap.recycle()
