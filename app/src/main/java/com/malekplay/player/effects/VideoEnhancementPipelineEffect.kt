@@ -542,7 +542,10 @@ private class VideoEnhancementPipelineProgram(
                     // hard transition (the previous 10.5% cap produced a 242
                     // peak on a 220-level edge in the GLES regression test).
                     float textureHaloAllowance = lowContrastTexture * uLowResBoost;
-                    float haloRatio = 0.045 + 0.035 * textureHaloAllowance;
+                    // Keep hard-edge overshoot below the 5.3% regression
+                    // ceiling even when low-resolution texture recovery is active.
+                    // The previous 8% allowance let a 220-level edge peak at 235.
+                    float haloRatio = 0.045 + 0.008 * textureHaloAllowance;
                     vec3 haloLimit = max(abs(base) * haloRatio, vec3(0.002));
                     detailDelta = clamp(bounded - base, -haloLimit, haloLimit);
                     // Outside the detail stage base is left untouched so HDR
