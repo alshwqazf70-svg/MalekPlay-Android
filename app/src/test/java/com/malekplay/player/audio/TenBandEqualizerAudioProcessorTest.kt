@@ -79,6 +79,46 @@ class TenBandEqualizerAudioProcessorTest {
     }
 
     @Test
+    fun repeatedIdenticalSettingsDoNotResetEffectMetrics() {
+        // The equalizer sheet calls the setters from a LaunchedEffect and on
+        // every slider event with the same values; an unchanged value must not
+        // clear the frame counter that proves the DSP is actually running.
+        val processor = TenBandEqualizerAudioProcessor()
+        processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        processor.setBandsMillibels(List(10) { index -> if (index == 5) 900 else 0 })
+        processor.setBassBoost(4)
+        processor.setLoudnessGain(3)
+
+        val input = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.nativeOrder())
+        repeat(480) { index ->
+            input.putShort((sin(2.0 * PI * 1_000.0 * index / 48_000.0) * 8_000.0).toInt().toShort())
+        }
+        input.flip()
+        processor.queueInput(input)
+        val framesAfterFirstBuffer = processor.metrics.value.effectFrames
+        assertTrue(framesAfterFirstBuffer > 0L)
+
+        processor.setBandsMillibels(List(10) { index -> if (index == 5) 900 else 0 })
+        processor.setBassBoost(4)
+        processor.setLoudnessGain(3)
+        assertEquals(framesAfterFirstBuffer, processor.metrics.value.effectFrames)
+
+        // A real change still restarts the counter.
+        processor.setLoudnessGain(4)
+        assertEquals(0L, processor.metrics.value.effectFrames)
+    }
+
+    @Test
+    fun disablingAnAlreadyDisabledSpectrumDoesNotRepublish() {
+        val processor = TenBandEqualizerAudioProcessor()
+        processor.setSpectrumCaptureEnabled(false)
+        val before = processor.pcmSpectrum.value
+        processor.setSpectrumCaptureEnabled(false)
+        assertTrue(before === processor.pcmSpectrum.value)
+    }
+
+    @Test
     fun pcmSpectrumEmitsEnergyWhenCaptureEnabledAndClearsWhenDisabled() {
         val processor = TenBandEqualizerAudioProcessor()
         processor.setSpectrumCaptureEnabled(true)

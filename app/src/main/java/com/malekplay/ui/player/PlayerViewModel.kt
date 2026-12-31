@@ -658,80 +658,100 @@ class PlayerViewModel @Inject constructor(
                 if (generation != videoEffectStateGeneration) return@addListener
                 val result = runCatching { future.get() }.getOrNull() ?: return@addListener
                 if (result.resultCode != SessionResult.RESULT_SUCCESS) return@addListener
-                val state = result.extras
-                val upscaling = state.getBoolean(PlaybackVideoEffects.KEY_STATE_UPSCALING, false)
-                val denoise = state.getBoolean(PlaybackVideoEffects.KEY_STATE_NOISE_REDUCTION, false)
-                val vibrance = state.getBoolean(PlaybackVideoEffects.KEY_STATE_VIBRANCE, false)
-                val aiBoost = state.getBoolean(PlaybackVideoEffects.KEY_STATE_AI_BOOST, false)
-                val bypassed = state.getBoolean(PlaybackVideoEffects.KEY_STATE_BYPASSED, false)
-                val customMode = state.getBoolean(PlaybackVideoEffects.KEY_STATE_CUSTOM_MODE, false)
-                val profile = VideoEnhancementProfile.fromWireValue(
-                    state.getString(PlaybackVideoEffects.KEY_STATE_PROFILE)
-                )
-                val effectiveProfile = VideoEnhancementProfile.fromWireValue(
-                    state.getString(PlaybackVideoEffects.KEY_STATE_EFFECTIVE_PROFILE)
-                )
-                val downgradeReason = state.getString(PlaybackVideoEffects.KEY_STATE_DOWNGRADE_REASON)
-                val gpuRecoveryCount = if (state.containsKey(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)) {
-                    state.getInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)
-                } else null
-                if (gpuRecoveryCounter.update(gpuRecoveryCount)) {
-                    _gpuRecoveryMessage.value =
-                        state.getString(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_MESSAGE)
-                }
-                _videoUpscalingEnabled.value = upscaling
-                _videoNoiseReductionEnabled.value = denoise
-                _videoVibranceEnabled.value = vibrance
-                _videoEnhancementBypassed.value = bypassed
-                _videoEnhancementCustomMode.value = customMode
-                _videoEnhancementProfile.value = profile
-                _videoEffectiveProfile.value = effectiveProfile
-                _videoDowngradeReason.value = downgradeReason
-                _videoEnhancementDiagnostics.value = VideoEnhancementDiagnostics(
-                    bridgeAttached = state.getBoolean(PlaybackVideoEffects.KEY_DIAG_BRIDGE_ATTACHED, false),
-                    upscalingSubmitted = state.getBoolean(PlaybackVideoEffects.KEY_DIAG_UPSCALE_SUBMITTED, false),
-                    denoiseDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_DENOISE_DRAWS, 0L),
-                    detailDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_DETAIL_DRAWS, 0L),
-                    totalShaderDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_TOTAL_DRAWS, 0L),
-                    lastEffect = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_EFFECT).orEmpty(),
-                    lastFailure = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_FAILURE),
-                    lastPresentationTimeUs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_PTS_US, -1L),
-                    rendererFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_RENDERER_FRAMES, 0L),
-                    averageProcessingOffsetUs = state.getLong(PlaybackVideoEffects.KEY_DIAG_AVG_OFFSET_US, 0L),
-                    droppedFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_DROPPED_FRAMES, 0L),
-                    upscalingEnabled = upscaling,
-                    noiseReductionEnabled = denoise,
-                    vibranceEnabled = vibrance,
-                    aiBoostEnabled = aiBoost,
-                    bypassed = bypassed,
-                    customMode = customMode,
-                    effectiveProfile = effectiveProfile,
-                    downgradeReason = downgradeReason,
-                    detailStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_DETAIL_STRENGTH, effectiveProfile.detailStrength),
-                    denoiseStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_DENOISE_STRENGTH, effectiveProfile.denoiseStrength),
-                    contrastBoost = state.getFloat(PlaybackVideoEffects.KEY_STATE_CONTRAST_BOOST, effectiveProfile.contrastBoost),
-                    vibranceStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_VIBRANCE_STRENGTH, effectiveProfile.vibranceStrength),
-                    programCreations = state.getLong(PlaybackVideoEffects.KEY_DIAG_PROGRAM_CREATIONS, 0L),
-                    configureCalls = state.getLong(PlaybackVideoEffects.KEY_DIAG_CONFIGURE_CALLS, 0L),
-                    drawFrameCalls = state.getLong(PlaybackVideoEffects.KEY_DIAG_DRAW_FRAME_CALLS, 0L),
-                    drawFrameSuccesses = state.getLong(PlaybackVideoEffects.KEY_DIAG_DRAW_FRAME_SUCCESSES, 0L),
-                    configuredWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_CONFIGURED_WIDTH, 0),
-                    configuredHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_CONFIGURED_HEIGHT, 0),
-                    pipelineStage = state.getString(PlaybackVideoEffects.KEY_DIAG_PIPELINE_STAGE).orEmpty(),
-                    renderedFirstFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_RENDERED_FIRST_FRAMES, 0L),
-                    lastRenderedOutput = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_RENDERED_OUTPUT).orEmpty(),
-                    lastRenderedFirstFrameTimeMs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_RENDER_TIME_MS, -1L),
-                    upscaleSkipReason = state.getString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON),
-                    lowResBoost = state.getFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, 0f),
-                    coverage = state.getFloat(PlaybackVideoEffects.KEY_DIAG_COVERAGE, 0f),
-                    sourceWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_WIDTH, 0),
-                    sourceHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_HEIGHT, 0),
-                    displayWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_WIDTH, 0),
-                    displayHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_HEIGHT, 0)
-                )
+                publishVideoEffectState(result.extras)
             },
             ContextCompat.getMainExecutor(app)
         )
+    }
+
+    /**
+     * Applies a service state bundle to the UI flows.
+     *
+     * Every custom-command response already carries the authoritative bundle,
+     * so listeners publish it directly instead of sending a second
+     * ACTION_GET_STATE round trip that returned the same values.
+     */
+    private fun publishVideoEffectState(state: Bundle) {
+        val upscaling = state.getBoolean(PlaybackVideoEffects.KEY_STATE_UPSCALING, false)
+        val denoise = state.getBoolean(PlaybackVideoEffects.KEY_STATE_NOISE_REDUCTION, false)
+        val vibrance = state.getBoolean(PlaybackVideoEffects.KEY_STATE_VIBRANCE, false)
+        val aiBoost = state.getBoolean(PlaybackVideoEffects.KEY_STATE_AI_BOOST, false)
+        val bypassed = state.getBoolean(PlaybackVideoEffects.KEY_STATE_BYPASSED, false)
+        val customMode = state.getBoolean(PlaybackVideoEffects.KEY_STATE_CUSTOM_MODE, false)
+        val profile = VideoEnhancementProfile.fromWireValue(
+            state.getString(PlaybackVideoEffects.KEY_STATE_PROFILE)
+        )
+        val effectiveProfile = VideoEnhancementProfile.fromWireValue(
+            state.getString(PlaybackVideoEffects.KEY_STATE_EFFECTIVE_PROFILE)
+        )
+        val downgradeReason = state.getString(PlaybackVideoEffects.KEY_STATE_DOWNGRADE_REASON)
+        val gpuRecoveryCount = if (state.containsKey(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)) {
+            state.getInt(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_COUNT)
+        } else null
+        if (gpuRecoveryCounter.update(gpuRecoveryCount)) {
+            _gpuRecoveryMessage.value =
+                state.getString(PlaybackVideoEffects.KEY_STATE_GPU_RECOVERY_MESSAGE)
+        }
+        _videoUpscalingEnabled.value = upscaling
+        _videoNoiseReductionEnabled.value = denoise
+        _videoVibranceEnabled.value = vibrance
+        _videoEnhancementBypassed.value = bypassed
+        _videoEnhancementCustomMode.value = customMode
+        _videoEnhancementProfile.value = profile
+        _videoEffectiveProfile.value = effectiveProfile
+        _videoDowngradeReason.value = downgradeReason
+        _videoEnhancementDiagnostics.value = VideoEnhancementDiagnostics(
+            bridgeAttached = state.getBoolean(PlaybackVideoEffects.KEY_DIAG_BRIDGE_ATTACHED, false),
+            upscalingSubmitted = state.getBoolean(PlaybackVideoEffects.KEY_DIAG_UPSCALE_SUBMITTED, false),
+            denoiseDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_DENOISE_DRAWS, 0L),
+            detailDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_DETAIL_DRAWS, 0L),
+            totalShaderDraws = state.getLong(PlaybackVideoEffects.KEY_DIAG_TOTAL_DRAWS, 0L),
+            lastEffect = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_EFFECT).orEmpty(),
+            lastFailure = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_FAILURE),
+            lastPresentationTimeUs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_PTS_US, -1L),
+            rendererFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_RENDERER_FRAMES, 0L),
+            averageProcessingOffsetUs = state.getLong(PlaybackVideoEffects.KEY_DIAG_AVG_OFFSET_US, 0L),
+            droppedFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_DROPPED_FRAMES, 0L),
+            upscalingEnabled = upscaling,
+            noiseReductionEnabled = denoise,
+            vibranceEnabled = vibrance,
+            aiBoostEnabled = aiBoost,
+            bypassed = bypassed,
+            customMode = customMode,
+            effectiveProfile = effectiveProfile,
+            downgradeReason = downgradeReason,
+            detailStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_DETAIL_STRENGTH, effectiveProfile.detailStrength),
+            denoiseStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_DENOISE_STRENGTH, effectiveProfile.denoiseStrength),
+            contrastBoost = state.getFloat(PlaybackVideoEffects.KEY_STATE_CONTRAST_BOOST, effectiveProfile.contrastBoost),
+            vibranceStrength = state.getFloat(PlaybackVideoEffects.KEY_STATE_VIBRANCE_STRENGTH, effectiveProfile.vibranceStrength),
+            programCreations = state.getLong(PlaybackVideoEffects.KEY_DIAG_PROGRAM_CREATIONS, 0L),
+            configureCalls = state.getLong(PlaybackVideoEffects.KEY_DIAG_CONFIGURE_CALLS, 0L),
+            drawFrameCalls = state.getLong(PlaybackVideoEffects.KEY_DIAG_DRAW_FRAME_CALLS, 0L),
+            drawFrameSuccesses = state.getLong(PlaybackVideoEffects.KEY_DIAG_DRAW_FRAME_SUCCESSES, 0L),
+            configuredWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_CONFIGURED_WIDTH, 0),
+            configuredHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_CONFIGURED_HEIGHT, 0),
+            pipelineStage = state.getString(PlaybackVideoEffects.KEY_DIAG_PIPELINE_STAGE).orEmpty(),
+            renderedFirstFrames = state.getLong(PlaybackVideoEffects.KEY_DIAG_RENDERED_FIRST_FRAMES, 0L),
+            lastRenderedOutput = state.getString(PlaybackVideoEffects.KEY_DIAG_LAST_RENDERED_OUTPUT).orEmpty(),
+            lastRenderedFirstFrameTimeMs = state.getLong(PlaybackVideoEffects.KEY_DIAG_LAST_RENDER_TIME_MS, -1L),
+            upscaleSkipReason = state.getString(PlaybackVideoEffects.KEY_DIAG_UPSCALE_REASON),
+            lowResBoost = state.getFloat(PlaybackVideoEffects.KEY_DIAG_LOW_RES_BOOST, 0f),
+            coverage = state.getFloat(PlaybackVideoEffects.KEY_DIAG_COVERAGE, 0f),
+            sourceWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_WIDTH, 0),
+            sourceHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_SOURCE_HEIGHT, 0),
+            displayWidth = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_WIDTH, 0),
+            displayHeight = state.getInt(PlaybackVideoEffects.KEY_DIAG_DISPLAY_HEIGHT, 0)
+        )
+    }
+
+    /**
+     * Publishes the state bundle returned by a command response and invalidates
+     * any older in-flight ACTION_GET_STATE answer so they cannot overwrite it.
+     */
+    private fun publishVideoEffectStateFromCommand(state: Bundle?) {
+        if (state == null) return
+        videoEffectStateGeneration++
+        publishVideoEffectState(state)
     }
 
     /** Reports the visible output, not a Google session's redirected decoder input. */
@@ -792,8 +812,10 @@ class PlayerViewModel @Inject constructor(
                 val result = runCatching { future.get() }.getOrNull()
                 if (result?.resultCode == SessionResult.RESULT_SUCCESS) {
                     _videoEnhancementCustomMode.value = customMode
+                    publishVideoEffectStateFromCommand(result.extras)
+                } else {
+                    refreshVideoEffectState()
                 }
-                refreshVideoEffectState()
             },
             ContextCompat.getMainExecutor(app)
         )
@@ -862,7 +884,7 @@ class PlayerViewModel @Inject constructor(
                         state.getBoolean(PlaybackVideoEffects.KEY_STATE_NOISE_REDUCTION, enabled)
                     _videoVibranceEnabled.value =
                         state.getBoolean(PlaybackVideoEffects.KEY_STATE_VIBRANCE, enabled && vibrance)
-                    refreshVideoEffectState()
+                    publishVideoEffectStateFromCommand(state)
                 } else {
                     _videoUpscalingError.value =
                         app.getString(com.malekplay.R.string.player_video_effect_unavailable)
@@ -890,11 +912,12 @@ class PlayerViewModel @Inject constructor(
         }
         future.addListener(
             {
-                val success = runCatching { future.get().resultCode == SessionResult.RESULT_SUCCESS }
-                    .getOrDefault(false)
+                val result = runCatching { future.get() }.getOrNull()
+                val success = result?.resultCode == SessionResult.RESULT_SUCCESS
                 if (success) _videoEnhancementProfile.value = profile
                 else _videoUpscalingError.value = app.getString(com.malekplay.R.string.player_video_effect_unavailable)
-                refreshVideoEffectState()
+                publishVideoEffectStateFromCommand(result?.extras)
+                if (!success) refreshVideoEffectState()
             },
             ContextCompat.getMainExecutor(app)
         )
@@ -919,7 +942,7 @@ class PlayerViewModel @Inject constructor(
                 val result = runCatching { future.get() }.getOrNull()
                 val success = result?.resultCode == SessionResult.RESULT_SUCCESS
                 publishState(enabled && success)
-                refreshVideoEffectState()
+                publishVideoEffectStateFromCommand(result?.extras)
                 if (!success) {
                     _videoUpscalingError.value = app.getString(com.malekplay.R.string.player_video_effect_unavailable)
                 }

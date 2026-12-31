@@ -3,6 +3,7 @@ package com.malekplay.player.effects
 import androidx.media3.common.util.UnstableApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -517,6 +518,11 @@ class VideoEnhancementPolicyTest {
 
         val bypassed = vibranceOnly.copy(bypassed = true)
         assertFalse(bypassed.hasActiveStage)
+        // Hold-to-compare must not detach the stage: the bypass is a shader
+        // uniform, so the Media3 effect list stays byte-identical while the
+        // compare button is pressed.
+        assertTrue(bypassed.hasAttachedStage)
+        assertTrue(vibranceOnly.hasAttachedStage)
     }
 
     // ---------------------------------------------------------------- resolution boost
@@ -661,6 +667,38 @@ class VideoEnhancementPolicyTest {
             )
         )
         assertFalse(effect.currentConfig().hasActiveStage)
+    }
+
+    @Test fun droppedFrameCapRecoveryStepsUpThenLiftsAndNeverSkips() {
+        // A burst sets ECONOMY; a clean window lifts it one step at a time so a
+        // return to full quality is gradual instead of a sudden re-stall.
+        assertTrue(VideoEnhancementCapRecoveryPolicy.isDue(20_000L))
+        assertFalse(VideoEnhancementCapRecoveryPolicy.isDue(19_999L))
+        assertEquals(
+            VideoEnhancementProfile.BALANCED,
+            VideoEnhancementCapRecoveryPolicy.nextCap(VideoEnhancementProfile.ECONOMY)
+        )
+        assertNull(VideoEnhancementCapRecoveryPolicy.nextCap(VideoEnhancementProfile.BALANCED))
+        assertNull(VideoEnhancementCapRecoveryPolicy.nextCap(VideoEnhancementProfile.ULTRA))
+        // The default window is the one production uses; isDue must key off it.
+        assertTrue(VideoEnhancementCapRecoveryPolicy.isDue(VideoEnhancementCapRecoveryPolicy.RECOVERY_WINDOW_MS))
+        assertFalse(VideoEnhancementCapRecoveryPolicy.isDue(VideoEnhancementCapRecoveryPolicy.RECOVERY_WINDOW_MS - 1L))
+        assertTrue(VideoEnhancementCapRecoveryPolicy.isDue(5L, recoveryWindowMs = 5L))
+        assertFalse(VideoEnhancementCapRecoveryPolicy.isDue(0L, recoveryWindowMs = 5L))
+        // recover() is the null-safe entry point the service calls: an
+        // unthrottled session stays unthrottled, a capped one steps up once.
+        assertNull(VideoEnhancementCapRecoveryPolicy.recover(null))
+        assertEquals(
+            VideoEnhancementProfile.BALANCED,
+            VideoEnhancementCapRecoveryPolicy.recover(VideoEnhancementProfile.ECONOMY)
+        )
+        assertNull(VideoEnhancementCapRecoveryPolicy.recover(VideoEnhancementProfile.BALANCED))
+    }
+
+    @Test fun capRecoveryWindowIsLongEnoughToAvoidPresetFlapping() {
+        // Shorter than the ~10 s diagnostics interval would let a burst and a
+        // recovery alternate within one log window.
+        assertTrue(VideoEnhancementCapRecoveryPolicy.RECOVERY_WINDOW_MS >= 10_000L)
     }
 
 }

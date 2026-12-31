@@ -52,6 +52,19 @@ data class VideoEnhancementPipelineConfig(
     // enhancement work running after every stage has been switched off.
     val hasActiveStage: Boolean
         get() = !bypassed && (denoiseEnabled || detailEnabled || aiBoostEnabled || vibranceStrength > 0f)
+
+    /**
+     * Whether this stage must stay in the Media3 effect graph.
+     *
+     * Unlike [hasActiveStage], the hold-to-compare `bypassed` flag is ignored:
+     * bypass is a shader uniform that turns every strength to pass-through, not
+     * a graph change. The stage stays attached so pressing and releasing the
+     * compare button never swaps the effect list (which rebuilt LanczosResample
+     * and, with upscaling off, fell back to emptyList() and forced a
+     * stop()/seekTo()/prepare() rebind of the player).
+     */
+    val hasAttachedStage: Boolean
+        get() = denoiseEnabled || detailEnabled || aiBoostEnabled || vibranceStrength > 0f
 }
 
 @UnstableApi
@@ -373,6 +386,13 @@ private class VideoEnhancementPipelineProgram(
                     // The branch is driven by a uniform, so the extra taps cost
                     // nothing whenever the detail stage is idle.
                     vec3 wideAverage = localAverage;
+                    // The macro kernel's own neighbours: they seed the wider
+                    // average AND the anti-ringing envelope below, because an
+                    // envelope limited to the 1-texel ring clipped every gain the
+                    // wide term produced (low-contrast detail was pinned to a
+                    // constant value independent of the preset).
+                    vec3 wideMin = min(min(n, s), min(e, w));
+                    vec3 wideMax = max(max(n, s), max(e, w));
                     if (uWideDetail > 0.5) {
                         // Radius scales with the magnification so the recovered
                         // structure sits at a spatial frequency the viewer can
@@ -384,6 +404,8 @@ private class VideoEnhancementPipelineProgram(
                         vec3 w2 = texture2D(uTexSampler, vTexSamplingCoord - vec2(r * d.x, 0.0)).rgb;
                         wideAverage = (localAverage * 0.62 +
                             (n2 + s2 + e2 + w2) * 0.095);
+                        wideMin = min(wideMin, min(min(n2, s2), min(e2, w2)));
+                        wideMax = max(wideMax, max(max(n2, s2), max(e2, w2)));
                     }
                     float y = max(luma(base), 0.0);
                     float localY = max(luma(localAverage), 0.0);
@@ -459,26 +481,42 @@ private class VideoEnhancementPipelineProgram(
                         (uClarityStrength * 0.85 + uDetailStrength * 0.22) *
                         macroGate * (1.0 - skinProtection * 0.6);
 
-                    // Anti-ringing envelope across the full 8-neighbor footprint.
-                    vec3 axialMin = min(min(n, s), min(e, w));
+                    // Anti-ringing envelope across the 8-neighbour ring, widened
+                    // to the macro kernel taps in low-contrast texture. The
+                    // narrow-only envelope clipped every gain the wide term
+                    // produced, so magnified low-contrast detail collapsed to the
+                    // same value for every preset; strong edges keep the strict
+                    // 1-texel footprint so their halo ceiling is unchanged.
+                    // The previous fixed 4.5% margin also clipped almost the
+                    // entire recovered signal on subtle fabric/skin/foliage
+                    // detail, making the enabled enhancement look unchanged even
+                    // though the shader ran.
+                    float lowContrastTexture = 1.0 - smoothstep(0.025, 0.22, localRange);
+                    vec3 narrowMin = min(min(n, s), min(e, w));
+                    vec3 narrowMax = max(max(n, s), max(e, w));
+                    vec3 axialMin = mix(narrowMin, wideMin, lowContrastTexture);
                     vec3 diagMin = min(min(ne, nw), min(se, sw));
                     vec3 neighborhoodMin = min(base, min(axialMin, diagMin));
-                    vec3 axialMax = max(max(n, s), max(e, w));
+                    vec3 axialMax = mix(narrowMax, wideMax, lowContrastTexture);
                     vec3 diagMax = max(max(ne, nw), max(se, sw));
                     vec3 neighborhoodMax = max(base, max(axialMax, diagMax));
                     vec3 neighborhoodRange = max(
                         neighborhoodMax - neighborhoodMin,
                         max(abs(base) * 0.008, vec3(0.0005))
                     );
-                    // Keep the strict 4.5% envelope on strong edges (where
-                    // extra gain creates halos), but relax it for low-contrast
-                    // texture in magnified low-resolution footage. The previous
-                    // fixed 4.5% margin clipped almost the entire recovered signal
-                    // on subtle fabric/skin/foliage detail, making the enabled
-                    // enhancement look unchanged even though the shader ran.
-                    float lowContrastTexture = 1.0 - smoothstep(0.025, 0.22, localRange);
+                    // The relaxed margin follows the requested gain: at zero
+                    // strength it collapses to the strict 4.5% envelope, while
+                    // a stronger preset may exceed the neighbourhood by more.
+                    // A fixed margin made ECONOMY/BALANCED/ULTRA converge to
+                    // the same pixel on low-contrast magnified texture.
+                    float requestedGain = clamp(
+                        max(uDetailStrength, uClarityStrength) * 0.85 +
+                            0.15 * uLowResBoost,
+                        0.0,
+                        1.6
+                    );
                     float envelopeMargin = 0.045 +
-                        0.075 * uLowResBoost * lowContrastTexture;
+                        0.075 * requestedGain * uLowResBoost * lowContrastTexture;
                     vec3 safeLow = neighborhoodMin - neighborhoodRange * envelopeMargin;
                     vec3 safeHigh = neighborhoodMax + neighborhoodRange * envelopeMargin;
                     vec3 bounded = clamp(sharpened, safeLow, safeHigh);

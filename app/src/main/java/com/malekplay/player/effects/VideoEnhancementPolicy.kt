@@ -205,6 +205,45 @@ object VideoEnhancementPolicy {
     }
 }
 
+/**
+ * Recovers from the dropped-frame performance ceiling.
+ *
+ * The ceiling is intentionally cheap to enter and expensive to leave: a single
+ * burst must not flap between presets, but a cap that is never lifted leaves a
+ * session stuck at ECONOMY for the rest of the item even after the GPU settled
+ * (for example after a one-off thumbnail/notification hiccup). One gentle step
+ * up is allowed after [recoveryWindowMs] without a new dropped-frame burst,
+ * and the cap is lifted entirely one step later. Because the cap starts at the
+ * last observed preset, recovery is at most two steps and always verifiable.
+ */
+object VideoEnhancementCapRecoveryPolicy {
+    const val RECOVERY_WINDOW_MS: Long = 20_000L
+
+    /**
+     * True once a full window elapsed with no new dropped-frame burst.
+     * The caller resets its timestamp after every step so recovery is spaced.
+     */
+    fun isDue(
+        elapsedWithoutDropsMs: Long,
+        recoveryWindowMs: Long = RECOVERY_WINDOW_MS
+    ): Boolean = elapsedWithoutDropsMs >= recoveryWindowMs
+
+    /** One step up from [cap]; null means the ceiling is lifted entirely. */
+    fun nextCap(cap: VideoEnhancementProfile): VideoEnhancementProfile? = when (cap) {
+        VideoEnhancementProfile.ECONOMY -> VideoEnhancementProfile.BALANCED
+        VideoEnhancementProfile.BALANCED -> null
+        VideoEnhancementProfile.ULTRA -> null
+    }
+
+    /**
+     * Cap to install after one clean window. `null` cap means enhancement was
+     * never throttled and stays unthrottled; otherwise [nextCap] steps it up
+     * once so recovery from ECONOMY takes two spaced windows instead of one.
+     */
+    fun recover(cap: VideoEnhancementProfile?): VideoEnhancementProfile? =
+        if (cap == null) null else nextCap(cap)
+}
+
 /** Display-sized upscaling target with a strict GPU texture budget. */
 data class VideoUpscaleTarget(val longEdge: Int, val shortEdge: Int)
 

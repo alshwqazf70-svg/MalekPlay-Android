@@ -42,6 +42,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.malekplay.core.ui.util.DecoderInfo
 import androidx.media3.effect.LanczosResample
+import com.malekplay.player.effects.VideoEnhancementCapRecoveryPolicy
 import com.malekplay.player.effects.VideoEnhancementProfile
 import com.malekplay.player.effects.VideoEnhancementPolicy
 import com.malekplay.player.effects.VideoEnhancementStage
@@ -147,6 +148,10 @@ class PlaybackService : MediaSessionService() {
     private var lastVideoProcessingLogAtMs = 0L
     private var videoEnhancementProfile = VideoEnhancementProfile.BALANCED
     @Volatile private var performanceQualityCap: VideoEnhancementProfile? = null
+    // Timestamp of the last cap change; kept for diagnostics and log context.
+    @Volatile private var performanceQualityCapSetAtMs = 0L
+    @Volatile private var lastDroppedFrameBurstAtMs = 0L
+    private var performanceCapRecoveryJob: Job? = null
     // GPU (video frame processor) failure recovery. A Media3 effect-pipeline
     // failure kills the whole player even though the plain hardware surface is
     // healthy, so the shader chain is torn down once per item and playback is
@@ -864,8 +869,11 @@ class PlaybackService : MediaSessionService() {
                     VideoEnhancementProfile.BALANCED
                 }
                 val currentCap = performanceQualityCap
+                val nowMs = android.os.SystemClock.elapsedRealtime()
                 if (currentCap == null || suggestedCap.ordinal < currentCap.ordinal) {
                     performanceQualityCap = suggestedCap
+                    performanceQualityCapSetAtMs = nowMs
+                    lastDroppedFrameBurstAtMs = nowMs
                     Log.w(TAG, "Video effects capped after dropped-frame burst: $droppedFrames")
                     // Analytics callbacks are not guaranteed to run on ExoPlayer's
                     // application looper, and applyVideoEnhancements() mutates the
@@ -874,7 +882,14 @@ class PlaybackService : MediaSessionService() {
                     runOnPlayerLooper {
                         if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
                     }
+                } else {
+                    // Another burst while a cap is already active: the recovery
+                    // window is a clean-run timer, so restart it even though the
+                    // cap itself does not move. Otherwise a burst at second 19 of
+                    // the window would still lift the cap a second later.
+                    lastDroppedFrameBurstAtMs = nowMs
                 }
+                if (performanceQualityCap != null) schedulePerformanceCapRecovery()
             }
         }
     }
@@ -897,6 +912,10 @@ class PlaybackService : MediaSessionService() {
             videoDecoderGeneration++
             publishDecoderState()
             performanceQualityCap = null
+            performanceQualityCapSetAtMs = 0L
+            lastDroppedFrameBurstAtMs = 0L
+            performanceCapRecoveryJob?.cancel()
+            performanceCapRecoveryJob = null
             lastObservedVideoTrackSignature = null
             // A new item gets its own single GPU-recovery attempt.
             gpuRecoveryRetriedMediaId = null
@@ -1126,6 +1145,45 @@ class PlaybackService : MediaSessionService() {
         if (videoEnhancementBypassed) {
             videoEnhancementBypassed = false
             Log.i(TAG, "Cleared stale hold-to-compare bypass before enabling enhancement")
+        }
+    }
+
+    /**
+     * Steps the dropped-frame ceiling back up after a clean recovery window.
+     *
+     * Without this the cap was permanent for the whole item: one burst of
+     * dropped frames silently pinned playback to ECONOMY even after the device
+     * cooled down or the one-off hiccup passed, and only skipping to the next
+     * video restored the user's preset. Any new burst cancels the pending
+     * recovery and pushes the deadline out again.
+     */
+    private fun schedulePerformanceCapRecovery() {
+        performanceCapRecoveryJob?.cancel()
+        performanceCapRecoveryJob = null
+        if (performanceQualityCap == null) return
+        performanceCapRecoveryJob = serviceScope.launch {
+            delay(VideoEnhancementCapRecoveryPolicy.RECOVERY_WINDOW_MS)
+            val currentCap = performanceQualityCap ?: return@launch
+            if (!hasAnyVideoEnhancementEnabled()) return@launch
+            // Re-check instead of trusting the delay alone: a new burst that
+            // arrived while this job slept must win, and the burst handler is
+            // not guaranteed to have cancelled us on the same looper turn.
+            val lastBurstAt = lastDroppedFrameBurstAtMs
+            if (lastBurstAt != 0L && !VideoEnhancementCapRecoveryPolicy.isDue(
+                    android.os.SystemClock.elapsedRealtime() - lastBurstAt
+                )
+            ) {
+                schedulePerformanceCapRecovery()
+                return@launch
+            }
+            val nextCap = VideoEnhancementCapRecoveryPolicy.recover(currentCap)
+            performanceQualityCap = nextCap
+            performanceQualityCapSetAtMs = android.os.SystemClock.elapsedRealtime()
+            Log.i(TAG, "Video effects cap recovered: $currentCap -> ${nextCap ?: "none"}")
+            runOnPlayerLooper {
+                if (hasAnyVideoEnhancementEnabled()) applyVideoEnhancements()
+            }
+            if (nextCap != null) serviceScope.launch { schedulePerformanceCapRecovery() }
         }
     }
 
@@ -1403,9 +1461,17 @@ class PlaybackService : MediaSessionService() {
         // source already filled the display) drew denoise frames whose detail
         // pass was a no-op - the exact "enhancement runs but nothing changes"
         // report. Vibrance-only stays a pure colour change.
+        // The detail stage only earns its 8-tap spatial pass when it actually
+        // has spatial work to do. Custom Vibrance-only used to satisfy the
+        // condition through videoCustomTuning and then executed the full
+        // spatial shader with zero strengths; a vibrance-only configuration
+        // now takes the shader's single-fetch colour path instead.
+        val hasSpatialStrengths = activeDetailStrength > 0.01f ||
+            activeContrastBoost > 0.01f ||
+            activeClarityStrength > 0.01f
         val detailStageActive = (videoUpscalingEnabled ||
             videoNoiseReductionEnabled ||
-            videoCustomTuning) && adaptive.detailScale > 0.04f
+            videoCustomTuning) && adaptive.detailScale > 0.04f && hasSpatialStrengths
         videoEnhancementPipeline?.update(
             VideoEnhancementPipelineConfig(
                 denoiseEnabled = false,
@@ -1507,12 +1573,22 @@ class PlaybackService : MediaSessionService() {
         // Omit inactive passes entirely, including high-resolution and thermal bypasses.
         VideoEnhancementPolicy.processingOrder(includeUpscale = lanczosEffect != null).forEach { stage ->
             when (stage) {
-                VideoEnhancementStage.DENOISE -> videoDenoisePipeline?.takeIf { it.currentConfig().hasActiveStage }?.let(effects::add)
+                // hasAttachedStage ignores the hold-to-compare bypass on purpose:
+                // bypass zeroes the shader uniforms instead of removing the stage
+                // from the graph, so the effect list (and Lanczos) never changes
+                // while the compare button is held.
+                VideoEnhancementStage.DENOISE -> videoDenoisePipeline?.takeIf { it.currentConfig().hasAttachedStage }?.let(effects::add)
                 VideoEnhancementStage.UPSCALE -> lanczosEffect?.let(effects::add)
-                VideoEnhancementStage.DETAIL -> videoEnhancementPipeline?.takeIf { it.currentConfig().hasActiveStage }?.let(effects::add)
+                VideoEnhancementStage.DETAIL -> videoEnhancementPipeline?.takeIf { it.currentConfig().hasAttachedStage }?.let(effects::add)
             }
         }
         val (appliedWidth, appliedHeight) = effectiveVideoSize()
+        // The hold-to-compare bypass is a shader uniform, not a graph change.
+        // It must never appear in this signature: previously every press and
+        // release changed hasActiveStage, forced setVideoEffects() with a
+        // different effect list (rebuilding LanczosResample) and, when
+        // upscaling was off, dropped the list to emptyList() - a full
+        // stop()/seekTo()/prepare() rebind for a momentary gesture.
         val signature = listOf(
             appliedWidth,
             appliedHeight,
@@ -1521,9 +1597,8 @@ class PlaybackService : MediaSessionService() {
             videoVibranceEnabled,
             videoAiBoostEnabled,
             videoCustomTuning,
-            videoEnhancementBypassed,
-            videoDenoisePipeline?.currentConfig()?.hasActiveStage,
-            videoEnhancementPipeline?.currentConfig()?.hasActiveStage,
+            videoDenoisePipeline?.currentConfig()?.hasAttachedStage,
+            videoEnhancementPipeline?.currentConfig()?.hasAttachedStage,
             (magnification * 1000f).toInt(),
             profile.wireValue,
             tuning.downgradeReason.orEmpty(),

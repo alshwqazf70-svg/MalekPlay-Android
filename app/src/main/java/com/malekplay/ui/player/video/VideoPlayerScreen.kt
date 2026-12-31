@@ -986,8 +986,18 @@ fun VideoPlayerScreen(
     LaunchedEffect(inPip) {
         if (!inPip) return@LaunchedEffect
         viewModel.setInternalGpuEnhancementEnabled(false)
+        // Also stop Smart AI: closing the bridge alone left googleAiEnabled
+        // true, so the googleAiEnabled effect immediately attached a new bridge
+        // inside the tiny PiP window and kept a hidden GPU session alive.
+        googleAiRequestVersion++
+        googleAiEnabled = false
+        internalAiFallback = false
+        internalAiFallbackPending = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) googleAiBridge?.close()
         googleAiBridge = null
+        googleAiState = GoogleMediaEnhancementState.DISABLED
+        googleAiProgress = 0
+        googleAiMessage = null
     }
 
     LaunchedEffect(internalAiFallback) {

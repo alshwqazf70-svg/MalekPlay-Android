@@ -82,16 +82,25 @@ fun VideoEnhancementSheet(
 ) {
     val anyEnabled = upscalingEnabled || noiseReductionEnabled || vibranceEnabled || smartAiEnabled
     var showFineTuning by remember(customMode) { mutableStateOf(customMode) }
-    var detailDraft by remember(customMode, requestedProfile, anyEnabled) {
+    // Drafts follow the service's authoritative strengths for the selected
+    // profile. They must NOT be keyed on customMode or anyEnabled: the first
+    // slider release sends a custom tuning command, which flips customMode to
+    // true before the service has answered with the new strengths, so that key
+    // change re-seeded every draft from stale state and snapped the thumb back
+    // mid-edit. Keying on the reported strength itself means the slider only
+    // re-seeds when the service value actually changes (profile switch, saved
+    // tuning applied, or the echo of this very commit, which carries the same
+    // value and therefore produces no visible jump).
+    var detailDraft by remember(requestedProfile, diagnostics.detailStrength) {
         mutableFloatStateOf(diagnostics.detailStrength.coerceIn(0f, 1.20f))
     }
-    var denoiseDraft by remember(customMode, requestedProfile, anyEnabled) {
+    var denoiseDraft by remember(requestedProfile, diagnostics.denoiseStrength) {
         mutableFloatStateOf(diagnostics.denoiseStrength.coerceIn(0f, 0.60f))
     }
-    var contrastDraft by remember(customMode, requestedProfile, anyEnabled) {
+    var contrastDraft by remember(requestedProfile, diagnostics.contrastBoost) {
         mutableFloatStateOf(diagnostics.contrastBoost.coerceIn(0f, 0.22f))
     }
-    var vibranceDraft by remember(customMode, requestedProfile, anyEnabled) {
+    var vibranceDraft by remember(requestedProfile, diagnostics.vibranceStrength) {
         mutableFloatStateOf(diagnostics.vibranceStrength.coerceIn(0f, 0.35f))
     }
     // The hold-to-compare surface only previews the original while the finger is
@@ -348,14 +357,18 @@ fun VideoEnhancementSheet(
             }
 
             if (showFineTuning) {
+                // Sliders update their draft on every pixel of movement but only
+                // send one MediaSession custom command when the finger lifts.
+                // Sending a command per drag event flooded the service with
+                // applyVideoEnhancements() calls and made the thumb stutter.
                 EnhancementSliderRow(
                     label = stringResource(R.string.player_video_enhancement_detail_slider),
                     value = detailDraft,
                     valueRange = 0f..1.20f,
                     percentScale = 100f / 1.20f,
-                    onValueChange = {
-                        detailDraft = it
-                        onApplyCustomTuning(denoiseDraft, it, contrastDraft, vibranceDraft)
+                    onValueChange = { detailDraft = it },
+                    onValueChangeFinished = {
+                        onApplyCustomTuning(denoiseDraft, detailDraft, contrastDraft, vibranceDraft)
                     }
                 )
                 EnhancementSliderRow(
@@ -363,9 +376,9 @@ fun VideoEnhancementSheet(
                     value = denoiseDraft,
                     valueRange = 0f..0.60f,
                     percentScale = 100f / 0.60f,
-                    onValueChange = {
-                        denoiseDraft = it
-                        onApplyCustomTuning(it, detailDraft, contrastDraft, vibranceDraft)
+                    onValueChange = { denoiseDraft = it },
+                    onValueChangeFinished = {
+                        onApplyCustomTuning(denoiseDraft, detailDraft, contrastDraft, vibranceDraft)
                     }
                 )
                 EnhancementSliderRow(
@@ -373,9 +386,9 @@ fun VideoEnhancementSheet(
                     value = contrastDraft,
                     valueRange = 0f..0.22f,
                     percentScale = 100f / 0.22f,
-                    onValueChange = {
-                        contrastDraft = it
-                        onApplyCustomTuning(denoiseDraft, detailDraft, it, vibranceDraft)
+                    onValueChange = { contrastDraft = it },
+                    onValueChangeFinished = {
+                        onApplyCustomTuning(denoiseDraft, detailDraft, contrastDraft, vibranceDraft)
                     }
                 )
                 EnhancementSliderRow(
@@ -383,9 +396,9 @@ fun VideoEnhancementSheet(
                     value = vibranceDraft,
                     valueRange = 0f..0.35f,
                     percentScale = 100f / 0.35f,
-                    onValueChange = {
-                        vibranceDraft = it
-                        onApplyCustomTuning(denoiseDraft, detailDraft, contrastDraft, it)
+                    onValueChange = { vibranceDraft = it },
+                    onValueChangeFinished = {
+                        onApplyCustomTuning(denoiseDraft, detailDraft, contrastDraft, vibranceDraft)
                     }
                 )
             }
@@ -436,7 +449,8 @@ private fun EnhancementSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     percentScale: Float,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -453,6 +467,7 @@ private fun EnhancementSliderRow(
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange
         )
     }

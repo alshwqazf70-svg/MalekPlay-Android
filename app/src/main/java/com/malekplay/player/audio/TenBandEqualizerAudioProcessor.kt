@@ -76,6 +76,10 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
     val pcmSpectrum: StateFlow<FloatArray> = _pcmSpectrum.asStateFlow()
 
     fun setSpectrumCaptureEnabled(enabled: Boolean) {
+        // The screens call this from LaunchedEffect on every recomposition that
+        // re-enters the key; skip the reset when capture is already off so the
+        // spectrum StateFlow is not republished with a fresh zero array.
+        if (!enabled && !spectrumCaptureEnabled) return
         spectrumCaptureEnabled = enabled
         if (!enabled) {
             spectrumSmoothed.fill(0f)
@@ -86,21 +90,30 @@ class TenBandEqualizerAudioProcessor : BaseAudioProcessor() {
     }
 
     fun setBandsMillibels(values: List<Int>) {
-        requestedBandsMb = IntArray(BAND_COUNT) { index ->
+        val next = IntArray(BAND_COUNT) { index ->
             values.getOrNull(index)?.coerceIn(MIN_BAND_MB, MAX_BAND_MB) ?: 0
         }
+        // The equalizer sheet emits one call per drag event. Rebuilding ten
+        // biquads and republishing a StateFlow for an unchanged list burned
+        // audio-thread time for nothing.
+        if (next.contentEquals(requestedBandsMb)) return
+        requestedBandsMb = next
         resetEffectMetrics()
         rebuildCoefficients()
     }
 
     fun setBassBoost(value: Int) {
-        bassBoostDb = value.coerceIn(0, MAX_BASS_BOOST_DB)
+        val next = value.coerceIn(0, MAX_BASS_BOOST_DB)
+        if (next == bassBoostDb) return
+        bassBoostDb = next
         resetEffectMetrics()
         rebuildCoefficients()
     }
 
     fun setLoudnessGain(value: Int) {
-        loudnessGainDb = value.coerceIn(0, MAX_LOUDNESS_DB)
+        val next = value.coerceIn(0, MAX_LOUDNESS_DB)
+        if (next == loudnessGainDb) return
+        loudnessGainDb = next
         linearGain = 10f.pow(loudnessGainDb / 20f)
         resetEffectMetrics()
     }

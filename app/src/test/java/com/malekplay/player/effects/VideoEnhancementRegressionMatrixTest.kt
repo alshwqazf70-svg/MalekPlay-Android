@@ -59,6 +59,9 @@ class VideoEnhancementRegressionMatrixTest {
             )
             assertTrue(enabled.hasActiveStage)
             assertFalse(enabled.copy(bypassed = true).hasActiveStage)
+            // The bypassed stage stays attached to the effect graph so releasing
+            // the compare gesture never triggers an effect-list rebuild.
+            assertTrue(enabled.copy(bypassed = true).hasAttachedStage)
         }
     }
 
