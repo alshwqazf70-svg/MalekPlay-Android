@@ -69,31 +69,10 @@ jobs:
           # A cold AVD on a 2-vCPU runner can need several minutes; a boot
           # timeout aborts the whole suite before any test runs.
           emulator-boot-timeout: 1200
-          script: |
-            set -o pipefail
-            adb shell getprop ro.build.version.sdk
-            adb shell getprop ro.product.model
-            # The emulator's own log explains an early exit (for example a
-            # rejected -accel flag) that otherwise only shows up as a boot
-            # timeout.
-            ls -t "${ANDROID_AVD_HOME:-$HOME/.android/avd}"/*.avd/*.log 2>/dev/null | head -1 \
-              | xargs -r -I{} sh -c 'echo "=== emulator log: {} ==="; tail -200 "{}"' || true
-            # Run the complete androidTest suite, not only the new video classes:
-            # this also exercises navigation, Room migrations, network/vault flows,
-            # Media3 frame processing, GLES pixel checks, and real MediaCodec playback.
-            status=0
-            ./gradlew --no-daemon --stacktrace --max-workers=2 :app:connectedDebugAndroidTest || status=$?
-            # Keep device-side evidence for failures; the emulator is destroyed
-            # when this step ends, so logcat cannot be collected afterwards.
-            if [ "$status" -ne 0 ]; then
-              mkdir -p emulator-diagnostics
-              adb shell getprop sys.boot_completed > emulator-diagnostics/boot-completed.txt 2>&1 || true
-              adb devices -l > emulator-diagnostics/devices.txt 2>&1 || true
-              adb logcat -d -v threadtime > emulator-diagnostics/logcat.txt 2>&1 || true
-              adb shell dumpsys media.codec > emulator-diagnostics/media-codec.txt 2>&1 || true
-              adb shell logcat -d -b crash > emulator-diagnostics/logcat-crash.txt 2>&1 || true
-            fi
-            exit "$status"
+          # The action runs each non-empty line of `script` in its own `sh -c`
+          # (src/script-parser.ts), so the logic lives in a shell script that is
+          # executed as a single line instead of an inline multi-line block.
+          script: bash .github/scripts/run-emulator-instrumentation.sh
 
       - name: Upload emulator instrumentation reports
         if: always()
