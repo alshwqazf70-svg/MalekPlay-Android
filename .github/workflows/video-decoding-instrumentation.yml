@@ -48,6 +48,9 @@ jobs:
           profile: pixel_2
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
+          # API 35 google_apis on a cold AVD can need more than the default 600 s to boot
+          # on a 2-core GitHub runner; a boot timeout aborts the whole suite before tests run.
+          emulator-boot-timeout: 1200
           script: |
             set -o pipefail
             adb shell getprop ro.build.version.sdk
