@@ -36,6 +36,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -254,6 +255,10 @@ class PlaybackService : MediaSessionService() {
                 context = this,
                 renderType = AssRenderType.EFFECTS_OPEN_GL,
                 dataSourceFactory = sharedPlaybackDataSourceFactory,
+                extractorsFactory = DefaultExtractorsFactory()
+                    // Constant-bitrate MP3/ADTS sources without Xing/VBRI headers were
+                    // not seekable, so long tracks could only restart from the beginning.
+                    .setConstantBitrateSeekingEnabled(true),
                 renderersFactory = renderersFactory,
                 assHandlerCallback = { handler -> assHandler = handler }
             )
@@ -408,10 +413,14 @@ class PlaybackService : MediaSessionService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val labels = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull { device ->
             when (device.type) {
-                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "سماعة الهاتف"
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "سماعة سلكية"
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth"
-                AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB"
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ->
+                    getString(R.string.player_equalizer_route_speaker)
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET ->
+                    getString(R.string.player_equalizer_route_wired)
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO ->
+                    getString(R.string.player_equalizer_route_bluetooth)
+                AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET ->
+                    getString(R.string.player_equalizer_route_usb)
                 else -> null
             }
         }.distinct()
@@ -419,7 +428,7 @@ class PlaybackService : MediaSessionService() {
         // currently selected route. The UI deliberately labels this as availability.
         audioEffectsController.updateOutputRoute(
             labels.takeIf { it.isNotEmpty() }?.joinToString(" • ")
-                ?: "لا توجد مخارج صوت معروفة"
+                ?: getString(R.string.player_equalizer_route_none)
         )
     }
 
@@ -1292,6 +1301,14 @@ class PlaybackService : MediaSessionService() {
             // this is only the initial fallback before Media3 reports its surface.
             val display = getSystemService(android.hardware.display.DisplayManager::class.java)
                 ?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return@runCatching
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Modes contain the physical resolution; the legacy getRealSize call
+                // is deprecated and can report the compat-scaled size instead.
+                display.mode?.takeIf { it.physicalWidth > 0 && it.physicalHeight > 0 }?.let {
+                    EnhancementDisplaySize.validSize(it.physicalWidth, it.physicalHeight)
+                        ?.let { size -> return size }
+                }
+            }
             val size = android.graphics.Point()
             @Suppress("DEPRECATION")
             display.getRealSize(size)
@@ -2018,7 +2035,7 @@ class PlaybackService : MediaSessionService() {
 
         // Never downgrade a configured WebDAV profile to an unauthenticated request.
         val credentials = credentialVault.load(profile.id)
-            ?: throw IOException("بيانات اعتماد WebDAV غير متاحة؛ أعد حفظ بيانات الدخول للمصدر")
+            ?: throw IOException(getString(R.string.webdav_credentials_missing))
 
         val authorization = Credentials.basic(
             credentials.first,

@@ -33,9 +33,7 @@ internal class VideoOutputGeometryObserver(
 
     private fun publish(available: Boolean = surface.isAttachedToWindow) {
         if (closed) return
-        val displaySize = Point()
-        @Suppress("DEPRECATION")
-        runCatching { surface.display?.getRealSize(displaySize) }
+        val displaySize = displayBounds()
         val geometry = listOf(
             if (available) surface.width else 0, if (available) surface.height else 0,
             displaySize.x, displaySize.y
@@ -43,6 +41,28 @@ internal class VideoOutputGeometryObserver(
         if (geometry == lastGeometry) return
         lastGeometry = geometry
         report(geometry[0], geometry[1], geometry[2], geometry[3])
+    }
+
+    /**
+     * Pixel bounds of the display the surface is shown on.
+     *
+     * WindowManager.currentWindowMetrics is the non-deprecated API (Android 11+)
+     * and reports the metrics of the display a non-activity context is attached
+     * to; the legacy Display path is only a fallback for older releases.
+     */
+    @Suppress("DEPRECATION")
+    private fun displayBounds(): Point {
+        val context = surface.context
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val windowManager = context.getSystemService(android.view.WindowManager::class.java)
+                val bounds = windowManager?.currentWindowMetrics?.bounds
+                if (bounds != null && !bounds.isEmpty) return Point(bounds.width(), bounds.height())
+            }
+        }
+        val displaySize = Point()
+        runCatching { surface.display?.getRealSize(displaySize) }
+        return displaySize
     }
 
     override fun close() {

@@ -1402,9 +1402,17 @@ private fun relativePath(protocol: NetworkProtocol, entryPath: String): String {
     return entryPath
 }
 
+/**
+ * Extensions Media3 can actually open.
+ *
+ * ASF containers (wma/wmv/asf) are deliberately absent: ExoPlayer ships no ASF
+ * extractor, so offering them only led to a generic playback failure after the
+ * user tapped a row. They stay visible in the listing but are not presented as
+ * playable media.
+ */
 private val MEDIA_EXTENSIONS = setOf(
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "3gp", "ts", "flv",
-    "mpg", "mpeg", "wmv", "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma"
+    "mpg", "mpeg", "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"
 )
 
 private fun isMediaFile(name: String): Boolean =

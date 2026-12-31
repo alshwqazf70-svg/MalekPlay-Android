@@ -80,7 +80,9 @@ fun guessMimeType(uri: Uri, providerMimeType: String? = null): String? {
         "mpg", "mpeg", "m2v" -> MimeTypes.VIDEO_MPEG
         "ts", "m2ts", "mts" -> "video/mp2t"
         "3gp", "3g2" -> "video/3gpp"
-        "wmv" -> "video/x-ms-wmv"
+        // ExoPlayer has no ASF extractor; sniffing the extension would report a
+        // container it cannot demux, so let the mime resolver answer instead.
+        "wmv" -> null
         "flv" -> "video/x-flv"
         "f4v" -> "video/mp4"
         "mp3" -> MimeTypes.AUDIO_MPEG

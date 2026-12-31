@@ -1,5 +1,6 @@
 package com.malekplay.player.audio
 
+import android.content.Context
 import android.media.audiofx.Virtualizer
 import android.util.Log
 import com.malekplay.domain.model.EqualizerPreset
@@ -12,7 +13,18 @@ private const val TAG = "AudioEffects"
 
 /** Owns software DSP and the optional platform virtualizer for one Media3 session. */
 @UnstableApi
-class AudioEffectsController {
+class AudioEffectsController(
+    /** Only used to localise the route label; unit tests construct this without a Context. */
+    private val context: Context? = null
+) {
+
+    private val detectingLabel: String
+        get() = context?.getString(com.malekplay.R.string.player_equalizer_route_detecting)
+            ?: "Detecting audio output"
+
+    private val unknownLabel: String
+        get() = context?.getString(com.malekplay.R.string.player_equalizer_route_unknown)
+            ?: "Unknown audio output"
 
     private var virtualizer: Virtualizer? = null
     private var currentSessionId = 0
@@ -38,7 +50,7 @@ class AudioEffectsController {
     private val _virtualizerSupported = MutableStateFlow(false)
     val virtualizerSupported: StateFlow<Boolean> = _virtualizerSupported.asStateFlow()
 
-    private val _outputRouteLabel = MutableStateFlow("جارٍ اكتشاف مخرج الصوت")
+    private val _outputRouteLabel = MutableStateFlow(detectingLabel)
     val outputRouteLabel: StateFlow<String> = _outputRouteLabel.asStateFlow()
 
     val processingMetrics: StateFlow<TenBandEqualizerAudioProcessor.Metrics> =
@@ -157,7 +169,7 @@ class AudioEffectsController {
 
     /** Called by PlaybackService when Android reports a change in connected outputs. */
     fun updateOutputRoute(label: String) {
-        _outputRouteLabel.value = label.ifBlank { "مخرج صوت غير معروف" }
+        _outputRouteLabel.value = label.ifBlank { unknownLabel }
     }
 
     @Synchronized

@@ -108,18 +108,13 @@ class MainActivity : ComponentActivity() {
 
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("تجهيز MalekPlayer")
-            .setMessage(
-                "لإظهار جميع الفيديوهات والموسيقى الموجودة على هاتفك، امنح MalekPlayer صلاحية الوصول الكامل " +
-                    "إلى الفيديو والصوت عند ظهور نافذة Android، واختر «السماح بالكل» بدل تحديد ملفات فقط. " +
-                    "قد يظهر خيار الوصول المحدود في Android 14 وما بعده. " +
-                    "لن يصل التطبيق إلى الكاميرا أو الميكروفون إلا عند استخدام ميزتي QR ومحلل الصوت."
-            )
-            .setPositiveButton("متابعة ومنح الأذونات") { _, _ ->
+            .setTitle(getString(R.string.permission_setup_title))
+            .setMessage(getString(R.string.permission_setup_message))
+            .setPositiveButton(getString(R.string.permission_setup_continue)) { _, _ ->
                 activeDialog = null
                 requestRuntimePermissions()
             }
-            .setNegativeButton("لاحقاً", null)
+            .setNegativeButton(getString(R.string.permission_setup_later), null)
             .setCancelable(false)
             .show()
             .also { activeDialog = it }
@@ -163,15 +158,17 @@ class MainActivity : ComponentActivity() {
         if (!hasFullLibraryAccess) {
             activeDialog?.dismiss()
             activeDialog = AlertDialog.Builder(this)
-                .setTitle("السماح بعرض جميع الوسائط")
+                .setTitle(getString(R.string.permission_full_access_title))
                 .setMessage(
-                    if (MediaPermissions.hasPartialAccess(this)) {
-                        "الوصول الحالي محدود بالفيديوهات التي اخترتها فقط. لعرض مكتبة الفيديوهات كاملة، افتح إعدادات MalekPlayer وغيّر صلاحية الفيديو إلى السماح الكامل، وتأكد من السماح بالموسيقى والصوت أيضًا."
-                    } else {
-                        "لم يحصل MalekPlayer على صلاحية الفيديو والصوت كاملة. افتح إعدادات التطبيق واسمح بالوصول إلى الفيديوهات والموسيقى حتى تظهر مكتبتك بشكل كامل."
-                    }
+                    getString(
+                        if (MediaPermissions.hasPartialAccess(this)) {
+                            R.string.permission_full_access_partial
+                        } else {
+                            R.string.permission_full_access_missing
+                        }
+                    )
                 )
-                .setPositiveButton("فتح إعدادات الصلاحيات") { _, _ ->
+                .setPositiveButton(getString(R.string.permission_open_settings)) { _, _ ->
                     activeDialog = null
                     startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -179,7 +176,7 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
-                .setNegativeButton("لاحقاً") { _, _ -> activeDialog = null }
+                .setNegativeButton(getString(R.string.permission_setup_later)) { _, _ -> activeDialog = null }
                 .show()
                 .also { activeDialog = it }
         }

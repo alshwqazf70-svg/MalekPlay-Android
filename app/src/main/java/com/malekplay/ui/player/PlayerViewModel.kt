@@ -27,6 +27,7 @@ import com.malekplay.data.repository.MediaRepository
 import com.malekplay.data.repository.UserDataRepository
 import com.malekplay.domain.model.LibraryItem
 import com.malekplay.domain.model.MediaItem as DomainMedia
+import com.malekplay.data.preferences.SettingsRepository
 import com.malekplay.domain.model.PlayerSettings
 import com.malekplay.network.DiscoveredNetworkDevice
 import com.malekplay.network.DlnaRendererClient
@@ -176,7 +177,8 @@ class PlayerViewModel @Inject constructor(
     val pipController: PipController,
     private val onlineSubtitleRepository: OnlineSubtitleRepository,
     private val subtitleTranslationEngine: SubtitleTranslationEngine,
-    private val dlnaPlaybackController: DlnaPlaybackController
+    private val dlnaPlaybackController: DlnaPlaybackController,
+    private val settingsRepository: SettingsRepository
 ) : ViewModel() {
 
     private val _controller = MutableStateFlow<MediaController?>(null)
@@ -360,6 +362,7 @@ class PlayerViewModel @Inject constructor(
 
     private val parentalControl by lazy(LazyThreadSafetyMode.NONE) { ParentalControlManager(app) }
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private var savedEnhancementApplied = false
     private var tickerJob: Job? = null
     private var videoDiagnosticsPollingJob: Job? = null
     private var dlnaPollingJob: Job? = null
@@ -437,6 +440,7 @@ class PlayerViewModel @Inject constructor(
                     gpuRecoveryCounter.reset()
                     _gpuRecoveryMessage.value = null
                     refreshVideoEffectState()
+                    restoreRememberedEnhancement()
                     if (connected.isPlaying) startTicker()
                 } else {
                     // Clear so a later connect() can retry instead of returning early.
@@ -573,7 +577,7 @@ class PlayerViewModel @Inject constructor(
                 "Playback failed: code=${error.errorCodeName}, causes=${causeTypes.ifBlank { "none" }}"
             )
             val playbackFailure =
-                "تعذّر تشغيل هذا الفيديو. قد تكون الصيغة أو وحدة فك الترميز غير متوافقة؛ حاول تشغيله مرة أخرى."
+                app.getString(com.malekplay.R.string.error_playback_failed)
             playbackFailureMessage = playbackFailure
             _playerError.value = playbackFailure
         }
@@ -821,7 +825,27 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
-    fun applySavedVideoEnhancement(settings: PlayerSettings) {
+    /**
+     * Restores the enhancement configuration the viewer chose to remember.
+     *
+     * The service owns the effect graph, so it can only be restored after a
+     * session is connected; before that every custom command has no target.
+     * Called once per connection from the controller callback and guarded by
+     * [savedEnhancementApplied] so the initial state refresh is not overwritten
+     * again on later reconnects.
+     */
+    private fun restoreRememberedEnhancement() {
+        if (savedEnhancementApplied) return
+        savedEnhancementApplied = true
+        viewModelScope.launch {
+            val settings = runCatching {
+                settingsRepository.settings.first()
+            }.getOrNull() ?: return@launch
+            if (_controller.value != null) applySavedVideoEnhancement(settings)
+        }
+    }
+
+    private fun applySavedVideoEnhancement(settings: PlayerSettings) {
         if (!settings.rememberVideoEnhancement) return
         if (!settings.videoEnhancementEnabled) {
             setInternalGpuEnhancementEnabled(false)
@@ -989,7 +1013,7 @@ class PlayerViewModel @Inject constructor(
         } else items
         val safeIndex = safeItems.indexOfFirst { it.id == requestedMediaId }
         if (safeIndex < 0) {
-            _playerError.value = "هذا المحتوى غير معتمد في وضع الأطفال."
+            _playerError.value = app.getString(com.malekplay.R.string.error_kids_content_not_approved)
             return
         }
         _queue.value = safeItems
@@ -1056,7 +1080,7 @@ class PlayerViewModel @Inject constructor(
         }
         playbackGeneration++
         if (parentalControl.isEnabled) {
-            _playerError.value = "في وضع الأطفال يمكن تشغيل المحتوى الذي اعتمده الوالد فقط."
+            _playerError.value = app.getString(com.malekplay.R.string.error_kids_parent_approval_only)
             return
         }
         val player = _controller.value ?: return
@@ -1095,7 +1119,7 @@ class PlayerViewModel @Inject constructor(
                 val player = _controller.value
                 val item = player?.currentMediaItem
                 if (player == null || item == null) {
-                    publishDlnaError("مشغل الفيديو غير جاهز أو لا يوجد فيديو حالي.")
+                    publishDlnaError(app.getString(com.malekplay.R.string.error_player_not_ready))
                     return@withLock
                 }
                 val previous = _dlnaPlayback.value.activeDevice
@@ -1141,7 +1165,7 @@ class PlayerViewModel @Inject constructor(
                         activeDevice = previousStillActive,
                         isConnected = previousStillActive != null,
                         errorMessage = error.message?.takeIf { it.isNotBlank() }
-                            ?: "تعذر إرسال الفيديو إلى التلفزيون."
+                            ?: app.getString(com.malekplay.R.string.error_dlna_cast_failed)
                     ))
                 }
             }
@@ -1161,7 +1185,7 @@ class PlayerViewModel @Inject constructor(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    publishDlnaCommandFailure(error, "تعذر التحكم بالتلفزيون.")
+                    publishDlnaCommandFailure(error, app.getString(com.malekplay.R.string.error_dlna_control_failed))
                 }
             }
         }
@@ -1184,7 +1208,7 @@ class PlayerViewModel @Inject constructor(
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(
                         capabilities = dlnaPlaybackController.capabilitiesFor(requested)
                     )
-                    publishDlnaCommandFailure(error, "تعذر تغيير موضع الفيديو على التلفزيون.")
+                    publishDlnaCommandFailure(error, app.getString(com.malekplay.R.string.error_dlna_seek_failed))
                 }
             }
         }
@@ -1212,7 +1236,7 @@ class PlayerViewModel @Inject constructor(
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(
                         capabilities = dlnaPlaybackController.capabilitiesFor(requested)
                     )
-                    publishDlnaCommandFailure(error, "تعذر تغيير موضع الفيديو على التلفزيون.")
+                    publishDlnaCommandFailure(error, app.getString(com.malekplay.R.string.error_dlna_seek_failed))
                 }
             }
         }
@@ -1236,7 +1260,7 @@ class PlayerViewModel @Inject constructor(
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(
                         capabilities = dlnaPlaybackController.capabilitiesFor(requested)
                     )
-                    publishDlnaError(err.message ?: "لا يدعم هذا التلفزيون التحكم في الصوت عن بُعد.")
+                    publishDlnaError(err.message ?: app.getString(com.malekplay.R.string.error_dlna_volume_unsupported))
                 }
             }
         }
@@ -1257,7 +1281,7 @@ class PlayerViewModel @Inject constructor(
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(
                         capabilities = dlnaPlaybackController.capabilitiesFor(requested)
                     )
-                    publishDlnaError(err.message ?: "لا يدعم هذا التلفزيون كتم الصوت عن بُعد.")
+                    publishDlnaError(err.message ?: app.getString(com.malekplay.R.string.error_dlna_mute_unsupported))
                 }
             }
         }
@@ -1273,7 +1297,7 @@ class PlayerViewModel @Inject constructor(
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                publishDlnaError(err.message ?: "تعذر بدء البث إلى الكمبيوتر.")
+                publishDlnaError(err.message ?: app.getString(com.malekplay.R.string.error_dlna_webcast_failed))
             }
         }
     }
@@ -1383,7 +1407,7 @@ class PlayerViewModel @Inject constructor(
                     _dlnaPlayback.value = _dlnaPlayback.value.copy(
                         isConnected = false,
                         errorMessage = stopFailure.message?.takeIf { it.isNotBlank() }
-                            ?: "تعذر تأكيد إيقاف التشغيل على التلفزيون؛ قد يستمر العرض عن بُعد."
+                            ?: app.getString(com.malekplay.R.string.error_dlna_stop_unconfirmed)
                     )
                     startDlnaPolling(requested)
                 }
@@ -1440,7 +1464,7 @@ class PlayerViewModel @Inject constructor(
                     if (consecutiveFailures >= DLNA_FAILURES_BEFORE_DISCONNECT) {
                         _dlnaPlayback.value = _dlnaPlayback.value.copy(
                             isConnected = false,
-                            errorMessage = "انقطع الاتصال بالتلفزيون. سيحاول MalekPlay إعادة الاتصال تلقائيًا."
+                            errorMessage = app.getString(com.malekplay.R.string.error_dlna_disconnected)
                         )
                     }
                 }
@@ -2387,12 +2411,12 @@ class PlayerViewModel @Inject constructor(
             .onSuccess {
                 _onlineSubtitleCredentialsReady.value = true
                 _onlineSubtitleError.value = null
-                android.widget.Toast.makeText(app, "تم حفظ بيانات OpenSubtitles بأمان", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(app, com.malekplay.R.string.subtitle_credentials_saved, android.widget.Toast.LENGTH_SHORT).show()
             }
             .onFailure { err ->
                 SubtitleErrorMapper.logFailure(SubtitlePipelineStage.SEARCH, err, provider = "opensubtitles", detail = "saveCredentials")
                 _onlineSubtitleError.value = SubtitleErrorMapper.sanitizeCandidateText(err.message)
-                    ?: "تعذر حفظ بيانات الخدمة"
+                    ?: app.getString(com.malekplay.R.string.error_credentials_save_failed)
             }
     }
 

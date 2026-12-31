@@ -39,6 +39,23 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v5
 
+      # The Android emulator needs KVM. /dev/kvm exists on GitHub-hosted Linux
+      # runners, but the runner user is not in the owning group, so
+      # reactivecircus/android-emulator-runner's `disable-linux-hw-accel: auto`
+      # detection appended `-accel off`. Modern emulator builds reject software
+      # CPU emulation ("A hardware CPU accelerator is required"), exit
+      # immediately, and the job then fails with "Timeout waiting for emulator
+      # to boot." after the full boot timeout. Opening /dev/kvm for everyone
+      # keeps hardware acceleration on.
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm && echo "KVM is readable" || echo "::warning::KVM is not readable by $(id -un)"
+
       - name: Run real MediaCodec playback tests on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -46,19 +63,37 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          # API 35 google_apis on a cold AVD can need more than the default 600 s to boot
-          # on a 2-core GitHub runner; a boot timeout aborts the whole suite before tests run.
+          # A cold AVD on a 2-vCPU runner can need several minutes; a boot
+          # timeout aborts the whole suite before any test runs.
           emulator-boot-timeout: 1200
           script: |
             set -o pipefail
             adb shell getprop ro.build.version.sdk
             adb shell getprop ro.product.model
+            # The emulator's own log explains an early exit (for example a
+            # rejected -accel flag) that otherwise only shows up as a boot
+            # timeout.
+            ls -t "${ANDROID_AVD_HOME:-$HOME/.android/avd}"/*.avd/*.log 2>/dev/null | head -1 \
+              | xargs -r -I{} sh -c 'echo "=== emulator log: {} ==="; tail -200 "{}"' || true
             # Run the complete androidTest suite, not only the new video classes:
             # this also exercises navigation, Room migrations, network/vault flows,
             # Media3 frame processing, GLES pixel checks, and real MediaCodec playback.
-            ./gradlew --no-daemon --stacktrace --max-workers=2 :app:connectedDebugAndroidTest
+            status=0
+            ./gradlew --no-daemon --stacktrace --max-workers=2 :app:connectedDebugAndroidTest || status=$?
+            # Keep device-side evidence for failures; the emulator is destroyed
+            # when this step ends, so logcat cannot be collected afterwards.
+            if [ "$status" -ne 0 ]; then
+              mkdir -p emulator-diagnostics
+              adb shell getprop sys.boot_completed > emulator-diagnostics/boot-completed.txt 2>&1 || true
+              adb devices -l > emulator-diagnostics/devices.txt 2>&1 || true
+              adb logcat -d -v threadtime > emulator-diagnostics/logcat.txt 2>&1 || true
+              adb shell dumpsys media.codec > emulator-diagnostics/media-codec.txt 2>&1 || true
+              adb shell logcat -d -b crash > emulator-diagnostics/logcat-crash.txt 2>&1 || true
+            fi
+            exit "$status"
 
       - name: Upload emulator instrumentation reports
         if: always()
@@ -68,5 +103,6 @@ jobs:
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
+            emulator-diagnostics/
           if-no-files-found: warn
           retention-days: 14

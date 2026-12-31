@@ -219,7 +219,7 @@ fun TrackPickerSheet(
 @Composable
 fun StatsSheet(
     stats: PlaybackStats,
-    displayHdrCapabilities: String = "غير متاح",
+    displayHdrCapabilities: String = "—",
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
@@ -242,8 +242,8 @@ fun StatsSheet(
             stats.videoDecoderError?.let { StatsRow(stringResource(R.string.stats_decoder_error), it) }
             StatsRow(stringResource(R.string.stats_resolution),
                 if (stats.width > 0) "${stats.width}×${stats.height}" else "—")
-            StatsRow("صيغة HDR للفيديو", HdrInfoPolicy.streamFormat(stats.videoCodecs, stats.videoColorTransfer))
-            StatsRow("قدرات HDR المعلنة للشاشة", displayHdrCapabilities)
+            StatsRow(stringResource(R.string.player_hdr_stream_format), HdrInfoPolicy.streamFormat(stats.videoCodecs, stats.videoColorTransfer))
+            StatsRow(stringResource(R.string.player_hdr_display_capabilities), displayHdrCapabilities)
             StatsRow(stringResource(R.string.stats_fps),
                 if (stats.frameRate > 0f) "%.2f fps".format(stats.frameRate) else "—")
             StatsRow(stringResource(R.string.stats_video), stats.videoCodec)
@@ -392,7 +392,7 @@ fun EqualizerSheet(
                 modifier = Modifier.padding(vertical = 8.dp)
             )
             Text(
-                "المخارج المتاحة: $outputRouteLabel",
+                stringResource(R.string.player_equalizer_available_outputs, outputRouteLabel),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
             )
@@ -404,7 +404,7 @@ fun EqualizerSheet(
             )
             if (!available) {
                 Text(
-                    "سيتم تفعيل المعالجة عند بدء جلسة تشغيل صوتية. يمكنك ضبط الإعدادات الآن.",
+                    stringResource(R.string.player_equalizer_session_pending),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp
                 )
@@ -452,7 +452,11 @@ fun EqualizerSheet(
                 value = virtualizer.toFloat(),
                 range = 0f..1000f,
                 enabled = !available || virtualizerSupported,
-                status = when { !available -> "سيتم فحص الدعم عند بدء التشغيل"; !virtualizerSupported -> "غير مدعوم في جلسة الصوت الحالية"; else -> null }
+                status = when {
+                    !available -> stringResource(R.string.player_equalizer_virtualizer_pending)
+                    !virtualizerSupported -> stringResource(R.string.player_equalizer_virtualizer_unsupported)
+                    else -> null
+                }
             ) { onVirtualizer(it.toInt()) }
             EffectSlider("Loudness (dB)", loudness.toFloat(), 0f..12f) { onLoudness(it.toInt()) }
         }

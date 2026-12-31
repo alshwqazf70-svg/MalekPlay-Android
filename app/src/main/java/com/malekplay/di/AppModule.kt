@@ -129,5 +129,7 @@ object AppModule {
     @Provides
     @Singleton
     @UnstableApi
-    fun provideAudioEffectsController(): AudioEffectsController = AudioEffectsController()
+    fun provideAudioEffectsController(
+        @ApplicationContext context: Context
+    ): AudioEffectsController = AudioEffectsController(context)
 }

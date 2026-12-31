@@ -69,6 +69,8 @@ class GoogleMediaEnhancementPlayerBridge(
     private var activeRotationDegrees = 0
     private var activePixelWidthHeightRatio = 1f
     private var retryBlocked = false
+    private var blockedPlan: GoogleVideoEnhancementPlan? = null
+    private var blockedPresentationSize: Pair<Int, Int>? = null
     private var activePlan: GoogleVideoEnhancementPlan? = null
     private var activePresentationSize: Pair<Int, Int>? = null
     private val powerManager = appContext.getSystemService(android.os.PowerManager::class.java)
@@ -85,7 +87,7 @@ class GoogleMediaEnhancementPlayerBridge(
         override fun surfaceCreated(holder: SurfaceHolder) {
             // A newly created output surface is a fresh opportunity after a prior
             // surface/session failure; do not leave the bridge permanently retry-blocked.
-            retryBlocked = false
+            clearRetryBlock()
             scheduleStart()
         }
 
@@ -94,7 +96,7 @@ class GoogleMediaEnhancementPlayerBridge(
             val current = holder.surface
             if (backend != null && originalSurface !== current) {
                 // A recreated output surface invalidates the old Google session.
-                retryBlocked = false
+                clearRetryBlock()
                 releaseBackend(restoreOutput = false)
                 scheduleStart()
                 return
@@ -123,7 +125,7 @@ class GoogleMediaEnhancementPlayerBridge(
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-            retryBlocked = false
+            clearRetryBlock()
             releaseBackend(restoreOutput = true)
             scheduleStart()
         }
@@ -137,12 +139,12 @@ class GoogleMediaEnhancementPlayerBridge(
                 publish(GoogleMediaEnhancementState.WAITING_FOR_VIDEO)
                 return
             }
-            retryBlocked = false
+            clearRetryBlock()
             scheduleStart()
         }
 
         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-            retryBlocked = false
+            clearRetryBlock()
             if (backend != null && (
                     videoSize.width != activeWidth ||
                         videoSize.height != activeHeight ||
@@ -161,11 +163,11 @@ class GoogleMediaEnhancementPlayerBridge(
 
         override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) {
             if (deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
-                retryBlocked = true
+                blockRetry()
                 releaseBackend(restoreOutput = true)
                 publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_remote_playback))
             } else {
-                retryBlocked = false
+                clearRetryBlock()
                 scheduleStart()
             }
         }
@@ -205,14 +207,42 @@ class GoogleMediaEnhancementPlayerBridge(
         if (backend != null && (resolvePlan() != activePlan || activePresentationSize != box)) {
             releaseBackend(restoreOutput = true)
         }
-        retryBlocked = false
+        // A layout or thermal callback is not a new opportunity to retry a hard
+        // rejection. Clearing the latch unconditionally here rebuilt a backend for
+        // an unsupported device, a network source, non-square pixels or a failed
+        // session on every layout pass, re-running the whole check and spamming
+        // failures. The latch is only dropped when the inputs that produced the
+        // decision change; surface, track and video-size events clear it directly.
+        if (retryBlocked && !policyChanged(box)) return
+        clearRetryBlock()
         scheduleStart()
+    }
+
+    /** True when the plan or presentation box differs from the one that was rejected. */
+    private fun policyChanged(box: Pair<Int, Int>): Boolean {
+        val rejectedPlan = blockedPlan ?: return true
+        val rejectedBox = blockedPresentationSize ?: return true
+        if (box != rejectedBox) return true
+        return resolvePlan() != rejectedPlan
+    }
+
+    /** Remembers why we stopped, so a no-op layout pass cannot retry the same decision. */
+    private fun blockRetry() {
+        retryBlocked = true
+        blockedPlan = runCatching { resolvePlan() }.getOrNull()
+        blockedPresentationSize = surfaceView.width to surfaceView.height
+    }
+
+    private fun clearRetryBlock() {
+        retryBlocked = false
+        blockedPlan = null
+        blockedPresentationSize = null
     }
 
     fun setEnabled(value: Boolean) {
         if (closed || enabled == value) return
         enabled = value
-        retryBlocked = false
+        clearRetryBlock()
         if (value) {
             publish(GoogleMediaEnhancementState.WAITING_FOR_VIDEO)
             scheduleStart()
@@ -248,17 +278,17 @@ class GoogleMediaEnhancementPlayerBridge(
         if (closed || !enabled || retryBlocked || backend != null) return
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            retryBlocked = true
+            blockRetry()
             publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_android_requirement))
             return
         }
         if (!player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
-            retryBlocked = true
+            blockRetry()
             publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_surface_routing_unavailable))
             return
         }
         if (player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE) {
-            retryBlocked = true
+            blockRetry()
             publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_local_only))
             return
         }
@@ -268,7 +298,7 @@ class GoogleMediaEnhancementPlayerBridge(
         if (localConfiguration == null || uri == null ||
             localConfiguration.drmConfiguration != null
         ) {
-            retryBlocked = true
+            blockRetry()
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
                 message = appContext.getString(R.string.player_google_ai_clear_source_required)
@@ -279,7 +309,7 @@ class GoogleMediaEnhancementPlayerBridge(
         if (sourceScheme != "file" && sourceScheme != "content") {
             // Network URI sources (HTTP/HTTPS/SMB or local DLNA streams) that
             // still decode on this device use the internal GPU fallback.
-            retryBlocked = true
+            blockRetry()
             publish(
                 GoogleMediaEnhancementState.UNSUPPORTED,
                 message = appContext.getString(R.string.player_google_ai_source_scheme_unsupported, sourceScheme ?: appContext.getString(R.string.player_google_ai_unknown_scheme))
@@ -298,7 +328,7 @@ class GoogleMediaEnhancementPlayerBridge(
         if (videoSize.unappliedRotationDegrees != 0 ||
             kotlin.math.abs(videoSize.pixelWidthHeightRatio - 1f) > 0.001f
         ) {
-            retryBlocked = true
+            blockRetry()
             publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_geometry_unsupported))
             return
         }
@@ -410,7 +440,7 @@ class GoogleMediaEnhancementPlayerBridge(
                     override fun onUnsupported() {
                         mainHandler.post {
                             if (isCurrent(request)) {
-                                retryBlocked = true
+                                blockRetry()
                                 releaseBackend(restoreOutput = true)
                                 publish(GoogleMediaEnhancementState.UNSUPPORTED, message = appContext.getString(R.string.player_google_ai_device_unsupported))
                             }
@@ -423,7 +453,7 @@ class GoogleMediaEnhancementPlayerBridge(
                 }
             )
         } catch (error: Throwable) {
-            retryBlocked = true
+            blockRetry()
             publish(GoogleMediaEnhancementState.FAILED, message = appContext.getString(R.string.player_google_ai_initialization_failed))
             return
         }
@@ -437,7 +467,7 @@ class GoogleMediaEnhancementPlayerBridge(
 
     private fun fail(request: Long, reason: String) {
         if (!isCurrent(request)) return
-        retryBlocked = true
+        blockRetry()
         releaseBackend(restoreOutput = true)
         publish(GoogleMediaEnhancementState.FAILED, message = reason)
     }

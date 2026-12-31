@@ -24,7 +24,7 @@ internal object NetworkPathPolicy {
                     segment.any { it.isISOControl() }
             }
         ) {
-            throw IOException("مسار ملف الشبكة يحتوي على مكوّن غير آمن أو يتجاوز الحدود المسموحة")
+            throw IOException("Network file path contains an unsafe component or exceeds the allowed limits")
         }
     }
 }
@@ -32,7 +32,7 @@ internal object NetworkPathPolicy {
 /** Reject generic cleartext network playback; DLNA uses its separately validated LAN-only scheme. */
 internal fun validatePlaybackTransportScheme(scheme: String?) {
     if (scheme.equals("http", ignoreCase = true)) {
-        throw IOException("اتصالات HTTP العامة غير مسموحة؛ استخدم HTTPS أو مصدر DLNA محلياً تم اكتشافه.")
+        throw IOException("Plain HTTP playback is not allowed; use HTTPS or a discovered local DLNA source.")
     }
 }
 
@@ -43,10 +43,10 @@ internal fun validatePlaybackTransportScheme(scheme: String?) {
 internal fun validateNetworkPlaybackUri(uri: Uri): String {
     val profileId = uri.host
         ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
-        ?: throw IOException("معرّف مصدر الشبكة غير صالح")
+        ?: throw IOException("Invalid network source identifier")
 
     if (uri.userInfo != null || uri.port != -1 || uri.query != null || uri.fragment != null) {
-        throw IOException("رابط تشغيل الشبكة يحتوي على بيانات أو مكونات غير مسموحة")
+        throw IOException("Network playback URI contains disallowed credentials or components")
     }
 
     NetworkPathPolicy.validateSegments(uri.pathSegments)

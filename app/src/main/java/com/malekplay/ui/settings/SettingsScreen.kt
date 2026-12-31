@@ -425,25 +425,25 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            text = "لون الأحرف والنصوص",
+                            text = stringResource(R.string.settings_text_color_title),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onSurfaceVariant
                         )
                         Text(
-                            text = "اختر اللون الذي يريح عينيك. الأسود يفعّل خلفية فاتحة، والأبيض يفعّل خلفية داكنة.",
+                            text = stringResource(R.string.settings_text_color_summary),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         val textPalettes = listOf(
-                            Triple("aurora", "الذهبي والبنفسجي", Color(0xFFC084FC)),
-                            Triple("white", "أبيض", Color.White),
-                            Triple("black", "أسود", Color(0xFF111111)),
-                            Triple("gold", "ذهبي", Color(0xFFFFD166)),
-                            Triple("purple", "بنفسجي", Color(0xFFC084FC)),
-                            Triple("cyan", "سماوي", Color(0xFF64DCEB)),
-                            Triple("mint", "نعناعي", Color(0xFF69D5A8)),
-                            Triple("pink", "وردي", Color(0xFFFF8FB1))
+                            Triple("aurora", stringResource(R.string.settings_text_color_aurora), Color(0xFFC084FC)),
+                            Triple("white", stringResource(R.string.settings_text_color_white), Color.White),
+                            Triple("black", stringResource(R.string.settings_text_color_black), Color(0xFF111111)),
+                            Triple("gold", stringResource(R.string.settings_text_color_gold), Color(0xFFFFD166)),
+                            Triple("purple", stringResource(R.string.settings_text_color_purple), Color(0xFFC084FC)),
+                            Triple("cyan", stringResource(R.string.settings_text_color_cyan), Color(0xFF64DCEB)),
+                            Triple("mint", stringResource(R.string.settings_text_color_mint), Color(0xFF69D5A8)),
+                            Triple("pink", stringResource(R.string.settings_text_color_pink), Color(0xFFFF8FB1))
                         )
                         Row(
                             modifier = Modifier
@@ -1296,7 +1296,7 @@ private fun PinDialog(
                             confirmationPin = it.filter(Char::isDigit).take(8)
                             mismatch = false
                         },
-                        label = { Text("تأكيد رمز الوالد") },
+                        label = { Text(stringResource(R.string.kids_pin_confirm_label)) },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true
@@ -1305,7 +1305,7 @@ private fun PinDialog(
                 if (mismatch) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "رمز التأكيد غير مطابق.",
+                        text = stringResource(R.string.kids_pin_mismatch),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -1362,6 +1362,9 @@ private fun ChangePinDialog(
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val lengthError = stringResource(R.string.kids_pin_length_error)
+    val mismatchError = stringResource(R.string.kids_pin_mismatch)
+    val currentInvalidError = stringResource(R.string.kids_pin_current_invalid)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1387,7 +1390,7 @@ private fun ChangePinDialog(
                 OutlinedTextField(
                     value = confirmPin,
                     onValueChange = { confirmPin = it.filter(Char::isDigit).take(8); errorMsg = null },
-                    label = { Text("تأكيد رمز الوالد") },
+                    label = { Text(stringResource(R.string.kids_pin_confirm_label)) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true
@@ -1411,15 +1414,15 @@ private fun ChangePinDialog(
             TextButton(
                 onClick = {
                     if (newPin.length < 4) {
-                        errorMsg = "يجب أن يتكون الرمز من 4 إلى 8 أرقام"
+                        errorMsg = lengthError
                         return@TextButton
                     }
                     if (newPin != confirmPin) {
-                        errorMsg = "رمز التأكيد غير مطابق."
+                        errorMsg = mismatchError
                         return@TextButton
                     }
                     if (!onConfirm(currentPin, newPin)) {
-                        errorMsg = "الرمز الحالي غير صحيح أو مقفل مؤقتاً"
+                        errorMsg = currentInvalidError
                     }
                 }
             ) {

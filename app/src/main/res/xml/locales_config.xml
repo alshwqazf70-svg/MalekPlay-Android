@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single source of truth for the locales this app ships. Referenced from
+     <application android:localeConfig>; Android derives the per-app language
+     picker in system Settings from it (Android 13+) and appcompat reads the
+     same list for the in-app switcher. Keep values/ (English) and values-ar/. -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="ar" />
+</locale-config>

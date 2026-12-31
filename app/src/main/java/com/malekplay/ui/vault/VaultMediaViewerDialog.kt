@@ -68,6 +68,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.malekplay.R
+import com.malekplay.player.PlaybackBuffering
 import com.malekplay.vault.PrivateVaultArchiveBrowser
 import com.malekplay.vault.PrivateVaultEntry
 import com.malekplay.vault.PrivateVaultRepository
@@ -197,6 +198,7 @@ private fun VaultIsolatedMediaPlayer(
         val dataSourceFactory = VaultMediaDataSource.Factory(repository, session) { entries }
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(PlaybackBuffering.newLoadControl())
             .build().apply {
                 setMediaItem(
                     MediaItem.Builder()

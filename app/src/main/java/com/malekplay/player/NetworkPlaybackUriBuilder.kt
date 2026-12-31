@@ -13,30 +13,30 @@ import com.malekplay.network.NetworkProtocol
  */
 object NetworkPlaybackUriBuilder {
     fun build(profile: NetworkProfile, entry: NetworkEntry): Uri {
-        require(!entry.isDirectory) { "لا يمكن تشغيل مجلد" }
+        require(!entry.isDirectory) { "A folder cannot be played" }
         require(profile.protocol == NetworkProtocol.SMB || profile.protocol == NetworkProtocol.SFTP) {
-            "هذا المنشئ مخصص لمصادر SMB وSFTP"
+            "This builder only supports SMB and SFTP sources"
         }
 
         val rawSegments = entry.path.split('/').filter { it.isNotBlank() }
-        require(rawSegments.isNotEmpty()) { "مسار الملف فارغ" }
+        require(rawSegments.isNotEmpty()) { "The file path is empty" }
         val pathLength = rawSegments.sumOf { it.length } + (rawSegments.size - 1).coerceAtLeast(0)
         require(
             rawSegments.size <= NetworkPathPolicy.MAX_SEGMENTS &&
                 rawSegments.all { it.length <= NetworkPathPolicy.MAX_SEGMENT_LENGTH } &&
                 pathLength <= NetworkPathPolicy.MAX_PATH_LENGTH
-        ) { "مسار الملف يتجاوز الحدود المسموحة" }
+        ) { "The file path exceeds the allowed limits" }
         require(rawSegments.none { segment ->
             segment == "." || segment == ".." ||
                 segment.contains('\\') ||
                 segment.any { it.isISOControl() }
-        }) { "مسار الملف غير صالح" }
+        }) { "The file path is invalid" }
 
         if (profile.protocol == NetworkProtocol.SMB) {
             val share = profile.rootPath.trim('/').substringBefore('/')
-            require(share.isNotBlank()) { "اسم مشاركة SMB غير محدد" }
+            require(share.isNotBlank()) { "The SMB share name is not set" }
             require(rawSegments.size >= 2 && rawSegments.first() == share) {
-                "مسار SMB يجب أن يبدأ بالمشاركة المحفوظة ويتضمن اسم الملف"
+                "An SMB path must start with the saved share and include the file name"
             }
         }
 

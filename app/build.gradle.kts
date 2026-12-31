@@ -193,6 +193,11 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.cast)
+    // Adaptive streaming MIME types (HLS/DASH/RTSP) are declared by Media3 itself;
+    // without these modules a MediaItem carrying such a MIME type crashes at runtime.
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
+    implementation(libs.media3.exoplayer.rtsp)
     implementation(project(":ass-media-local"))
 
     implementation(libs.room.runtime)

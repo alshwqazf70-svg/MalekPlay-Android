@@ -1972,7 +1972,8 @@ fun VideoPlayerScreen(
                         // wall clock, so show it as "since boot" to avoid a nonsense
                         // timestamp in diagnostics.
                         Text(
-                            "وقت آخر تأكيد إطار (منذ الإقلاع): " +
+                            stringResource(
+                                R.string.player_diag_last_frame_uptime,
                                 if (diagnostics.lastRenderedFirstFrameTimeMs < 0L) "—"
                                 else {
                                     val seconds = diagnostics.lastRenderedFirstFrameTimeMs / 1000L
@@ -1982,6 +1983,7 @@ fun VideoPlayerScreen(
                                         (seconds % 60).toString().padStart(2, '0')
                                     }"
                                 }
+                            )
                         )
                         Text(stringResource(R.string.player_diag_last_dimensions, diagnostics.configuredWidth, diagnostics.configuredHeight))
                         Text(stringResource(R.string.player_diag_pipeline_stage, diagnostics.pipelineStage))

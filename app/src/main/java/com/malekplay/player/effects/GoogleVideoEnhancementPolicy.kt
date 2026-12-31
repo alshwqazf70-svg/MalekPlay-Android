@@ -3,7 +3,7 @@ package com.malekplay.player.effects
 data class VideoEnhancementRequest(
     val upscale: Boolean = true,
     val denoise: Boolean = true,
-    val vibrance: Boolean = true
+    val vibrance: Boolean = false
 )
 
 data class GoogleVideoEnhancementPlan(val upscaleVideo: Boolean = false, val denoiseVideo: Boolean = false) {
