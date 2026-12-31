@@ -1,6 +1,10 @@
 package com.malekplay.player.effects
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLDisplay
@@ -213,6 +217,9 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
             val boosted = renderPixels(
                 passthrough, framebuffer, gradualTexture, SIZE, SIZE, 25L
             )
+            // Persist a real production-shader comparison image from the emulator.
+            // The CI workflow pulls this app-scoped file and publishes it as an artifact.
+            saveComparisonPng(gradualTexture, boosted, "balanced-low-resolution")
             val unboostedContrast = neighborContrast(unboosted, SIZE, SIZE, border = 2)
             val boostedContrast = neighborContrast(boosted, SIZE, SIZE, border = 2)
             assertTrue(
@@ -290,6 +297,48 @@ class VideoEnhancementPipelinePixelInstrumentedTest {
         } finally {
             GLES20.glDeleteTextures(1, intArrayOf(input), 0)
         }
+    }
+
+    private fun saveComparisonPng(source: ByteArray, enhanced: ByteArray, name: String) {
+        val sourceBitmap = rgbaBitmap(source, SIZE, SIZE)
+        val enhancedBitmap = rgbaBitmap(enhanced, SIZE, SIZE)
+        val output = Bitmap.createBitmap(SIZE * 2, SIZE + 28, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawColor(Color.rgb(18, 18, 24))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("ORIGINAL", SIZE / 2f, 19f, paint)
+        canvas.drawText("ENHANCED", SIZE * 1.5f, 19f, paint)
+        canvas.drawBitmap(sourceBitmap, 0f, 28f, null)
+        canvas.drawBitmap(enhancedBitmap, SIZE.toFloat(), 28f, null)
+        val directory = requireNotNull(context.getExternalFilesDir("video-enhancement-evidence")) {
+            "External app files directory is unavailable"
+        }
+        check(directory.exists() || directory.mkdirs()) { "Could not create comparison output directory" }
+        File(directory, "$name.png").outputStream().use { stream ->
+            check(output.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                "Could not encode comparison PNG"
+            }
+        }
+        sourceBitmap.recycle()
+        enhancedBitmap.recycle()
+        output.recycle()
+    }
+
+    private fun rgbaBitmap(bytes: ByteArray, width: Int, height: Int): Bitmap {
+        val argb = IntArray(width * height)
+        for (index in argb.indices) {
+            val offset = index * 4
+            val red = bytes[offset].toInt() and 0xff
+            val green = bytes[offset + 1].toInt() and 0xff
+            val blue = bytes[offset + 2].toInt() and 0xff
+            val alpha = bytes[offset + 3].toInt() and 0xff
+            argb[index] = Color.argb(alpha, red, green, blue)
+        }
+        return Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888)
     }
 
     private fun gradedTexturePattern(
