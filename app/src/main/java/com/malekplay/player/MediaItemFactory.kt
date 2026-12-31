@@ -67,7 +67,7 @@ fun guessMimeType(uri: Uri, providerMimeType: String? = null): String? {
     val trustedProviderMime = providerMimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
         ?.takeIf { mime ->
             mime.startsWith("video/") || mime.startsWith("audio/") ||
-                mime in setOf("application/mp4", "application/vnd.apple.mpegurl", "application/x-mpegurl")
+                mime in setOf("application/mp4", "application/dash+xml", "application/vnd.apple.mpegurl", "application/x-mpegurl")
         }
     if (trustedProviderMime != null) return trustedProviderMime
     val path = uri.lastPathSegment.orEmpty().substringBefore('?')
@@ -86,7 +86,8 @@ fun guessMimeType(uri: Uri, providerMimeType: String? = null): String? {
         "flv" -> "video/x-flv"
         "f4v" -> "video/mp4"
         "mp3" -> MimeTypes.AUDIO_MPEG
-        "m4a" -> MimeTypes.AUDIO_AAC
+        // M4A is an MP4 audio container, not raw AAC elementary-stream data.
+        "m4a" -> "audio/mp4"
         "aac" -> MimeTypes.AUDIO_AAC
         "flac" -> MimeTypes.AUDIO_FLAC
         "ogg", "oga" -> MimeTypes.AUDIO_OGG

@@ -18,6 +18,9 @@ object VideoEnhancementMetrics {
     private val configureCalls = AtomicLong(0L)
     private val drawFrameCalls = AtomicLong(0L)
     private val drawFrameSuccesses = AtomicLong(0L)
+    private val totalDrawSubmissionDurationNanos = AtomicLong(0L)
+    private val maxDrawSubmissionDurationNanos = AtomicLong(0L)
+    @Volatile private var lastDrawSubmissionDurationNanos = 0L
     @Volatile private var lastConfiguredWidth = 0
     @Volatile private var lastConfiguredHeight = 0
     @Volatile private var lastPipelineStage = "not_started"
@@ -49,8 +52,13 @@ object VideoEnhancementMetrics {
         lastPipelineStage = "draw_frame_entered"
     }
 
-    fun recordDrawFrameSucceeded() {
+    /** CPU-side GL command submission time; this is not a GPU execution timer. */
+    fun recordDrawFrameSucceeded(submissionDurationNanos: Long = 0L) {
         drawFrameSuccesses.incrementAndGet()
+        val duration = submissionDurationNanos.coerceAtLeast(0L)
+        lastDrawSubmissionDurationNanos = duration
+        totalDrawSubmissionDurationNanos.addAndGet(duration)
+        maxDrawSubmissionDurationNanos.accumulateAndGet(duration) { current, next -> maxOf(current, next) }
         lastPipelineStage = "draw_frame_succeeded"
     }
 
@@ -128,6 +136,10 @@ object VideoEnhancementMetrics {
         configureCalls = configureCalls.get(),
         drawFrameCalls = drawFrameCalls.get(),
         drawFrameSuccesses = drawFrameSuccesses.get(),
+        lastDrawSubmissionDurationNanos = lastDrawSubmissionDurationNanos,
+        averageDrawSubmissionDurationNanos = if (drawFrameSuccesses.get() == 0L) 0L else
+            totalDrawSubmissionDurationNanos.get() / drawFrameSuccesses.get(),
+        maxDrawSubmissionDurationNanos = maxDrawSubmissionDurationNanos.get(),
         lastConfiguredWidth = lastConfiguredWidth,
         lastConfiguredHeight = lastConfiguredHeight,
         lastPipelineStage = lastPipelineStage,
@@ -160,6 +172,9 @@ object VideoEnhancementMetrics {
         lastFailure = null
         drawFrameCalls.set(0L)
         drawFrameSuccesses.set(0L)
+        totalDrawSubmissionDurationNanos.set(0L)
+        maxDrawSubmissionDurationNanos.set(0L)
+        lastDrawSubmissionDurationNanos = 0L
         lastPipelineStage = if (preserveConfiguration && configureCalls.get() > 0L) {
             "configured"
         } else {
@@ -186,6 +201,9 @@ object VideoEnhancementMetrics {
         val configureCalls: Long,
         val drawFrameCalls: Long,
         val drawFrameSuccesses: Long,
+        val lastDrawSubmissionDurationNanos: Long,
+        val averageDrawSubmissionDurationNanos: Long,
+        val maxDrawSubmissionDurationNanos: Long,
         val lastConfiguredWidth: Int,
         val lastConfiguredHeight: Int,
         val lastPipelineStage: String,

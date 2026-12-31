@@ -49,6 +49,19 @@ class MediaItemFactoryTest {
     }
 
     @Test
+    fun m4aUsesMp4AudioContainerMimeRatherThanRawAac() {
+        assertEquals("audio/mp4", guessMimeType(Uri.parse("content://provider/music/track.m4a")))
+    }
+
+    @Test
+    fun dashManifestProviderMimeIsPreserved() {
+        assertEquals(
+            "application/dash+xml",
+            guessMimeType(Uri.parse("content://provider/stream.bin"), "application/dash+xml")
+        )
+    }
+
+    @Test
     fun unsupportedOrMissingMetadataDoesNotInventMimeType() {
         assertNull(guessMimeType(Uri.parse("content://provider/media/unknown")))
         assertNull(guessMimeType(Uri.parse("https://cdn.example.test/stream?token=private")))

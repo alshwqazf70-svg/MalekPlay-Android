@@ -18,6 +18,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.util.Log
 import androidx.media3.common.MediaItem
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Effect
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
@@ -1415,6 +1416,10 @@ class PlaybackService : MediaSessionService() {
         val (sourceWidth, sourceHeight) = effectiveVideoSize()
         val displayCfg = resolveEnhancementDisplaySize()
         val format = player.videoFormat
+        // Match the perceptual edge masks to the primaries declared by the selected format.
+        // Unknown and BT.709 sources keep the BT.709 coefficients; HDR transfer alone
+        // is not used to guess a BT.2020 colour space.
+        val useBt2020Luma = format?.colorInfo?.colorSpace == ColorInfo.COLOR_SPACE_BT2020
         val adaptive = VideoEnhancementPolicy.adapt(
             sourceWidth = sourceWidth,
             sourceHeight = sourceHeight,
@@ -1470,6 +1475,7 @@ class PlaybackService : MediaSessionService() {
                 denoiseStrength = activeDenoiseStrength,
                 compressionPressure = adaptive.compressionPressure,
                 resolutionBoost = lowResBoost,
+                bt2020ColorSpace = useBt2020Luma,
                 bypassed = videoEnhancementBypassed
             )
         )
@@ -1501,6 +1507,7 @@ class PlaybackService : MediaSessionService() {
                 vibranceStrength = activeVibranceStrength,
                 resolutionBoost = lowResBoost,
                 sourceTexelScale = detailTexelScale,
+                bt2020ColorSpace = useBt2020Luma,
                 bypassed = videoEnhancementBypassed
             )
         )

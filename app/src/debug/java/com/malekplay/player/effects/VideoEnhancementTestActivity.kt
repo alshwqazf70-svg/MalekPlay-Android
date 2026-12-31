@@ -5,7 +5,7 @@ import android.os.Bundle
 import android.view.SurfaceView
 import android.view.ViewGroup
 
-/** Minimal real SurfaceView host used only by the MediaCodec/ExoPlayer instrumentation test. */
+/** Debug-only real SurfaceView host used by MediaCodec/ExoPlayer instrumentation tests. */
 class VideoEnhancementTestActivity : Activity() {
     lateinit var surfaceView: SurfaceView
         private set

@@ -21,6 +21,9 @@ class VideoEnhancementMetricsTest {
         assertEquals(0L, reset.configureCalls)
         assertEquals(0L, reset.drawFrameCalls)
         assertEquals(0L, reset.drawFrameSuccesses)
+        assertEquals(0L, reset.lastDrawSubmissionDurationNanos)
+        assertEquals(0L, reset.averageDrawSubmissionDurationNanos)
+        assertEquals(0L, reset.maxDrawSubmissionDurationNanos)
         assertEquals("not_started", reset.lastPipelineStage)
     }
 
@@ -29,7 +32,7 @@ class VideoEnhancementMetricsTest {
         VideoEnhancementMetrics.recordProgramCreated()
         VideoEnhancementMetrics.recordConfigured(1920, 1080)
         VideoEnhancementMetrics.recordDrawFrameEntered()
-        VideoEnhancementMetrics.recordDrawFrameSucceeded()
+        VideoEnhancementMetrics.recordDrawFrameSucceeded(1_250_000L)
         VideoEnhancementMetrics.recordPipelineProcessed(
             denoise = true,
             detail = true,
@@ -80,6 +83,9 @@ class VideoEnhancementMetricsTest {
         VideoEnhancementMetrics.recordRenderedFirstFrame("test-surface", 12_345L)
         val snapshot = VideoEnhancementMetrics.snapshot()
         assertEquals(1L, snapshot.drawFrameSuccesses)
+        assertEquals(1_250_000L, snapshot.lastDrawSubmissionDurationNanos)
+        assertEquals(1_250_000L, snapshot.averageDrawSubmissionDurationNanos)
+        assertEquals(1_250_000L, snapshot.maxDrawSubmissionDurationNanos)
         assertEquals(1L, snapshot.renderedFirstFrames)
         assertEquals("String", snapshot.lastRenderedOutputType)
         assertEquals(12_345L, snapshot.lastRenderedFirstFrameTimeMs)

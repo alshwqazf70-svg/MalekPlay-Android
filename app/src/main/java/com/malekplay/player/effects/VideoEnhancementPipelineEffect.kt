@@ -46,6 +46,8 @@ data class VideoEnhancementPipelineConfig(
      * perceives as recovered texture after an 8x stretch.
      */
     val sourceTexelScale: Float = 1f,
+    /** Use BT.2020 luma coefficients when the selected video format declares BT.2020 primaries. */
+    val bt2020ColorSpace: Boolean = false,
     val bypassed: Boolean = false
 ) {
     // Toggle flags are authoritative: stale preset strengths must never keep
@@ -116,6 +118,8 @@ private class VideoEnhancementPipelineProgram(
     private var inputWidth = 1
     private var inputHeight = 1
     private val texelSize = FloatArray(2)
+    private val bt709LumaWeights = floatArrayOf(0.2126f, 0.7152f, 0.0722f)
+    private val bt2020LumaWeights = floatArrayOf(0.2627f, 0.6780f, 0.0593f)
 
     init {
         try {
@@ -143,6 +147,7 @@ private class VideoEnhancementPipelineProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         VideoEnhancementMetrics.recordDrawFrameEntered()
+        val drawStartedAtNs = System.nanoTime()
         val settings = config.get()
         // When both denoise and detail flags are false and only aiBoostEnabled is set
         // (standalone single-pass config), run both stages with AI boost.
@@ -162,6 +167,10 @@ private class VideoEnhancementPipelineProgram(
             texelSize[0] = 1f / inputWidth
             texelSize[1] = 1f / inputHeight
             program.setFloatsUniform("uTexelSize", texelSize)
+            program.setFloatsUniform(
+                "uLumaWeights",
+                if (settings.bt2020ColorSpace) bt2020LumaWeights else bt709LumaWeights
+            )
             program.setFloatUniform("uDenoiseEnabled", if (runDenoise) 1f else 0f)
             program.setFloatUniform("uDetailEnabled", if (runDetail) 1f else 0f)
             program.setFloatUniform("uDenoiseStrength", if (settings.bypassed) 0f else settings.denoiseStrength)
@@ -196,7 +205,9 @@ private class VideoEnhancementPipelineProgram(
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()
-            VideoEnhancementMetrics.recordDrawFrameSucceeded()
+            VideoEnhancementMetrics.recordDrawFrameSucceeded(
+                (System.nanoTime() - drawStartedAtNs).coerceAtLeast(0L)
+            )
             if (runDenoise || runDetail) {
                 VideoEnhancementMetrics.recordPipelineProcessed(
                     denoise = runDenoise,
@@ -241,6 +252,7 @@ private class VideoEnhancementPipelineProgram(
             #endif
             uniform sampler2D uTexSampler;
             uniform vec2 uTexelSize;
+            uniform vec3 uLumaWeights;
             uniform float uDenoiseEnabled;
             uniform float uDetailEnabled;
             uniform float uDenoiseStrength;
@@ -259,7 +271,7 @@ private class VideoEnhancementPipelineProgram(
             varying vec2 vTexSamplingCoord;
 
             float luma(vec3 c) {
-                return dot(c, vec3(0.2126, 0.7152, 0.0722));
+                return dot(c, uLumaWeights);
             }
 
             // Compress luminance only for edge masks and filter weights. The
@@ -348,7 +360,11 @@ private class VideoEnhancementPipelineProgram(
                         max(abs(sourceY - perceptualLuma(luma(e))), abs(sourceY - perceptualLuma(luma(w)))));
                     flatArea *= 1.0 - smoothstep(0.025, 0.10, neighborContrast);
                     float directionalBlock = smoothstep(0.006, 0.040, abs(gx - gy)) * flatArea;
-                    vec3 crossAverage = (n + s + e + w) * 0.25;
+                    // Keep the center sample in the chroma kernel. Omitting it
+                    // biased flat-region smoothing toward surrounding colours and
+                    // could pull chroma across a thin boundary even when luma was
+                    // restored below. A 1:1 center/neighbor weighting is symmetric.
+                    vec3 crossAverage = source * 0.20 + (n + s + e + w) * 0.20;
                     bilateral = mix(bilateral, (bilateral + crossAverage) * 0.5,
                         directionalBlock * compression * clamp(uDenoiseStrength * 0.30, 0.0, 0.15));
 
@@ -520,10 +536,14 @@ private class VideoEnhancementPipelineProgram(
                     vec3 safeLow = neighborhoodMin - neighborhoodRange * envelopeMargin;
                     vec3 safeHigh = neighborhoodMax + neighborhoodRange * envelopeMargin;
                     vec3 bounded = clamp(sharpened, safeLow, safeHigh);
-                    vec3 haloLimit = max(
-                        abs(base) * (0.105 + 0.075 * uLowResBoost),
-                        vec3(0.004)
-                    );
+                    // Strong edges get a strict overshoot ceiling. Magnified
+                    // low-contrast texture may use a little more headroom, but
+                    // the low-resolution boost must not relax protection at a
+                    // hard transition (the previous 10.5% cap produced a 242
+                    // peak on a 220-level edge in the GLES regression test).
+                    float textureHaloAllowance = lowContrastTexture * uLowResBoost;
+                    float haloRatio = 0.045 + 0.035 * textureHaloAllowance;
+                    vec3 haloLimit = max(abs(base) * haloRatio, vec3(0.002));
                     detailDelta = clamp(bounded - base, -haloLimit, haloLimit);
                     // Outside the detail stage base is left untouched so HDR
                     // headroom in the denoise-only path is unchanged.
