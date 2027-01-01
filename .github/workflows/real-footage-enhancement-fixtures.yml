@@ -1,0 +1,46 @@
+name: Real footage enhancement fixtures
+
+on:
+  push:
+    branches:
+      - arena/3ce7b978-malekplay-android
+    paths:
+      - ".github/scripts/create-real-footage-fixtures.sh"
+      - ".github/workflows/real-footage-enhancement-fixtures.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: malekplay-real-footage-fixtures-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare-real-footage:
+    name: Prepare matched real-video resolutions and frame evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+
+      - name: Install FFmpeg when unavailable
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 2
+          ffprobe -version | head -n 1
+
+      - name: Generate matched real-footage fixtures
+        run: bash .github/scripts/create-real-footage-fixtures.sh emulator-diagnostics/real-footage
+
+      - name: Upload source, renditions, frames and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-footage-resolution-fixtures
+          path: emulator-diagnostics/real-footage/
+          if-no-files-found: error
+          retention-days: 14
