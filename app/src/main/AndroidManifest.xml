@@ -122,6 +122,15 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!--
+            exported="false" is a deliberate privacy decision: no external app may
+            bind to the session. Media3's own controller (this app's package) is
+            still trusted, so the service-side onConnect policy that strips
+            COMMAND_SET_VIDEO_SURFACE from untrusted controllers remains the
+            enforcement point if this is ever widened. Setting it to "true" would
+            be required to appear in the system media output switcher, Android
+            Auto or media resumption; that needs an explicit product decision.
+        -->
         <service
             android:name=".player.PlaybackService"
             android:exported="false"

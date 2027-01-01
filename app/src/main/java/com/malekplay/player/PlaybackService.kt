@@ -141,6 +141,7 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var lastVideoDecoderError: String? = null
     private var decoderRecoveryRetriedMediaId: String? = null
     private var displayRotationCallback: ComponentCallbacks? = null
+    private val playerLooperHandlers = HashMap<Looper, Handler>()
     private var enhancementSurfaceSize: Pair<Int, Int>? = null
     private var hasPresentationObserver = false
     private var enhancementPresentationSize: Pair<Int, Int>? = null
@@ -306,13 +307,11 @@ class PlaybackService : MediaSessionService() {
                     // queues it after the current dispatch) and then recover.
                     runOnPlayerLooper { scheduleGpuFailureRecovery(error.errorCode) }
                 }
-                val decoderFailure = error.errorCodeName.contains("DECODER", ignoreCase = true) ||
-                    error.errorCodeName.contains("DECODING", ignoreCase = true) ||
-                    generateSequence(error.cause) { it.cause }.take(6).any { cause ->
-                        cause.javaClass.simpleName.contains("DecoderInitialization") ||
-                            cause.javaClass.simpleName.contains("DecoderFailed") ||
-                            cause.javaClass.name == "android.media.MediaCodec" + "$" + "CodecException"
-                    }
+                val decoderFailure = DecoderPlaybackErrorPolicy.isDecoderFailure(
+                    errorCode = error.errorCode,
+                    errorCodeName = error.errorCodeName,
+                    causes = generateSequence(error.cause) { it.cause }.take(6)
+                )
                 if (decoderFailure) {
                     lastVideoDecoderError = error.errorCodeName
                     publishDecoderState()
@@ -1345,8 +1344,17 @@ class PlaybackService : MediaSessionService() {
             block()
             return
         }
-        if (Looper.myLooper() == looper) block() else Handler(looper).post(Runnable { block() })
+        if (Looper.myLooper() == looper) block() else playerLooperHandler(looper).post(Runnable { block() })
     }
+
+    /**
+     * One Handler per player looper instead of a new allocation per call: this is
+     * used from error and thermal listeners that can fire in bursts.
+     */
+    private fun playerLooperHandler(looper: Looper): Handler =
+        synchronized(playerLooperHandlers) {
+            playerLooperHandlers.getOrPut(looper) { Handler(looper) }
+        }
 
     private fun hasAnyVideoEnhancementEnabled(): Boolean =
         videoUpscalingEnabled || videoNoiseReductionEnabled || videoVibranceEnabled

@@ -142,14 +142,20 @@ abstract class MalekPlayDatabase : RoomDatabase() {
                     )"""
                 )
                 if (tableExists(db, "track_preferences_legacy")) {
+                    // Rows whose media item no longer exists are unreachable and
+                    // would violate the new foreign key, so they are dropped here
+                    // rather than failing the run-time PRAGMA foreign_key_check.
                     db.execSQL(
                         """INSERT INTO track_preferences (
                             mediaId, audioTrackId, subtitleTrackId, subtitleDelayMs,
                             audioDelayMs, isSubtitleEnabled, externalSubtitleUri
                         )
-                        SELECT mediaId, audioTrackId, subtitleTrackId, subtitleDelayMs,
-                               0, isSubtitleEnabled, NULL
-                        FROM track_preferences_legacy"""
+                        SELECT old.mediaId, old.audioTrackId, old.subtitleTrackId, old.subtitleDelayMs,
+                               0, old.isSubtitleEnabled, NULL
+                        FROM track_preferences_legacy AS old
+                        WHERE EXISTS (
+                            SELECT 1 FROM media_items AS media WHERE media.mediaId = old.mediaId
+                        )"""
                     )
                     db.execSQL("DROP TABLE track_preferences_legacy")
                 }
@@ -169,6 +175,9 @@ abstract class MalekPlayDatabase : RoomDatabase() {
                     )"""
                 )
                 if (tableExists(db, "playback_states_legacy")) {
+                    // The LEFT JOIN used to keep orphaned playback rows, which then
+                    // failed the foreign-key validation below and aborted the whole
+                    // migration; an orphan has no media item to show progress for.
                     db.execSQL(
                         """INSERT INTO playback_progress (
                             mediaId, positionMs, durationMs, playbackSpeed,
@@ -177,7 +186,7 @@ abstract class MalekPlayDatabase : RoomDatabase() {
                         SELECT old.mediaId, old.position, COALESCE(media.durationMs, 0),
                                old.playbackSpeed, old.isCompleted, 0, 0
                         FROM playback_states_legacy AS old
-                        LEFT JOIN media_items AS media ON media.mediaId = old.mediaId"""
+                        INNER JOIN media_items AS media ON media.mediaId = old.mediaId"""
                     )
                     db.execSQL("DROP TABLE playback_states_legacy")
                 }

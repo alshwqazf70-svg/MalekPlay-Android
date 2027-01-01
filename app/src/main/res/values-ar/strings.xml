@@ -948,4 +948,9 @@
     <string name="permission_full_access_partial">الوصول الحالي محدود بالفيديوهات التي اخترتها فقط. لعرض مكتبة الفيديوهات كاملة، افتح إعدادات MalekPlayer وغيّر صلاحية الفيديو إلى السماح الكامل، وتأكد من السماح بالموسيقى والصوت أيضًا.</string>
     <string name="permission_full_access_missing">لم يحصل MalekPlayer على صلاحية الفيديو والصوت كاملة. افتح إعدادات التطبيق واسمح بالوصول إلى الفيديوهات والموسيقى حتى تظهر مكتبتك بشكل كامل.</string>
     <string name="permission_open_settings">فتح إعدادات الصلاحيات</string>
+    <string name="player_hdr_none">لا توجد قدرة HDR معلنة</string>
+    <string name="player_hdr_stream_dolby_vision">Dolby Vision</string>
+    <string name="player_hdr_stream_hdr10_pq">HDR10 / PQ</string>
+    <string name="player_hdr_stream_hlg">HLG</string>
+    <string name="player_hdr_stream_sdr_unknown">SDR أو غير محدد</string>
 </resources>

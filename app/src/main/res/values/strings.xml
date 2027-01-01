@@ -944,4 +944,9 @@
     <string name="permission_full_access_partial">Current access is limited to the videos you picked. To show the full video library, open MalekPlayer settings and change video permission to full access, and make sure music and audio are allowed too.</string>
     <string name="permission_full_access_missing">MalekPlayer does not have full video and audio access. Open the app settings and allow access to videos and music so your library appears completely.</string>
     <string name="permission_open_settings">Open permission settings</string>
+    <string name="player_hdr_none">No HDR capability declared</string>
+    <string name="player_hdr_stream_dolby_vision">Dolby Vision</string>
+    <string name="player_hdr_stream_hdr10_pq">HDR10 / PQ</string>
+    <string name="player_hdr_stream_hlg">HLG</string>
+    <string name="player_hdr_stream_sdr_unknown">SDR or unspecified</string>
 </resources>

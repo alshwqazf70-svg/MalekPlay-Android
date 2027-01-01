@@ -56,9 +56,15 @@ object DecoderInfo {
             mimeType.contains("opus", true) -> "Opus"
             mimeType.contains("vorbis", true) -> "Vorbis"
             mimeType.contains("flac", true) -> "FLAC"
+            // Media3 reports MP3 as "audio/mpeg", which contains neither "mp3"
+            // nor "mp4"; only the audio MIME may be labelled MP3, because
+            // "video/mpeg" is MPEG-1/2 video.
             mimeType.contains("mp3", true) -> "MP3"
-            mimeType.contains("ac3", true) -> "AC-3"
+            mimeType.contains("audio/", true) && mimeType.contains("mpeg", true) -> "MP3"
+            // E-AC-3 must be tested first: "audio/eac3" also contains "ac3",
+            // and the AC-3 branch would otherwise swallow every E-AC-3 stream.
             mimeType.contains("eac3", true) -> "E-AC-3"
+            mimeType.contains("ac3", true) -> "AC-3"
             else -> mimeType.substringAfterLast('/').uppercase()
         }
     }

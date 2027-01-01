@@ -453,6 +453,9 @@ class GoogleMediaEnhancementPlayerBridge(
                 }
             )
         } catch (error: Throwable) {
+            // The surface/key fields were already published for this attempt; drop
+            // them so the next attempt cannot read a stale item identity.
+            releaseBackend(restoreOutput = true)
             blockRetry()
             publish(GoogleMediaEnhancementState.FAILED, message = appContext.getString(R.string.player_google_ai_initialization_failed))
             return

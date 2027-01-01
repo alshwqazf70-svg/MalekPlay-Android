@@ -95,7 +95,9 @@ fun guessMimeType(uri: Uri, providerMimeType: String? = null): String? {
         "wav" -> MimeTypes.AUDIO_WAV
         "amr" -> "audio/amr"
         "aiff", "aif" -> "audio/aiff"
-        "mid", "midi" -> "audio/midi"
+        // No MIDI extractor or synthesizer ships with the player, so claiming a
+        // MIDI mime type only produced an unsupported-format failure on tap.
+        "mid", "midi" -> null
         "mka" -> "audio/x-matroska"
         "ac3" -> "audio/ac3"
         "eac3" -> "audio/eac3"

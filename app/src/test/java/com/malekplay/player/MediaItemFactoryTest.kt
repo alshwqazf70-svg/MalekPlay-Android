@@ -62,6 +62,15 @@ class MediaItemFactoryTest {
     }
 
     @Test
+    fun midiAndAsfAreNotClaimedAsPlayableContainers() {
+        // No MIDI extractor/synthesizer and no ASF extractor ship with the player,
+        // so guessing these types only produced an unsupported-format failure.
+        assertNull(guessMimeType(Uri.parse("content://provider/music/song.mid")))
+        assertNull(guessMimeType(Uri.parse("content://provider/music/song.midi")))
+        assertNull(guessMimeType(Uri.parse("content://provider/video/clip.wmv")))
+    }
+
+    @Test
     fun unsupportedOrMissingMetadataDoesNotInventMimeType() {
         assertNull(guessMimeType(Uri.parse("content://provider/media/unknown")))
         assertNull(guessMimeType(Uri.parse("https://cdn.example.test/stream?token=private")))

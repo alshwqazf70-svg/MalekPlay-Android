@@ -231,7 +231,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.zxing.core)
     
-    // ⚡️ المكتبة السحرية للسرعة (Okio)
+    // Pinned explicitly so the OkHttp/Okio buffer implementation the network
+    // data sources rely on cannot drift with a transitive OkHttp upgrade.
     implementation("com.squareup.okio:okio:3.9.0")
     
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")

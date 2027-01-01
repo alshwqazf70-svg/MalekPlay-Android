@@ -242,7 +242,17 @@ fun StatsSheet(
             stats.videoDecoderError?.let { StatsRow(stringResource(R.string.stats_decoder_error), it) }
             StatsRow(stringResource(R.string.stats_resolution),
                 if (stats.width > 0) "${stats.width}×${stats.height}" else "—")
-            StatsRow(stringResource(R.string.player_hdr_stream_format), HdrInfoPolicy.streamFormat(stats.videoCodecs, stats.videoColorTransfer))
+            StatsRow(
+                stringResource(R.string.player_hdr_stream_format),
+                stringResource(
+                    when (HdrInfoPolicy.streamTransferKind(stats.videoCodecs, stats.videoColorTransfer)) {
+                        HdrInfoPolicy.Kind.DOLBY_VISION -> R.string.player_hdr_stream_dolby_vision
+                        HdrInfoPolicy.Kind.HDR10_PQ -> R.string.player_hdr_stream_hdr10_pq
+                        HdrInfoPolicy.Kind.HLG -> R.string.player_hdr_stream_hlg
+                        HdrInfoPolicy.Kind.SDR_UNKNOWN -> R.string.player_hdr_stream_sdr_unknown
+                    }
+                )
+            )
             StatsRow(stringResource(R.string.player_hdr_display_capabilities), displayHdrCapabilities)
             StatsRow(stringResource(R.string.stats_fps),
                 if (stats.frameRate > 0f) "%.2f fps".format(stats.frameRate) else "—")
