@@ -10,6 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  # Read-only CI: fixture generation never writes media into the repository.
   contents: read
 
 concurrency:
