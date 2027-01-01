@@ -28,7 +28,7 @@ adb shell "run-as com.malekplay ls -l '$APP_DIR'"
  
 echo "=== Running production GLES enhancement against five real footage frames ==="
 ./gradlew --no-daemon --stacktrace --max-workers=2 \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.malekplay.player.effects.RealFootageEnhancementInstrumentedTest \\
+  -Pandroid.testInstrumentationRunnerArguments.class=com.malekplay.player.effects.RealFootageEnhancementInstrumentedTest \
   -Pandroid.testInstrumentationRunnerArguments.requireRealFootage=true \
   :app:connectedDebugAndroidTest
 
