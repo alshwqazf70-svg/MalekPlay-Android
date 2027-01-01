@@ -491,13 +491,16 @@ fun VideoPlayerScreen(
     val hdrUnavailableLabel = stringResource(R.string.player_hdr_unavailable)
     val hdrUnknownLabel = stringResource(R.string.player_hdr_unknown)
     val hdrNoneLabel = stringResource(R.string.player_hdr_none)
-    val displayHdrCapabilities = remember(showStats, activity, hdrUnavailableLabel, hdrUnknownLabel, hdrNoneLabel) {
+    val hdrSeparator = stringResource(R.string.player_hdr_list_separator)
+    val displayHdrCapabilities = remember(
+        showStats, activity, hdrUnavailableLabel, hdrUnknownLabel, hdrNoneLabel, hdrSeparator
+    ) {
         if (!showStats) "—"
         else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) hdrUnavailableLabel
         else runCatching {
             HdrInfoPolicy.displayCapabilities(
                 activity?.window?.decorView?.display?.hdrCapabilities?.supportedHdrTypes
-            ).takeIf { it.isNotEmpty() }?.joinToString("، ")
+            ).takeIf { it.isNotEmpty() }?.joinToString(hdrSeparator)
                 ?: hdrNoneLabel
         }.getOrDefault(hdrUnknownLabel)
     }

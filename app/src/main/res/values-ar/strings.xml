@@ -949,6 +949,7 @@
     <string name="permission_full_access_missing">لم يحصل MalekPlayer على صلاحية الفيديو والصوت كاملة. افتح إعدادات التطبيق واسمح بالوصول إلى الفيديوهات والموسيقى حتى تظهر مكتبتك بشكل كامل.</string>
     <string name="permission_open_settings">فتح إعدادات الصلاحيات</string>
     <string name="player_hdr_none">لا توجد قدرة HDR معلنة</string>
+    <string name="player_hdr_list_separator">"، "</string>
     <string name="player_hdr_stream_dolby_vision">Dolby Vision</string>
     <string name="player_hdr_stream_hdr10_pq">HDR10 / PQ</string>
     <string name="player_hdr_stream_hlg">HLG</string>

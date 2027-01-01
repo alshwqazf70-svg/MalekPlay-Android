@@ -56,6 +56,8 @@ class GoogleMediaEnhancementSurfaceBackend(
     private val client = Enhancement.getClient(appContext)
     private val closed = AtomicBoolean(false)
     private val generation = AtomicLong(0L)
+    /** Reason of this backend's terminal failure; reported to the bridge at most once. */
+    @Volatile private var terminalFailure: String? = null
     @Volatile private var session: EnhancementSession? = null
     @Volatile private var firstFrameReported = false
 
@@ -69,6 +71,9 @@ class GoogleMediaEnhancementSurfaceBackend(
 
     fun start() {
         if (closed.get()) return
+        // A retry is a new attempt: the previous terminal failure must not
+        // silence its outcome.
+        terminalFailure = null
         val request = generation.incrementAndGet()
 
         try {
@@ -133,14 +138,10 @@ class GoogleMediaEnhancementSurfaceBackend(
                     if (!closed.get()) listener.onModuleInstalled()
                 }
             }).addOnFailureListener(executor) { error ->
-                if (!closed.get()) listener.onFailure(
-                    error.message ?: "Google AI model installation failed"
-                )
+                reportInstallFailure(error.message ?: "Google AI model installation failed")
             }
         } catch (error: Throwable) {
-            if (!closed.get()) listener.onFailure(
-                error.message ?: "Google AI model installation could not start"
-            )
+            reportInstallFailure(error.message ?: "Google AI model installation could not start")
         }
     }
 
@@ -250,9 +251,41 @@ class GoogleMediaEnhancementSurfaceBackend(
 
     private fun fail(request: Long, reason: String) {
         if (!isCurrent(request)) return
+        deliverTerminalFailure(reason)
+    }
+
+    /**
+     * A model-install error ends this session too, but it arrives through the
+     * client's install callback rather than a session callback, so it is not
+     * gated on the request generation. Releasing the session from here is what
+     * stops a later frame callback from reporting a second failure.
+     */
+    private fun reportInstallFailure(reason: String) {
+        if (closed.get()) return
+        deliverTerminalFailure(reason)
+    }
+
+    /**
+     * Reports a terminal failure once per backend.
+     *
+     * The generation is bumped before the session is released, because
+     * releasing detaches the output surface and can re-enter
+     * onCancelled/onSessionDestroyed from the Play services thread. Those late
+     * callbacks must not turn one failure into two bridge notifications.
+     */
+    private fun deliverTerminalFailure(reason: String) {
+        val claimed = synchronized(this) {
+            if (terminalFailure != null) {
+                false
+            } else {
+                terminalFailure = reason
+                true
+            }
+        }
+        if (!claimed) return
         generation.incrementAndGet()
         releaseSession()
-        listener.onFailure(reason)
+        if (!closed.get()) listener.onFailure(reason)
     }
 
     private fun releaseSession() {

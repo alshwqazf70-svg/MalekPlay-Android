@@ -513,9 +513,12 @@ class GoogleMediaEnhancementPlayerBridge(
     }
 
     private fun publish(state: GoogleMediaEnhancementState, progress: Int = 0, message: String? = null) {
-        if (state == GoogleMediaEnhancementState.UNSUPPORTED ||
-            state == GoogleMediaEnhancementState.FAILED
-        ) {
+        // UNSUPPORTED is a normal capability decision (non-local route, DRM,
+        // non-square pixels, older device, unknown source scheme), not a fault.
+        // Recording it as a failure made the diagnostics panel report a broken
+        // pipeline for every ordinary playlist fallback. Only real errors are
+        // recorded here; the state message stays the actionable summary.
+        if (state == GoogleMediaEnhancementState.FAILED) {
             VideoEnhancementMetrics.recordFailure(
                 "google_media_enhancement",
                 IllegalStateException(message ?: state.name)
