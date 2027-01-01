@@ -141,7 +141,7 @@ class RealFootageEnhancementInstrumentedTest {
                         .append("mean_abs_rgb_delta=${"%.4f".format(java.util.Locale.US, delta)} ")
                         .append("neighbor_contrast_before=${"%.4f".format(java.util.Locale.US, beforeDetail)} ")
                         .append("neighbor_contrast_after=${"%.4f".format(java.util.Locale.US, afterDetail)} ")
-                        .append("max_rgb=$maxValue min_rgb=$minValue\\n")
+                        .append("max_rgb=$maxValue min_rgb=$minValue\n")
 
                     val y = index * (height + 36)
                     paint.textSize = 18f
