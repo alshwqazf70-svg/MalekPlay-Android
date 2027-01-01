@@ -42,10 +42,17 @@ class RealFootageEnhancementInstrumentedTest {
 
     @Test
     fun realFootageFramesProduceProductionShaderBeforeAfterEvidence() {
-        val framesDir = File(requireNotNull(context.getExternalFilesDir(null)), "real-footage/frames")
-        assumeTrue("Dedicated real-footage workflow stages fixtures; skipping in general instrumentation: ${framesDir.absolutePath}", framesDir.isDirectory)
-        assumeTrue("One or more dedicated real-footage PNG fixtures are missing",
-            labels.all { File(framesDir, "$it.png").isFile })
+        val framesDir = File(context.filesDir, "real-footage/frames")
+        val fixturesPresent = framesDir.isDirectory && labels.all { File(framesDir, "$it.png").isFile }
+        val requiredByDedicatedWorkflow =
+            InstrumentationRegistry.getArguments().getString("requireRealFootage") == "true"
+        if (requiredByDedicatedWorkflow) {
+            assertTrue("Dedicated workflow did not stage all five fixtures in app-private storage: ${framesDir.absolutePath}",
+                fixturesPresent)
+        } else {
+            assumeTrue("Dedicated real-footage workflow stages fixtures; skipping general instrumentation: ${framesDir.absolutePath}",
+                fixturesPresent)
+        }
 
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         assertTrue("No EGL display available", display != EGL14.EGL_NO_DISPLAY)
@@ -103,7 +110,6 @@ class RealFootageEnhancementInstrumentedTest {
                 decoded.recycle()
                 val input = bitmapToRgba(working)
                 val inputTexture = createTexture(width, height, input)
-                val before = input.copyOf()
                 try {
                     effect.update(VideoEnhancementPipelineConfig())
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer[0])
